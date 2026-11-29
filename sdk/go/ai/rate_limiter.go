@@ -76,7 +76,7 @@ const (
 	defaultCircuitBreakerThreshold = 5
 	defaultCircuitBreakerTimeout   = 30 * time.Second
 	rateLimiterMinDelay            = 100 * time.Millisecond
-	// maxRetryAfter bounds a server-suggested Retry-After (mirrors the Python SDK).
+	// maxRetryAfter caps the Retry-After base delay. Keep in sync with the Python and TypeScript SDKs.
 	maxRetryAfter = 300 * time.Second
 )
 
@@ -302,12 +302,9 @@ func (r *RateLimiter) releaseProbe(isProbe bool) {
 	r.mu.Unlock()
 }
 
-// backoffDelay computes the delay for a given 0-based attempt, honoring a
-// server-suggested retryAfter when present (capped at maxRetryAfter), and adding
-// deterministic per-container jitter.
+// backoffDelay computes the delay for a 0-based attempt, honoring Retry-After
+// up to the base delay cap. Positive per-container jitter may extend the wait.
 func (r *RateLimiter) backoffDelay(attempt int, retryAfter time.Duration) time.Duration {
-	// Honour server cooldowns up to the ceiling, even above the local
-	// exponential-backoff cap.
 	var base, minimum time.Duration
 	if retryAfter > 0 {
 		ceiling := r.maxDelay

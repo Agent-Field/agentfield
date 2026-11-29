@@ -373,6 +373,20 @@ func TestBackoffDelayCapsRetryAfterAtCeiling(t *testing.T) {
 	assert.InDelta(t, 300*time.Second, d, float64(100*time.Millisecond))
 }
 
+func TestBackoffDelayAllowsPositiveJitterAboveRetryAfterBaseCap(t *testing.T) {
+	const jitterFactor = 0.25
+	const baseDelayCap = 300 * time.Second
+	rl := NewRateLimiter(RateLimiterConfig{
+		MaxDelay:     5 * time.Second,
+		JitterFactor: jitterFactor,
+	})
+	rl.containerSeed = 1 // The first draw is above 0.5 and produces positive jitter.
+
+	delay := rl.backoffDelay(0, time.Hour)
+	assert.Greater(t, delay, baseDelayCap)
+	assert.LessOrEqual(t, delay, time.Duration(float64(baseDelayCap)*(1+jitterFactor)))
+}
+
 func TestBackoffDelayEnforcesMinimum(t *testing.T) {
 	rl := NewRateLimiter(RateLimiterConfig{
 		BaseDelay:    time.Nanosecond,

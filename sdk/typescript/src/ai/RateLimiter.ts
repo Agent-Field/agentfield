@@ -33,7 +33,7 @@ export class RateLimitError extends Error {
   }
 }
 
-/** Upper bound on a server-suggested Retry-After, in seconds (mirrors the Python SDK). */
+/** Retry-After base delay cap in seconds. Keep in sync with the Python and Go SDKs. */
 const MAX_RETRY_AFTER_SECONDS = 300;
 
 export interface RateLimiterOptions {
@@ -181,8 +181,8 @@ export class StatelessRateLimiter {
   }
 
   protected _calculateBackoffDelay(attempt: number, retryAfter?: number): number {
-    // Honour server cooldowns up to the ceiling, even above the local
-    // exponential-backoff cap. Invalid hints use the normal backoff.
+    // Honor valid Retry-After hints up to the base delay cap; positive jitter
+    // may extend the wait. Invalid hints use the normal backoff.
     let baseDelay: number;
     let minimumDelay = 0;
     if (retryAfter !== undefined && Number.isFinite(retryAfter) && retryAfter > 0) {

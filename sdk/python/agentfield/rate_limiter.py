@@ -8,6 +8,7 @@ from typing import Any, Optional
 from agentfield.logger import log_debug
 
 
+# Retry-After base delay cap in seconds. Keep in sync with the TypeScript and Go SDKs.
 _MAX_RETRY_AFTER_SECONDS = 300.0
 
 

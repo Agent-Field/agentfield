@@ -44,10 +44,21 @@ describe('StatelessRateLimiter', () => {
     }
   });
 
-  it('caps retry-after at the 300 second ceiling', () => {
+  it('caps the retry-after base delay at 300 seconds', () => {
     const limiter = new StatelessRateLimiter({ baseDelay: 1.0, jitterFactor: 0.0, maxDelay: 5.0 });
 
     expect((limiter as any)._calculateBackoffDelay(0, 3600)).toBeCloseTo(300);
+  });
+
+  it('allows positive jitter above the retry-after base delay cap', () => {
+    const jitterFactor = 0.25;
+    const baseDelayCap = 300;
+    const limiter = new StatelessRateLimiter({ maxDelay: 5, jitterFactor });
+    vi.spyOn(limiter as any, '_createJitterRng').mockReturnValue(() => 0.75);
+
+    const delay = (limiter as any)._calculateBackoffDelay(0, 3600);
+    expect(delay).toBeGreaterThan(baseDelayCap);
+    expect(delay).toBeLessThanOrEqual(baseDelayCap * (1 + jitterFactor));
   });
 
   it('retries on rate limits until success', async () => {
