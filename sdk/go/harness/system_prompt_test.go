@@ -9,8 +9,15 @@ import (
 )
 
 func TestSystemPromptIsPrependedToPrompt(t *testing.T) {
-	const want = "Be terse.\n\nTask:\nhello"
-	opts := Options{SystemPrompt: "Be terse."}
+	testSystemPrompt(t, Options{SystemPrompt: "Be terse."}, "Be terse.\n\nTask:\nhello")
+}
+
+func TestEmptySystemPromptPreservesPrompt(t *testing.T) {
+	testSystemPrompt(t, Options{SystemPrompt: ""}, "hello")
+}
+
+func testSystemPrompt(t *testing.T, opts Options, want string) {
+	t.Helper()
 
 	t.Run("codex", func(t *testing.T) {
 		var got string

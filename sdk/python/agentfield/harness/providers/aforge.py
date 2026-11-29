@@ -17,6 +17,7 @@ from agentfield.harness._cli import (
     strip_ansi,
 )
 from agentfield.harness._result import FailureType, Metrics, RawResult
+from agentfield.harness.providers._base import _task_input
 
 logger = logging.getLogger("agentfield.harness.aforge")
 
@@ -68,12 +69,6 @@ def _numeric(value: object) -> int | float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value
     return None
-
-
-def _task_input(prompt: str, system_prompt: object) -> str:
-    if isinstance(system_prompt, str) and system_prompt.strip():
-        return f"{system_prompt.strip()}\n\nTask:\n{prompt}"
-    return prompt
 
 
 def _crash_message(

@@ -1,6 +1,5 @@
 import type { HarnessProvider } from './base.js';
-import { resolveRoot } from './base.js';
-import { taskInput } from './aforge.js';
+import { resolveRoot, taskInput } from './base.js';
 import type { RawResult } from '../types.js';
 import { createRawResult, createMetrics } from '../types.js';
 import { markProviderCommand, runCli, parseJsonl, extractFinalText } from '../cli.js';

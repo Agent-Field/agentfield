@@ -16,7 +16,7 @@ from agentfield.harness._cli import (
 )
 from agentfield.harness._availability import ensure_cli_available, provider_unavailable
 from agentfield.harness._result import FailureType, Metrics, RawResult
-from agentfield.harness.providers.aforge import _task_input
+from agentfield.harness.providers._base import _task_input
 
 
 class CodexProvider:
