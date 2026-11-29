@@ -150,6 +150,16 @@ export class StatelessRateLimiter {
     const headers =
       err.response?.headers ?? err.response?.Headers ?? err.response?.header ?? err.responseHeaders;
     if (headers && typeof headers === 'object') {
+      // `retry-after-ms` carries sub-second hints, so it wins over `retry-after`.
+      const retryAfterMsKey = Object.keys(headers).find((k) => k.toLowerCase() === 'retry-after-ms');
+      if (retryAfterMsKey) {
+        const raw = headers[retryAfterMsKey];
+        const parsed = parseFloat(String(Array.isArray(raw) ? raw[0] : raw));
+        if (parsed >= 0) {
+          return parsed / 1000;
+        }
+      }
+
       const retryAfterKey = Object.keys(headers).find((k) => k.toLowerCase() === 'retry-after');
       if (retryAfterKey) {
         const raw = headers[retryAfterKey];

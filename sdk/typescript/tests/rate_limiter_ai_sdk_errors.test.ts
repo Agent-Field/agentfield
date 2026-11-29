@@ -3,13 +3,13 @@ import { MockLanguageModelV3 } from 'ai/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StatelessRateLimiter } from '../src/ai/RateLimiter.js';
 
-function providerError() {
+function providerError(responseHeaders: Record<string, string> = { 'retry-after': '90' }) {
   return new APICallError({
     message: 'Provider returned error',
     url: 'https://example.invalid/v1/chat',
     requestBodyValues: {},
     statusCode: 429,
-    responseHeaders: { 'retry-after': '90' }
+    responseHeaders
   });
 }
 
@@ -43,5 +43,16 @@ describe('StatelessRateLimiter with AI SDK errors', () => {
     await expect(outcome).resolves.toMatchObject({ name: 'RateLimitError', retryAfter: 90 });
     expect(sleeps).toEqual([90]);
     expect(calls).toBe(2 * (maxRetries + 1));
+  });
+
+  it.each([
+    [{ 'retry-after-ms': '250', 'retry-after': '1' }, 0.25],
+    [{ 'Retry-After-Ms': '1500' }, 1.5],
+    [{ 'retry-after-ms': 'soon', 'retry-after': '90' }, 90],
+    [{ 'retry-after-ms': '-5', 'retry-after': '90' }, 90]
+  ])('reads the delay in seconds from %j', (headers, expected) => {
+    const limiter = new StatelessRateLimiter();
+
+    expect((limiter as any)._extractRetryAfter(providerError(headers))).toBe(expected);
   });
 });
