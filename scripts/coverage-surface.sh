@@ -24,7 +24,7 @@
 #   sdk-go          → sdk-go.coverprofile, sdk-go.cover.txt,
 #                     sdk-go-cobertura.xml, sdk-go.total.txt
 #   sdk-python      → sdk-python-coverage.json, sdk-python-coverage.xml
-#                     (the XML is cobertura; the JSON is pytest-cov's own format)
+#                     (Cobertura XML and coverage.py JSON)
 #   sdk-typescript  → sdk-typescript-coverage-summary.json,
 #                     sdk-typescript-cobertura.xml
 #   web-ui          → web-ui-coverage-summary.json, web-ui-cobertura.xml
@@ -114,15 +114,23 @@ case "$SURFACE" in
       python3 -m pip install --upgrade pip
       python3 -m pip install .[dev]
     )
-    # pyproject.toml [tool.pytest.ini_options] addopts already enables
-    # --cov=agentfield.* for the tracked modules. We only need to add the
-    # JSON + XML report sinks here.
+    # Include these modules in the patch gate's XML. Keep the JSON report
+    # on the tracked modules so the aggregate gate can compare to its baseline.
+    patch_modules=(agent_ai usage_stream media_providers)
+    patch_cov=()
+    patch_only_files=()
+    for module in "${patch_modules[@]}"; do
+      patch_cov+=("--cov=agentfield.$module")
+      patch_only_files+=("agentfield/$module.py")
+    done
     echo "==> sdk-python: pytest with coverage"
     (
       cd "$ROOT_DIR/sdk/python"
-      python3 -m pytest \
-        --cov-report=json:"$REPORT_DIR/sdk-python-coverage.json" \
-        --cov-report=xml:"$REPORT_DIR/sdk-python-coverage.xml"
+      python3 -m pytest "${patch_cov[@]}"
+      python3 -m coverage xml -o "$REPORT_DIR/sdk-python-coverage.xml"
+      python3 -m coverage json \
+        --omit="$(IFS=,; echo "${patch_only_files[*]}")" \
+        -o "$REPORT_DIR/sdk-python-coverage.json"
     )
     ;;
 
