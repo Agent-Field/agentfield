@@ -303,3 +303,29 @@ func TestNewStorageLoadProvider_ServesCachedSnapshotWithinTTL(t *testing.T) {
 	assert.Same(t, first, second, "a second call within the TTL returns the cached snapshot")
 	assert.Equal(t, 1, store.listAgentsCalls, "storage is queried once per TTL window")
 }
+
+func TestNewStorageLoadProvider_KeepsLastSnapshotWhenStorageFails(t *testing.T) {
+	store := &fakeLoadStore{
+		agents: []*types.AgentNode{{ID: "a", HealthStatus: types.HealthStatusActive}},
+	}
+	// A zero TTL means every call recomputes, so the second call exercises the
+	// error path without sleeping or touching provider internals.
+	provider := NewStorageLoadProvider(store, 0)
+
+	first := provider()
+	require.NotNil(t, first)
+	assert.Equal(t, 1, first.RunningAgents)
+
+	store.agentsErr = errors.New("storage down")
+	second := provider()
+
+	assert.Equal(t, 2, store.listAgentsCalls, "the failing call must still have tried storage")
+	assert.Same(t, first, second, "a storage failure should keep serving the last good snapshot")
+}
+
+func TestNewStorageLoadProvider_NilWhenFirstComputeFails(t *testing.T) {
+	store := &fakeLoadStore{agentsErr: errors.New("storage down")}
+	provider := NewStorageLoadProvider(store, time.Minute)
+
+	assert.Nil(t, provider(), "with no prior snapshot the provider omits load instead of failing")
+}
