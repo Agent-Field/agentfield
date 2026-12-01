@@ -216,4 +216,40 @@ describe('generateAudio in-band SSE errors', () => {
     expect((err as Error).message).toContain('overloaded');
     expect((err as Error).message).toContain('stream failed');
   });
+
+  // Remaining detail branches: a JSON number/boolean is neither a string nor an
+  // object; an object may carry only a message, only a code, or neither.
+  it.each([
+    {
+      name: 'a numeric error payload',
+      payload: '{"error":429}',
+      includes: ['429'],
+      excludes: ['(code'],
+    },
+    {
+      name: 'an object error with a message and no code',
+      payload: '{"error":{"message":"upstream busy"}}',
+      includes: ['upstream busy'],
+      excludes: ['(code'],
+    },
+    {
+      name: 'an object error with a code and no message',
+      payload: '{"error":{"code":503}}',
+      includes: ['code 503'],
+      excludes: ['upstream'],
+    },
+    {
+      name: 'an object error with neither message nor code',
+      payload: '{"error":{}}',
+      includes: ['unknown error'],
+      excludes: ['(code'],
+    },
+  ])('rejects $name', async ({ payload, includes, excludes }) => {
+    const err = await audioError([`data: ${payload}\n\n`, 'data: [DONE]\n\n']);
+    expect(err).toBeInstanceOf(MediaProviderError);
+    const message = (err as Error).message;
+    expect(message).toContain('stream failed');
+    for (const part of includes) expect(message).toContain(part);
+    for (const part of excludes) expect(message).not.toContain(part);
+  });
 });
