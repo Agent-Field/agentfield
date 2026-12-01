@@ -48,6 +48,41 @@ function defaultVoiceForModel(model: string): string {
 }
 
 /**
+ * OpenRouter reports a mid-stream failure as `{"error": ...}` on HTTP 200.
+ * Those events have no `choices`; skipping them yields empty or partial audio.
+ */
+function throwIfOpenRouterAudioStreamError(
+  chunk: Record<string, unknown>,
+  model: string,
+  endpoint: string
+): void {
+  const err = chunk.error;
+  if (!err) return;
+  let detail: string;
+  if (typeof err === 'string') {
+    detail = err;
+  } else if (typeof err !== 'object') {
+    detail = String(err);
+  } else {
+    const rec = err as Record<string, unknown>;
+    const message = typeof rec.message === 'string' ? rec.message : '';
+    const code = rec.code;
+    const codeText =
+      code === undefined || code === null || code === '' || String(code) === 'null'
+        ? ''
+        : String(code);
+    if (message && codeText) detail = `${message} (code ${codeText})`;
+    else if (message) detail = message;
+    else if (codeText) detail = `code ${codeText}`;
+    else detail = 'unknown error';
+  }
+  throw new MediaProviderError(
+    `OpenRouter audio stream failed: ${detail} [model=${model}]`,
+    { provider: 'openrouter', model, endpoint }
+  );
+}
+
+/**
  * Wrap raw little-endian PCM16 mono bytes in a WAV (RIFF) container.
  * OpenRouter's TTS endpoints emit PCM at 24 kHz; default to that.
  */
@@ -585,6 +620,7 @@ export class OpenRouterMediaProvider implements MediaProvider {
         try {
           const chunk = JSON.parse(payload) as Record<string, unknown>;
           consecutiveParseErrors = 0; // reset on success
+          throwIfOpenRouterAudioStreamError(chunk, model, endpoint);
           const choices = chunk.choices as Array<Record<string, unknown>> | undefined;
           if (!choices) continue;
           for (const choice of choices) {
@@ -598,7 +634,8 @@ export class OpenRouterMediaProvider implements MediaProvider {
               audioChunks.push(audioDelta.data as string);
             }
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof MediaProviderError) throw err;
           consecutiveParseErrors++;
           if (consecutiveParseErrors > MAX_CONSECUTIVE_PARSE_ERRORS) {
             throw new MediaProviderError(
@@ -618,6 +655,7 @@ export class OpenRouterMediaProvider implements MediaProvider {
         if (payload && payload !== '[DONE]') {
           try {
             const chunk = JSON.parse(payload) as Record<string, unknown>;
+            throwIfOpenRouterAudioStreamError(chunk, model, endpoint);
             const choices = chunk.choices as Array<Record<string, unknown>> | undefined;
             if (choices) {
               for (const choice of choices) {
@@ -632,7 +670,8 @@ export class OpenRouterMediaProvider implements MediaProvider {
                 }
               }
             }
-          } catch {
+          } catch (err) {
+            if (err instanceof MediaProviderError) throw err;
             // final chunk malformed — ignore
           }
         }
