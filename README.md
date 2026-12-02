@@ -22,9 +22,9 @@ AgentField is an open-source framework and control plane for digital AI workers.
 
 <div align="center">
 
-https://github.com/user-attachments/assets/9fb7b1cf-26de-4b9b-9ba2-917252cc26ec
+https://github.com/user-attachments/assets/de10da7c-abcd-4161-af17-f99f1807d6a2
 
-<sub><b>One prompt, a running multi-agent backend.</b> No glue code; call the agent API straight away.</sub>
+<sub><b>AgentField in three minutes.</b> Functions that think become APIs, governed and observed.</sub>
 
 </div>
 
