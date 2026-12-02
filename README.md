@@ -216,7 +216,7 @@ docker run -p 8080:8080 agentfield/control-plane:latest
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-dark.png">
-  <img src="assets/readme/architecture-light.png" alt="Your services, other agents and events call the AgentField control plane, a stateless Go service with routing and discovery, async execution, memory, human in the loop, identity and policy, signed receipts and observability. Agents in Python, Go and TypeScript register from anywhere. Low-confidence calls wait for a person. Everything runs on your model." width="100%">
+  <img src="assets/readme/architecture-light.png" alt="Your app, events and other agents call your AI workers through the AgentField control plane, which runs, governs and observes them. Workers run anywhere, in Python, Go or as coding agents like Claude Code, on any model in your cloud." width="100%">
 </picture>
 
 The control plane is a stateless Go service. Agents connect from anywhere: your laptop, Docker, Kubernetes. They register what they can do, the control plane routes calls between them, tracks every run as a DAG and enforces policy. [Full architecture docs →](https://agentfield.ai/docs/learn/architecture?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-architecture)
