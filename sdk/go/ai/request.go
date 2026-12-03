@@ -94,6 +94,9 @@ type Message struct {
 	Content    []ContentPart `json:"content"`
 	ToolCalls  []ToolCall    `json:"tool_calls,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
+	// ReasoningContent carries the reasoning text returned by thinking models
+	// (e.g. DeepSeek). It must be sent back with assistant tool-call messages.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 type ContentPart struct {
@@ -149,10 +152,11 @@ func (m Message) MarshalJSON() ([]byte, error) {
 			content = m.Content[0].Text
 		}
 		return json.Marshal(struct {
-			Role      string     `json:"role"`
-			Content   *string    `json:"content"`
-			ToolCalls []ToolCall `json:"tool_calls"`
-		}{Role: m.Role, Content: &content, ToolCalls: m.ToolCalls})
+			Role             string     `json:"role"`
+			Content          *string    `json:"content"`
+			ReasoningContent string     `json:"reasoning_content,omitempty"`
+			ToolCalls        []ToolCall `json:"tool_calls"`
+		}{Role: m.Role, Content: &content, ReasoningContent: m.ReasoningContent, ToolCalls: m.ToolCalls})
 	}
 	if len(m.Content) == 1 && m.Content[0].Type == "text" && m.Content[0].ImageURL == nil {
 		return json.Marshal(struct {
@@ -171,6 +175,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		Content    json.RawMessage `json:"content"`
 		ToolCalls  []ToolCall      `json:"tool_calls,omitempty"`
 		ToolCallID string          `json:"tool_call_id,omitempty"`
+		Reasoning  string          `json:"reasoning_content,omitempty"`
 	}{}
 
 	if err := json.Unmarshal(data, aux); err != nil {
@@ -180,6 +185,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	m.Role = aux.Role
 	m.ToolCalls = aux.ToolCalls
 	m.ToolCallID = aux.ToolCallID
+	m.ReasoningContent = aux.Reasoning
 
 	// Handle null content (common in tool-call assistant messages)
 	if len(aux.Content) == 0 || string(aux.Content) == "null" {
