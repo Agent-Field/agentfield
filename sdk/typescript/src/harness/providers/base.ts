@@ -13,3 +13,9 @@ export function resolveRoot(options: Record<string, unknown>): string | undefine
   }
   return undefined;
 }
+
+export function taskInput(prompt: string, systemPrompt: unknown): string {
+  return typeof systemPrompt === 'string' && systemPrompt.trim()
+    ? `${systemPrompt.trim()}\n\nTask:\n${prompt}`
+    : prompt;
+}

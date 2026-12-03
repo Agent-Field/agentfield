@@ -9,3 +9,9 @@ if TYPE_CHECKING:
 @runtime_checkable
 class HarnessProvider(Protocol):
     async def execute(self, prompt: str, options: dict[str, object]) -> "RawResult": ...
+
+
+def _task_input(prompt: str, system_prompt: object) -> str:
+    if isinstance(system_prompt, str) and system_prompt.strip():
+        return f"{system_prompt.strip()}\n\nTask:\n{prompt}"
+    return prompt
