@@ -6,6 +6,62 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.1] - 2026-12-03
+
+
+### Documentation
+
+- Docs(readme): simpler architecture image (#1263)
+
+One idea instead of a module grid: anything calls your AI workers through
+the control plane, which runs, governs and observes them.
+
+Assisted-by: CodeAF
+
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (0a19367)
+
+- Docs(readme): reposition as digital AI workers your company owns (#1262)
+
+New hero (model and Claude Code harness in the code), a control-plane UI
+picture made from the current UI, a new architecture diagram, the suite
+section, and the intro video kept. Adds the suite links to utm-links.csv.
+
+Assisted-by: CodeAF
+
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (c4918f1)
+
+
+
+### Fixed
+
+- Fix(sdk-ts): send the API key on every DID control-plane request (#1267)
+
+Initiative by Gane
+
+DidClient was constructed with config.defaultHeaders, which is never
+set by callers, instead of the apiKey-derived header MemoryClient
+already uses. Every /did/register call went out unauthenticated and
+the control plane returned 401.
+
+Reuses the same authHeaders object (with X-API-Key injected from
+apiKey) for MemoryClient, MemoryEventClient and DidClient, matching
+the fix already applied to the Go SDK's DID client in v0.1.118 (#858).
+
+Co-authored-by: Claude Sonnet 5 <noreply@anthropic.com> (857fa8d)
+
+
+
+### Other
+
+- Readme: new product film (#1264)
+
+Replaces the README video with the new three-minute film: reasoners
+become APIs, then the control plane, governance and observability.
+
+Assisted-by: CodeAF
+
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (b2d7944)
+
 ## [0.1.147] - 2026-11-27
 
 ## [0.1.147-rc.12] - 2026-11-27
