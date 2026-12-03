@@ -257,3 +257,45 @@ func TestSimpleAndStructuredAIAndResponseHelpers(t *testing.T) {
 	assert.Equal(t, "auto", req.ToolChoice)
 	assert.Len(t, req.Tools, 1)
 }
+
+func TestExecuteToolCallLoop_ReplaysReasoningContent(t *testing.T) {
+	// Thinking models (e.g. DeepSeek V4) return reasoning_content alongside
+	// tool_calls and reject the follow-up request if it is not sent back.
+	var requestCount atomic.Int32
+	client := newToolLoopClient(t, func(w http.ResponseWriter, r *http.Request) {
+		count := requestCount.Add(1)
+		var req struct {
+			Messages []map[string]interface{} `json:"messages"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+
+		w.Header().Set("Content-Type", "application/json")
+		switch count {
+		case 1:
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":null,` +
+				`"reasoning_content":"Need to look up the ticket first.",` +
+				`"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"ticket\":\"123\"}"}}]},` +
+				`"finish_reason":"tool_calls"}]}`))
+		case 2:
+			require.Len(t, req.Messages, 3)
+			assert.Equal(t, "assistant", req.Messages[1]["role"])
+			assert.Equal(t, "Need to look up the ticket first.", req.Messages[1]["reasoning_content"])
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"resolved"},"finish_reason":"stop"}]}`))
+		default:
+			t.Fatalf("unexpected request %d", count)
+		}
+	})
+
+	resp, _, err := client.ExecuteToolCallLoop(
+		context.Background(),
+		[]Message{{Role: "user", Content: []ContentPart{{Type: "text", Text: "Find ticket 123"}}}},
+		[]ToolDefinition{{Type: "function", Function: ToolFunction{Name: "lookup", Parameters: map[string]interface{}{"type": "object"}}}},
+		ToolCallConfig{MaxTurns: 3, MaxToolCalls: 2},
+		func(_ context.Context, _ string, _ map[string]interface{}) (map[string]interface{}, error) {
+			return map[string]interface{}{"status": "open"}, nil
+		},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, "resolved", resp.Text())
+}

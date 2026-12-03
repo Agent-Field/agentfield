@@ -415,3 +415,13 @@ func TestMultipleOptions(t *testing.T) {
 	assert.NotNil(t, req.MaxTokens)
 	assert.Equal(t, 1000, *req.MaxTokens)
 }
+
+func TestMessage_ReasoningContentOmittedWhenEmpty(t *testing.T) {
+	msg := Message{
+		Role:      "assistant",
+		ToolCalls: []ToolCall{{ID: "call_1", Type: "function", Function: ToolCallFunction{Name: "f", Arguments: "{}"}}},
+	}
+	out, err := json.Marshal(msg)
+	assert.NoError(t, err)
+	assert.NotContains(t, string(out), "reasoning_content")
+}
