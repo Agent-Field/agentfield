@@ -163,3 +163,93 @@ describe('generateAudio SSE body decoding', () => {
     expect(resp.audio!.data).toBe('AAAA');
   });
 });
+
+describe('generateAudio in-band SSE errors', () => {
+  // OpenRouter reports mid-stream failures as data: {"error": ...} on HTTP 200.
+  // The event has no choices. Dropping it returns empty or truncated audio.
+  const errEvent = JSON.stringify({
+    error: { code: 429, message: 'upstream rate limited' },
+  });
+
+  async function audioError(chunks: string[]): Promise<unknown> {
+    mockFetch.mockResolvedValueOnce(streamingResponse(chunks));
+    return chatAudioProvider()
+      .generateAudio({
+        text: 'hello',
+        model: 'openai/gpt-audio-mini',
+        format: 'pcm16',
+      })
+      .then(
+        (resp) => new Error(`expected rejection, got audio=${resp.audio?.data ?? 'none'}`),
+        (e: unknown) => e
+      );
+  }
+
+  it('rejects an error-only stream instead of returning empty audio', async () => {
+    const err = await audioError([`data: ${errEvent}\n\n`, 'data: [DONE]\n\n']);
+    expect(err).toBeInstanceOf(MediaProviderError);
+    const message = (err as Error).message;
+    expect(message).toContain('stream failed');
+    expect(message).toContain('upstream rate limited');
+    expect(message).toContain('429');
+  });
+
+  it('rejects when the error arrives after a partial audio chunk', async () => {
+    const err = await audioError([
+      'data: {"choices":[{"delta":{"audio":{"data":"QUJD"}}}]}\n\n',
+      `data: ${errEvent}\n\n`,
+      'data: [DONE]\n\n',
+    ]);
+    expect(err).toBeInstanceOf(MediaProviderError);
+    expect((err as Error).message).toContain('upstream rate limited');
+  });
+
+  it('rejects an error event that arrives without a trailing newline', async () => {
+    const err = await audioError([`data: ${errEvent}`]);
+    expect(err).toBeInstanceOf(MediaProviderError);
+    expect((err as Error).message).toContain('upstream rate limited');
+  });
+
+  it('rejects a string error payload', async () => {
+    const err = await audioError(['data: {"error":"overloaded"}\n\n', 'data: [DONE]\n\n']);
+    expect(err).toBeInstanceOf(MediaProviderError);
+    expect((err as Error).message).toContain('overloaded');
+    expect((err as Error).message).toContain('stream failed');
+  });
+
+  // Remaining detail branches: a JSON number/boolean is neither a string nor an
+  // object; an object may carry only a message, only a code, or neither.
+  it.each([
+    {
+      name: 'a numeric error payload',
+      payload: '{"error":429}',
+      includes: ['429'],
+      excludes: ['(code'],
+    },
+    {
+      name: 'an object error with a message and no code',
+      payload: '{"error":{"message":"upstream busy"}}',
+      includes: ['upstream busy'],
+      excludes: ['(code'],
+    },
+    {
+      name: 'an object error with a code and no message',
+      payload: '{"error":{"code":503}}',
+      includes: ['code 503'],
+      excludes: ['upstream'],
+    },
+    {
+      name: 'an object error with neither message nor code',
+      payload: '{"error":{}}',
+      includes: ['unknown error'],
+      excludes: ['(code'],
+    },
+  ])('rejects $name', async ({ payload, includes, excludes }) => {
+    const err = await audioError([`data: ${payload}\n\n`, 'data: [DONE]\n\n']);
+    expect(err).toBeInstanceOf(MediaProviderError);
+    const message = (err as Error).message;
+    expect(message).toContain('stream failed');
+    for (const part of includes) expect(message).toContain(part);
+    for (const part of excludes) expect(message).not.toContain(part);
+  });
+});
