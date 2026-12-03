@@ -40,6 +40,7 @@ func TestDoctorHelpersAndCommand(t *testing.T) {
 		}{
 			{"anthropic", "ANTHROPIC_API_KEY", "claude-sonnet-5-5"},
 			{"google", "GOOGLE_API_KEY", "gemini-3.8-flash"},
+			{"openrouter", "OPENROUTER_API_KEY", "openrouter/google/gemini-3.8-flash"},
 		} {
 			t.Run(tc.provider, func(t *testing.T) {
 				for _, p := range providerEnvVars {
@@ -52,6 +53,16 @@ func TestDoctorHelpersAndCommand(t *testing.T) {
 				require.Equal(t, tc.model, report.Recommendation.AIModel)
 			})
 		}
+
+		t.Run("no provider key", func(t *testing.T) {
+			for _, p := range providerEnvVars {
+				t.Setenv(p.EnvVar, "")
+			}
+
+			report := buildDoctorReport("http://127.0.0.1:1")
+			require.Equal(t, "none", report.Recommendation.Provider)
+			require.Equal(t, "openrouter/google/gemini-3.8-flash", report.Recommendation.AIModel)
+		})
 	})
 
 	t.Run("tool and control plane checks cover success and failure", func(t *testing.T) {
