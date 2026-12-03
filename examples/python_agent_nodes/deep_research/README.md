@@ -8,7 +8,7 @@ A research agent that uses recursive planning to break down research questions i
 - **Task Deduplication** – Merges redundant tasks
 - **Smart Search Strategy** – Decides synthesis-only vs enhanced search for parent tasks
 - **Topological Execution** – Parallel execution with dependency management
-- **Web Search** – Tavily by default, or setup-free Parallel Search, Google-backed Serply, keyless Keenable or Outcrawl by explicit opt-in
+- **Web Search** – Tavily by default, or setup-free Parallel Search, Google-backed Serply, keyless Keenable, Outcrawl or SpecStream by explicit opt-in
 
 ## Quick Start
 
@@ -47,6 +47,14 @@ plan includes 1,000 credits a month):
 ```bash
 export SEARCH_PROVIDER=outcrawl
 export OUTCRAWL_API_KEY="your-outcrawl-api-key"
+```
+
+To use [SpecStream](https://specstream.ai) instead, which needs an API key (new
+accounts get $2 of credit with no card; the example uses the fast search tier):
+
+```bash
+export SEARCH_PROVIDER=specstream
+export SPECSTREAM_API_KEY="your-specstream-api-key"
 ```
 
 ### 2. Run Agent
@@ -103,10 +111,11 @@ curl -X POST http://localhost:8080/reasoners/planning_execute_deep_research \
 
 | Variable            | Description                                       | Default                                      |
 | ------------------- | ------------------------------------------------- | -------------------------------------------- |
-| `SEARCH_PROVIDER`   | Web search backend: `tavily`, `parallel`, `serply`, `keenable`, `outcrawl` | `tavily`                                     |
+| `SEARCH_PROVIDER`   | Web search backend: `tavily`, `parallel`, `serply`, `keenable`, `outcrawl`, `specstream` | `tavily`                                     |
 | `TAVILY_API_KEY`    | Tavily API key (required when using Tavily)       | -                                            |
 | `SERPLY_API_KEY`    | Serply API key (required when using Serply)       | -                                            |
 | `KEENABLE_API_KEY`  | Keenable API key (optional, lifts the keyless rate limit) | -                                            |
 | `OUTCRAWL_API_KEY`  | Outcrawl API key (required when using Outcrawl)   | -                                            |
+| `SPECSTREAM_API_KEY` | SpecStream API key (required when using SpecStream) | -                                            |
 | `AGENTFIELD_SERVER` | Control plane URL                                 | `http://localhost:8080`                      |
 | `AI_MODEL`          | LLM model                                         | `openrouter/deepseek/deepseek-v3.1-terminus` |

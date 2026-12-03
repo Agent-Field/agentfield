@@ -56,6 +56,10 @@ def outcrawl_payload(hits: list[dict]) -> dict:
     return {"hits": hits}
 
 
+def specstream_payload(sources: list[dict]) -> dict:
+    return {"ok": True, "data": {"sources": sources}}
+
+
 class SearchProviderTests(unittest.TestCase):
     def test_search_provider_preserves_tavily_default(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -347,6 +351,90 @@ class SearchProviderTests(unittest.TestCase):
                 self.assertEqual(
                     research._outcrawl_error(503, payload),
                     "Outcrawl returned HTTP status 503",
+                )
+
+    def test_search_provider_accepts_specstream(self):
+        with patch.dict(os.environ, {"SEARCH_PROVIDER": " SpecStream "}, clear=True):
+            self.assertEqual(research._search_provider(), "specstream")
+        with patch.dict(os.environ, {"SEARCH_PROVIDER": "other"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "outcrawl, specstream"):
+                research._search_provider()
+
+    def test_specstream_results_normalize_and_skip_unusable_entries(self):
+        payload = specstream_payload(
+            [
+                {
+                    "title": "First",
+                    "url": "https://example.com/first",
+                    "snippet": "  One  ",
+                    "published": "2026-01-02",
+                },
+                {"title": "Missing URL", "snippet": "ignored"},
+                "not a source",
+                {
+                    "title": "",
+                    "url": "https://example.com/highlights",
+                    "snippet": None,
+                    "published": None,
+                    "highlights": [" Two ", "", "Three"],
+                },
+                {"title": "Bare", "url": "https://example.com/bare"},
+            ]
+        )
+
+        self.assertEqual(
+            research._specstream_results(payload),
+            [
+                {
+                    "title": "First",
+                    "url": "https://example.com/first",
+                    "content": "One",
+                    "raw_content": "One",
+                },
+                {
+                    "title": "https://example.com/highlights",
+                    "url": "https://example.com/highlights",
+                    "content": "Two Three",
+                    "raw_content": "Two Three",
+                },
+                {
+                    "title": "Bare",
+                    "url": "https://example.com/bare",
+                    "content": "",
+                    "raw_content": "",
+                },
+            ],
+        )
+
+    def test_specstream_results_reject_malformed_payloads(self):
+        cases = [
+            ("not a dict", "invalid JSON response"),
+            ({"ok": True}, "no data.sources array"),
+            ({"data": {"sources": "nope"}}, "no data.sources array"),
+            # Sources live under `data`; a top-level list is not read.
+            (
+                {"sources": [{"title": "T", "url": "https://example.com"}]},
+                "no data.sources array",
+            ),
+        ]
+        for payload, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    research._specstream_results(payload)
+
+    def test_specstream_error_prefers_message_text_over_bare_status(self):
+        self.assertEqual(
+            research._specstream_error(
+                402,
+                {"error": {"code": "insufficient_credit", "message": "Out of credit"}},
+            ),
+            "SpecStream returned HTTP status 402: Out of credit",
+        )
+        for payload in (None, {}, {"error": "x"}, {"error": {"message": "  "}}):
+            with self.subTest(payload=payload):
+                self.assertEqual(
+                    research._specstream_error(503, payload),
+                    "SpecStream returned HTTP status 503",
                 )
 
     def test_tavily_path_preserves_key_and_request_options(self):
@@ -937,6 +1025,151 @@ class AsyncSearchProviderTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(ValueError, "OUTCRAWL_API_KEY"):
                 await research._execute_outcrawl_search(["query"])
+
+    async def test_execute_search_routes_to_specstream_without_tavily_key(self):
+        async def fake_specstream(queries):
+            self.assertEqual(queries, ["query"])
+            return [
+                {
+                    "results": [
+                        {
+                            "title": "Result",
+                            "url": "https://example.com",
+                            "content": "Snippet",
+                        }
+                    ]
+                }
+            ]
+
+        environment = {"SEARCH_PROVIDER": "specstream"}
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch.object(research, "_execute_specstream_search", fake_specstream),
+        ):
+            result = await research.execute_search(["query"])
+
+        self.assertEqual(
+            result,
+            {
+                "results": [
+                    {
+                        "title": "Result",
+                        "url": "https://example.com",
+                        "content": "Snippet",
+                    }
+                ],
+                "queries": ["query"],
+            },
+        )
+
+    async def test_specstream_search_sends_bearer_key_and_isolates_failures(self):
+        requests = []
+
+        class FakeResponse:
+            def __init__(self, status, payload=None):
+                self.status = status
+                self.payload = payload
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, traceback):
+                return False
+
+            async def json(self, content_type=None):
+                self_test.assertIsNone(content_type)
+                return self.payload
+
+        class FakeSession:
+            def __init__(self, **kwargs):
+                self_test.assertEqual(kwargs["timeout"].total, 30)
+                self.responses = [
+                    FakeResponse(
+                        200,
+                        specstream_payload(
+                            [
+                                {
+                                    "title": f"Result {index}",
+                                    "url": f"https://example.com/{index}",
+                                    "snippet": "text",
+                                    "published": None,
+                                }
+                                for index in range(7)
+                            ]
+                        ),
+                    ),
+                    FakeResponse(
+                        401,
+                        {
+                            "error": {
+                                "code": "unauthorized",
+                                "message": "Invalid API key",
+                            }
+                        },
+                    ),
+                ]
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, traceback):
+                return False
+
+            def get(self, url, *, params, headers):
+                requests.append((url, params, headers))
+                return self.responses.pop(0)
+
+        class FakeTimeout:
+            def __init__(self, total):
+                self.total = total
+
+        self_test = self
+        aiohttp = types.ModuleType("aiohttp")
+        aiohttp.ClientTimeout = FakeTimeout
+        aiohttp.ClientSession = FakeSession
+
+        with (
+            patch.dict(os.environ, {"SPECSTREAM_API_KEY": "test-key"}, clear=True),
+            patch.dict(sys.modules, {"aiohttp": aiohttp}),
+        ):
+            results = await research._execute_specstream_search(["good", "rejected"])
+
+        self.assertEqual(requests[0][0], research.SPECSTREAM_SEARCH_URL)
+        self.assertEqual(
+            requests[0][1],
+            {"q": "good", "num": research.SPECSTREAM_MAX_RESULTS, "speed": "fast"},
+        )
+        self.assertEqual(requests[1][1]["q"], "rejected")
+        self.assertEqual(
+            requests[0][2],
+            {"Accept": "application/json", "Authorization": "Bearer test-key"},
+        )
+        self.assertEqual(len(results[0]["results"]), research.SPECSTREAM_MAX_RESULTS)
+        self.assertEqual(
+            results[0]["results"][0],
+            {
+                "title": "Result 0",
+                "url": "https://example.com/0",
+                "content": "text",
+                "raw_content": "text",
+            },
+        )
+        self.assertEqual(
+            results[1],
+            {
+                "error": "SpecStream returned HTTP status 401: Invalid API key",
+                "query": "rejected",
+            },
+        )
+
+    async def test_specstream_path_requires_its_key(self):
+        aiohttp = types.ModuleType("aiohttp")
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.dict(sys.modules, {"aiohttp": aiohttp}),
+        ):
+            with self.assertRaisesRegex(ValueError, "SPECSTREAM_API_KEY"):
+                await research._execute_specstream_search(["query"])
 
 
 if __name__ == "__main__":
