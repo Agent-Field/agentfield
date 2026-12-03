@@ -515,9 +515,12 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 	}
 
 	type contentPart struct {
-		Type    string `json:"type"`
-		Text    string `json:"text,omitempty"`
-		B64JSON string `json:"b64_json,omitempty"`
+		Type     string `json:"type"`
+		Text     string `json:"text,omitempty"`
+		B64JSON  string `json:"b64_json,omitempty"`
+		ImageURL struct {
+			URL string `json:"url"`
+		} `json:"image_url"`
 	}
 
 	result := &MediaResponse{RawResponse: json.RawMessage(respBody)}
@@ -534,9 +537,11 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 					case "text":
 						result.Text = part.Text
 					case "image_url", "image":
-						result.Images = append(result.Images, ImageData{
-							B64JSON: part.B64JSON,
-						})
+						if img, ok := imageDataFromOpenRouterURL(part.ImageURL.URL); ok {
+							result.Images = append(result.Images, img)
+						} else if part.B64JSON != "" {
+							result.Images = append(result.Images, ImageData{B64JSON: part.B64JSON})
+						}
 					}
 				}
 			} else {
@@ -559,22 +564,31 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 
 		// Handle images returned in message.images[] (Gemini-style: content=null, images=[...])
 		for _, img := range choice.Message.Images {
-			imgData := ImageData{}
-			url := img.ImageURL.URL
-			if strings.HasPrefix(url, "data:image/") {
-				if b64Start := strings.Index(url, "base64,"); b64Start >= 0 {
-					imgData.B64JSON = url[b64Start+7:]
-				}
-			} else if url != "" {
-				imgData.URL = url
-			}
-			if imgData.B64JSON != "" || imgData.URL != "" {
+			if imgData, ok := imageDataFromOpenRouterURL(img.ImageURL.URL); ok {
 				result.Images = append(result.Images, imgData)
 			}
 		}
 	}
 
 	return result, nil
+}
+
+// imageDataFromOpenRouterURL maps an OpenRouter image_url.url the same way
+// for content parts and message.images[]. A data:image URL contributes its
+// base64 payload; any other non-empty URL is kept as a remote URL.
+func imageDataFromOpenRouterURL(raw string) (ImageData, bool) {
+	img := ImageData{}
+	if strings.HasPrefix(raw, "data:image/") {
+		if b64Start := strings.Index(raw, "base64,"); b64Start >= 0 {
+			img.B64JSON = raw[b64Start+7:]
+		}
+	} else if raw != "" {
+		img.URL = raw
+	}
+	if img.B64JSON == "" && img.URL == "" {
+		return ImageData{}, false
+	}
+	return img, true
 }
 
 // GenerateAudio auto-routes to the right OpenRouter endpoint based on the
