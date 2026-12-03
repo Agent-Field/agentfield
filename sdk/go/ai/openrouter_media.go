@@ -687,6 +687,12 @@ func (p *OpenRouterMediaProvider) GenerateAudio(ctx context.Context, req AudioRe
 			break
 		}
 
+		// Mid-stream {"error":{...}} on HTTP 200 is a provider failure
+		// (same check as the chat SSE decoder), not an empty chunk.
+		if streamErr := parseStreamError([]byte(data)); streamErr != nil {
+			return nil, fmt.Errorf("audio generation stream failed: %w", streamErr)
+		}
+
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
