@@ -31,7 +31,18 @@ KEENABLE_MAX_RESULTS = 5
 # matches the Tavily path.
 OUTCRAWL_SEARCH_URL = "https://api.outcrawl.ai/v1/search"
 OUTCRAWL_MAX_RESULTS = 5
-SUPPORTED_SEARCH_PROVIDERS = ("tavily", "parallel", "serply", "keenable", "outcrawl")
+# SpecStream search needs a bearer key (SPECSTREAM_API_KEY) and uses the fast
+# tier. Five results per query matches the Tavily path.
+SPECSTREAM_SEARCH_URL = "https://api.specstream.ai/v1/web-search"
+SPECSTREAM_MAX_RESULTS = 5
+SUPPORTED_SEARCH_PROVIDERS = (
+    "tavily",
+    "parallel",
+    "serply",
+    "keenable",
+    "outcrawl",
+    "specstream",
+)
 
 
 def _search_provider() -> str:
@@ -261,6 +272,61 @@ def _outcrawl_results(response: object) -> list[dict]:
     return normalized
 
 
+def _specstream_error(status: int, response: object) -> str:
+    """Prefer SpecStream's own `error.message` text over a bare status code."""
+    message = f"SpecStream returned HTTP status {status}"
+    if isinstance(response, dict):
+        error = response.get("error")
+        if isinstance(error, dict):
+            text = error.get("message")
+            if isinstance(text, str) and text.strip():
+                return f"{message}: {text.strip()}"
+    return message
+
+
+def _specstream_results(response: object) -> list[dict]:
+    """Decode one SpecStream search response into the example's existing result shape."""
+    if not isinstance(response, dict):
+        raise ValueError("SpecStream returned an invalid JSON response")
+
+    data = response.get("data")
+    sources = data.get("sources") if isinstance(data, dict) else None
+    if not isinstance(sources, list):
+        raise ValueError("SpecStream returned no data.sources array")
+
+    normalized = []
+    for item in sources:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not url.strip():
+            continue
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            title = url
+
+        snippet = item.get("snippet")
+        text = snippet.strip() if isinstance(snippet, str) else ""
+        if not text:
+            highlights = item.get("highlights")
+            if isinstance(highlights, list):
+                text = " ".join(
+                    part.strip()
+                    for part in highlights
+                    if isinstance(part, str) and part.strip()
+                )
+        normalized.append(
+            {
+                "title": title,
+                "url": url,
+                "content": text,
+                "raw_content": text,
+            }
+        )
+
+    return normalized
+
+
 def _execute_tavily_search(queries: List[str]) -> list[dict]:
     try:
         from tavily import TavilyClient
@@ -431,6 +497,48 @@ async def _execute_outcrawl_search(queries: List[str]) -> list[dict]:
     return all_results
 
 
+async def _execute_specstream_search(queries: List[str]) -> list[dict]:
+    import aiohttp
+
+    api_key = os.getenv("SPECSTREAM_API_KEY")
+    if not api_key:
+        raise ValueError("SPECSTREAM_API_KEY environment variable not set")
+
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+    timeout = aiohttp.ClientTimeout(total=30)
+    all_results = []
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        for query in queries:
+            try:
+                async with session.get(
+                    SPECSTREAM_SEARCH_URL,
+                    params={
+                        "q": query,
+                        "num": SPECSTREAM_MAX_RESULTS,
+                        "speed": "fast",
+                    },
+                    headers=headers,
+                ) as response:
+                    status = response.status
+                    try:
+                        payload = await response.json(content_type=None)
+                    except Exception:
+                        payload = None
+                    if status < 200 or status >= 300:
+                        raise ValueError(_specstream_error(status, payload))
+                all_results.append(
+                    {"results": _specstream_results(payload)[:SPECSTREAM_MAX_RESULTS]}
+                )
+            except Exception as e:
+                all_results.append({"error": str(e), "query": query})
+
+    return all_results
+
+
 @research_router.reasoner()
 async def generate_search_queries(
     task_description: str,
@@ -489,6 +597,8 @@ async def execute_search(queries: List[str]) -> dict:
         all_results = await _execute_keenable_search(queries)
     elif provider == "outcrawl":
         all_results = await _execute_outcrawl_search(queries)
+    elif provider == "specstream":
+        all_results = await _execute_specstream_search(queries)
     else:
         all_results = _execute_tavily_search(queries)
 

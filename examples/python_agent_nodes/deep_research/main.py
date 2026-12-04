@@ -35,6 +35,7 @@ if __name__ == "__main__":
         "serply": "Serply Search",
         "keenable": "Keenable Search",
         "outcrawl": "Outcrawl Search",
+        "specstream": "SpecStream Search",
     }.get(search_provider, search_provider)
     print("🔬 Deep Research Agent")
     print("🧠 Node ID: deep-research")
