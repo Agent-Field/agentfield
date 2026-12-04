@@ -119,9 +119,12 @@ describe.each(['memory', 'history'] as const)('%s refuses redirects', (kind) => 
       res.end();
     }));
     vi.stubEnv('http_proxy', proxy);
-    vi.stubEnv('HTTP_PROXY', proxy);
     vi.stubEnv('no_proxy', '');
-    vi.stubEnv('NO_PROXY', '');
+
+    if (process.platform !== 'win32') {
+      vi.stubEnv('HTTP_PROXY', proxy);
+      vi.stubEnv('NO_PROXY', '');
+    }
     await expectRedirectError(origin, { 'X-API-Key': 'secret-key' });
     expect(proxyRequests).toHaveLength(1);
     expect(proxyRequests[0].url).toContain(`${origin}/api/v1/memory/`);
