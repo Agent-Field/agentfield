@@ -53,6 +53,12 @@ describe('Agent', () => {
     expect(agent.config.agentFieldUrl).toBe('http://localhost:8080');
   });
 
+  it('forwards apiKey to the DID client so /did/register authenticates', () => {
+    const agent = new Agent({ nodeId: 'test-agent', apiKey: 'secret-key' });
+
+    expect((agent as any).didClient.defaultHeaders['X-API-Key']).toBe('secret-key');
+  });
+
   it('registers reasoners and skills directly', () => {
     const agent = new Agent({ nodeId: 'test-agent', devMode: true });
     agent.reasoner('hello', async () => ({ ok: true }));
