@@ -82,6 +82,15 @@ function throwIfOpenRouterAudioStreamError(
   );
 }
 
+/** Release an SSE body we stop reading early so the connection is not held open. */
+function cancelReaderQuietly(reader: { cancel?: () => Promise<void> | void }): void {
+  try {
+    void Promise.resolve(reader.cancel?.()).catch(() => undefined);
+  } catch {
+    /* best effort */
+  }
+}
+
 /**
  * Wrap raw little-endian PCM16 mono bytes in a WAV (RIFF) container.
  * OpenRouter's TTS endpoints emit PCM at 24 kHz; default to that.
@@ -635,7 +644,10 @@ export class OpenRouterMediaProvider implements MediaProvider {
             }
           }
         } catch (err) {
-          if (err instanceof MediaProviderError) throw err;
+          if (err instanceof MediaProviderError) {
+            cancelReaderQuietly(reader);
+            throw err;
+          }
           consecutiveParseErrors++;
           if (consecutiveParseErrors > MAX_CONSECUTIVE_PARSE_ERRORS) {
             throw new MediaProviderError(
@@ -671,7 +683,10 @@ export class OpenRouterMediaProvider implements MediaProvider {
               }
             }
           } catch (err) {
-            if (err instanceof MediaProviderError) throw err;
+            if (err instanceof MediaProviderError) {
+              cancelReaderQuietly(reader);
+              throw err;
+            }
             // final chunk malformed — ignore
           }
         }

@@ -217,6 +217,30 @@ describe('generateAudio in-band SSE errors', () => {
     expect((err as Error).message).toContain('stream failed');
   });
 
+  it('cancels the response body when an error event ends the stream early', async () => {
+    const encoder = new TextEncoder();
+    const cancel = vi.fn(async () => undefined);
+    // The stream stays open after the error event, like a live connection.
+    const reads = [
+      { done: false, value: encoder.encode(`data: ${errEvent}\n\n`) },
+      new Promise<never>(() => undefined),
+    ];
+    let i = 0;
+    const reader = { read: vi.fn(() => Promise.resolve(reads[i++])), cancel };
+    mockFetch.mockResolvedValueOnce({ ok: true, body: { getReader: () => reader } });
+
+    const err = await chatAudioProvider()
+      .generateAudio({ text: 'hello', model: 'openai/gpt-audio-mini', format: 'pcm16' })
+      .then(
+        () => new Error('expected rejection'),
+        (e: unknown) => e
+      );
+
+    expect(err).toBeInstanceOf(MediaProviderError);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(reader.read).toHaveBeenCalledTimes(1);
+  });
+
   // Remaining detail branches: a JSON number/boolean is neither a string nor an
   // object; an object may carry only a message, only a code, or neither.
   it.each([
