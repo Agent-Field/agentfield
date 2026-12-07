@@ -98,10 +98,11 @@ function statusVariant(
  * field would be missing. Strings are parsed first so a pasted body is
  * unwrapped too.
  *
- * This runs only when a stored input is loaded into the box, where the user
- * sees the result before running it. It never rewrites what the user typed:
- * a reasoner may legitimately take a single object field named `input`, and
- * Execute and the copied cURL send the box exactly as it reads.
+ * This runs only to seed the box from a run opened from the run page (its
+ * stored input is the execute request), where the user sees the result before
+ * running it. It never rewrites what the user typed or what the reasoner
+ * history served: a reasoner may legitimately take a single object field named
+ * `input`, and Execute and the copied cURL send the box exactly as it reads.
  */
 function stripInputEnvelope(value: unknown): unknown {
   let v = value;
@@ -528,7 +529,9 @@ export function PlaygroundPage() {
   function handleLoadInput(run: RecentRun) {
     if (run.input_data !== undefined && run.input_data !== null) {
       try {
-        setInput(JSON.stringify(stripInputEnvelope(run.input_data), null, 2));
+        // The reasoner history API already serves the decoded input, not the
+        // execute request, so it is loaded as it is.
+        setInput(JSON.stringify(run.input_data, null, 2));
         setInputError(null);
       } catch {
         // ignore
