@@ -1,5 +1,5 @@
 import type { HarnessProvider } from './base.js';
-import { resolveRoot, taskInput } from './base.js';
+import { argvSafe, resolveRoot, taskInput } from './base.js';
 import type { RawResult } from '../types.js';
 import { createRawResult, createMetrics } from '../types.js';
 import { markProviderCommand, runCli } from '../cli.js';
@@ -29,7 +29,7 @@ export class GeminiProvider implements HarnessProvider {
     if (modelValue) {
       cmd.push('-m', modelValue);
     }
-    cmd.push('-p', input);
+    cmd.push('-p', argvSafe(input));
 
     const startApi = Date.now();
     try {

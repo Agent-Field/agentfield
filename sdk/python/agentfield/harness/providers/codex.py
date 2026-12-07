@@ -16,7 +16,7 @@ from agentfield.harness._cli import (
 )
 from agentfield.harness._availability import ensure_cli_available, provider_unavailable
 from agentfield.harness._result import FailureType, Metrics, RawResult
-from agentfield.harness.providers._base import _task_input
+from agentfield.harness.providers._base import _argv_safe, _task_input
 
 
 class CodexProvider:
@@ -59,7 +59,7 @@ class CodexProvider:
         if variant_value:
             cmd.extend(["-c", f"model_reasoning_effort={variant_value}"])
 
-        cmd.append(prompt)
+        cmd.append(_argv_safe(prompt))
 
         env: Dict[str, str] = {}
         env_value = options.get("env")

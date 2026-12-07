@@ -42,7 +42,7 @@ func (p *GeminiProvider) Execute(ctx context.Context, prompt string, options Opt
 	}
 
 	// Prompt passed via -p flag.
-	cmd = append(cmd, "-p", prompt)
+	cmd = append(cmd, "-p", argvSafePrompt(prompt))
 
 	env := make(map[string]string)
 	for k, v := range options.Env {

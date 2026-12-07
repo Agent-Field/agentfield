@@ -1,5 +1,5 @@
 import type { HarnessProvider } from './base.js';
-import { resolveRoot, taskInput } from './base.js';
+import { argvSafe, resolveRoot, taskInput } from './base.js';
 import type { RawResult } from '../types.js';
 import { createRawResult, createMetrics } from '../types.js';
 import { markProviderCommand, runCli, parseJsonl, extractFinalText } from '../cli.js';
@@ -38,7 +38,7 @@ export class CodexProvider implements HarnessProvider {
       cmd.push('-c', `model_reasoning_effort=${variantValue}`);
     }
 
-    cmd.push(input);
+    cmd.push(argvSafe(input));
 
     const startApi = Date.now();
     try {

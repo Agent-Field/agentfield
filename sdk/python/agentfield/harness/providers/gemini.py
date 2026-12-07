@@ -13,7 +13,7 @@ from agentfield.harness._cli import (
 )
 from agentfield.harness._availability import ensure_cli_available, provider_unavailable
 from agentfield.harness._result import FailureType, Metrics, RawResult
-from agentfield.harness.providers._base import _task_input
+from agentfield.harness.providers._base import _argv_safe, _task_input
 
 
 class GeminiProvider:
@@ -43,7 +43,7 @@ class GeminiProvider:
         model_value, _variant_value = resolve_model_and_variant(options)
         if model_value:
             cmd.extend(["-m", model_value])
-        cmd.extend(["-p", prompt])
+        cmd.extend(["-p", _argv_safe(prompt)])
 
         env: Dict[str, str] = {}
         env_value = options.get("env")

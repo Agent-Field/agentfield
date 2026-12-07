@@ -60,6 +60,17 @@ func StripANSI(text string) string {
 	return ansiRe.ReplaceAllString(text, "")
 }
 
+// argvSafePrompt keeps a prompt passed as a CLI argument from being read as an
+// option. gemini and cursor reject an argument that starts with "-" (a markdown
+// bullet or "---" front matter in a system prompt, say); a leading newline keeps
+// it a plain value and means nothing to the model.
+func argvSafePrompt(prompt string) string {
+	if strings.HasPrefix(prompt, "-") {
+		return "\n" + prompt
+	}
+	return prompt
+}
+
 // CLIResult holds the output from a CLI subprocess.
 type CLIResult struct {
 	Stdout     string

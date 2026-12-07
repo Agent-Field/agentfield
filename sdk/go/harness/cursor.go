@@ -64,7 +64,7 @@ func (p *CursorProvider) Execute(ctx context.Context, prompt string, options Opt
 	}
 
 	// Prompt is positional, last.
-	cmd = append(cmd, prompt)
+	cmd = append(cmd, argvSafePrompt(prompt))
 
 	env := make(map[string]string)
 	for k, v := range options.Env {
