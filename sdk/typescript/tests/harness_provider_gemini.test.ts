@@ -135,3 +135,21 @@ describe('provider factory', () => {
     expect(provider).toBeInstanceOf(GeminiProvider);
   });
 });
+
+describe('gemini provider signal handling', () => {
+  it('reports a signal-killed CLI as a crash even with partial output', async () => {
+    vi.spyOn(cli, 'runCli').mockResolvedValue({
+      stdout: 'partial',
+      stderr: 'out of memory',
+      exitCode: -9,
+    });
+
+    const result = await new GeminiProvider().execute('hello', {});
+
+    expect(result.result).toBe('partial');
+    expect(result.isError).toBe(true);
+    expect(result.errorMessage).toBe('Process killed by signal 9. stderr: out of memory');
+    expect(result.failureType).toBe('crash');
+    expect(result.returnCode).toBe(-9);
+  });
+});
