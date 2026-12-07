@@ -314,4 +314,57 @@ describe("SSE hooks", () => {
     expect(runsCalls()).toBe(2);
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["step-detail", "exec-20"] }, { cancelRefetch: false });
   });
+
+  // Contract: an event that arrives while its query is mid-fetch is not lost.
+  // The fetch in flight may predate the event, so the key is held back and
+  // refreshed once that fetch has settled; other keys are not delayed.
+  it("useSSESync holds a key back while its query is mid-fetch and refreshes it afterwards", async () => {
+    const queryClient = new QueryClient();
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    let finish!: () => void;
+    const inFlight = new Promise<string>((resolve) => {
+      finish = () => resolve("before the event");
+    });
+    void queryClient.fetchQuery({ queryKey: ["runs"], queryFn: () => inFlight });
+
+    const quiet = { latestEvent: null, connected: false, reconnecting: false };
+    sseSyncState.responses = [
+      {
+        latestEvent: {
+          type: "execution_updated",
+          data: { run_id: "run-1", execution_id: "exec-1", type: "execution_updated" },
+        },
+        connected: true,
+        reconnecting: false,
+      },
+      quiet,
+      quiet,
+    ];
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <SSESyncProvider>{children}</SSESyncProvider>
+      </QueryClientProvider>
+    );
+    renderHook(() => useSSESync(), { wrapper });
+    const runsCalls = () =>
+      invalidateQueries.mock.calls.filter(([f]) => JSON.stringify((f as { queryKey: unknown }).queryKey) === '["runs"]').length;
+
+    expect(runsCalls()).toBe(0);
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["dashboard-summary"] }, { cancelRefetch: false });
+
+    // Still fetching at the next look: still held back.
+    await act(async () => {
+      vi.advanceTimersByTime(LIVE_REFRESH_INTERVAL_MS);
+    });
+    expect(runsCalls()).toBe(0);
+
+    await act(async () => {
+      finish();
+      await inFlight;
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(LIVE_REFRESH_INTERVAL_MS);
+    });
+    expect(runsCalls()).toBe(1);
+  });
 });

@@ -74,15 +74,31 @@ function useCoalescedInvalidation() {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFlush = useRef(0);
 
-  const flush = useCallback(() => {
-    timer.current = null;
-    lastFlush.current = Date.now();
-    const keys = [...pending.current.values()];
-    pending.current.clear();
-    for (const queryKey of keys) {
-      void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
-    }
-  }, [queryClient]);
+  const flush = useCallback(
+    function flush() {
+      timer.current = null;
+      lastFlush.current = Date.now();
+      const keys = [...pending.current.values()];
+      pending.current.clear();
+      let deferred = false;
+      for (const queryKey of keys) {
+        // A refetch already in flight may hold a response read before this
+        // event. Invalidating now would reuse it (cancelRefetch is off) and
+        // mark it fresh, and the event would never show. Keep the key and
+        // look again next interval, when that fetch has settled.
+        if (queryClient.isFetching({ queryKey }) > 0) {
+          pending.current.set(JSON.stringify(queryKey), queryKey);
+          deferred = true;
+          continue;
+        }
+        void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+      }
+      if (deferred) {
+        timer.current = setTimeout(flush, LIVE_REFRESH_INTERVAL_MS);
+      }
+    },
+    [queryClient],
+  );
 
   const schedule = useCallback(
     (keys: ReadonlyArray<readonly unknown[]>) => {
@@ -101,6 +117,7 @@ function useCoalescedInvalidation() {
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);
+      timer.current = null;
     },
     [],
   );
