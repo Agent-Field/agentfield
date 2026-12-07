@@ -284,3 +284,123 @@ async def test_execute_strips_model_variant_suffix(monkeypatch):
 
     assert captured["options"].kwargs["model"] == "sonnet"
     assert raw.is_error is False
+
+
+@pytest.mark.asyncio
+async def test_execute_marks_error_when_success_subtype_has_is_error(monkeypatch):
+    from agentfield.harness.providers.claude import ClaudeCodeProvider
+
+    class FakeClaudeAgentOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    def fake_query(*, prompt: str, options: FakeClaudeAgentOptions):
+        _ = (prompt, options)
+        return _AsyncStream(
+            [
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": True,
+                    "result": "API Error: 500 Internal Server Error",
+                    "session_id": "sess-err-1",
+                    "num_turns": 1,
+                }
+            ]
+        )
+
+    fake_sdk = ModuleType("claude_agent_sdk")
+    setattr(fake_sdk, "ClaudeAgentOptions", FakeClaudeAgentOptions)
+    setattr(fake_sdk, "query", fake_query)
+    monkeypatch.setitem(__import__("sys").modules, "claude_agent_sdk", fake_sdk)
+
+    raw = await ClaudeCodeProvider().execute("hello", {})
+
+    assert raw.is_error is True
+    assert raw.error_message == "API Error: 500 Internal Server Error"
+    assert raw.metrics.session_id == "sess-err-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result_msg", "expected_error"),
+    [
+        (
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": False,
+                "errors": ["Tool execution failed", "Upstream timeout"],
+                "session_id": "sess-err-2",
+            },
+            "Tool execution failed\nUpstream timeout",
+        ),
+        (
+            {
+                "subtype": "error_max_turns",
+                "is_error": False,
+                "session_id": "sess-err-3",
+            },
+            "error_max_turns",
+        ),
+    ],
+)
+async def test_execute_marks_error_on_error_subtypes(
+    monkeypatch, result_msg: dict[str, Any], expected_error: str
+):
+    from agentfield.harness.providers.claude import ClaudeCodeProvider
+
+    class FakeClaudeAgentOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    def fake_query(*, prompt: str, options: FakeClaudeAgentOptions):
+        _ = (prompt, options)
+        return _AsyncStream([result_msg])
+
+    fake_sdk = ModuleType("claude_agent_sdk")
+    setattr(fake_sdk, "ClaudeAgentOptions", FakeClaudeAgentOptions)
+    setattr(fake_sdk, "query", fake_query)
+    monkeypatch.setitem(__import__("sys").modules, "claude_agent_sdk", fake_sdk)
+
+    raw = await ClaudeCodeProvider().execute("hello", {})
+
+    assert raw.is_error is True
+    assert raw.error_message == expected_error
+    assert raw.metrics.session_id == result_msg["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_execute_normal_success_has_no_error(monkeypatch):
+    from agentfield.harness.providers.claude import ClaudeCodeProvider
+
+    class FakeClaudeAgentOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    def fake_query(*, prompt: str, options: FakeClaudeAgentOptions):
+        _ = (prompt, options)
+        return _AsyncStream(
+            [
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": "All done",
+                    "session_id": "sess-ok-1",
+                    "num_turns": 2,
+                }
+            ]
+        )
+
+    fake_sdk = ModuleType("claude_agent_sdk")
+    setattr(fake_sdk, "ClaudeAgentOptions", FakeClaudeAgentOptions)
+    setattr(fake_sdk, "query", fake_query)
+    monkeypatch.setitem(__import__("sys").modules, "claude_agent_sdk", fake_sdk)
+
+    raw = await ClaudeCodeProvider().execute("hello", {})
+
+    assert raw.is_error is False
+    assert raw.error_message is None
+    assert raw.result == "All done"
+    assert raw.metrics.session_id == "sess-ok-1"
