@@ -56,7 +56,8 @@ type RateLimiterConfig struct {
 	MaxRetries int
 	// BaseDelay is the starting backoff delay, doubled each attempt.
 	BaseDelay time.Duration
-	// MaxDelay caps the backoff delay.
+	// MaxDelay caps the exponential backoff base delay. A server Retry-After
+	// hint may raise the base up to max(MaxDelay, 300s) before jitter is applied.
 	MaxDelay time.Duration
 	// JitterFactor is the fraction (0..1) of random variation applied to each delay.
 	JitterFactor float64

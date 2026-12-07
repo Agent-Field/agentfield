@@ -363,6 +363,18 @@ func TestBackoffDelayHonorsRetryAfterAboveMaxDelay(t *testing.T) {
 	}
 }
 
+func TestBackoffDelayNegativeJitterNeverUndercutsRetryAfter(t *testing.T) {
+	rl := NewRateLimiter(RateLimiterConfig{
+		BaseDelay:    time.Second,
+		MaxDelay:     5 * time.Second,
+		JitterFactor: 0.25,
+	})
+	rl.containerSeed = 2 // The first draw is below 0.5 and produces negative jitter.
+
+	// Unclamped, this would wait about 16.7s; the server asked for 20s.
+	assert.Equal(t, 20*time.Second, rl.backoffDelay(0, 20*time.Second))
+}
+
 func TestBackoffDelayCapsRetryAfterAtCeiling(t *testing.T) {
 	rl := NewRateLimiter(RateLimiterConfig{
 		BaseDelay:    time.Second,

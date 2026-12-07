@@ -44,6 +44,14 @@ describe('StatelessRateLimiter', () => {
     }
   });
 
+  it('never lets negative jitter shorten a retry-after above maxDelay', () => {
+    const limiter = new StatelessRateLimiter({ baseDelay: 1.0, jitterFactor: 0.25, maxDelay: 5.0 });
+    // A draw of 0.25 gives -50% of the jitter range: 20s unclamped would be 17.5s.
+    vi.spyOn(limiter as any, '_createJitterRng').mockReturnValue(() => 0.25);
+
+    expect((limiter as any)._calculateBackoffDelay(0, 20)).toBe(20);
+  });
+
   it('caps the retry-after base delay at 300 seconds', () => {
     const limiter = new StatelessRateLimiter({ baseDelay: 1.0, jitterFactor: 0.0, maxDelay: 5.0 });
 
