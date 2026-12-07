@@ -64,14 +64,25 @@ export class CodexProvider implements HarnessProvider {
         }
       }
 
-      const isError = exitCode !== 0 && !resultText;
+      // A negative exit code means the CLI died from a signal, so any text is partial.
+      const killed = exitCode < 0;
+      const isError = killed || (exitCode !== 0 && !resultText);
+      let errorMessage = isError ? stderr.trim() : undefined;
+      if (killed) {
+        errorMessage = `Process killed by signal ${-exitCode}.`;
+        if (stderr.trim()) {
+          errorMessage += ` stderr: ${stderr.trim().slice(0, 500)}`;
+        }
+      }
 
       return createRawResult({
         result: resultText,
         messages: events,
         metrics: createMetrics({ durationApiMs: Date.now() - startApi, numTurns, sessionId, model: modelValue }),
         isError,
-        errorMessage: isError ? stderr.trim() : undefined,
+        errorMessage,
+        failureType: isError ? 'crash' : 'none',
+        returnCode: exitCode,
       });
     } catch (err) {
       if (err instanceof HarnessProviderUnavailable) {
