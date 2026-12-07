@@ -855,7 +855,8 @@ const postgresRunActivityIndexStatement = "CREATE INDEX CONCURRENTLY IF NOT EXIS
 // uses an invalid index, so it has to be dropped by hand.
 const postgresInvalidRunActivityIndexQuery = `SELECT EXISTS (
 	SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-	WHERE c.relname = 'idx_executions_run_activity' AND NOT i.indisvalid)`
+	WHERE c.relname = 'idx_executions_run_activity' AND i.indrelid = 'executions'::regclass
+	AND NOT i.indisvalid)`
 
 // ensureRunActivityIndex creates the runs-list activity index. A failure is
 // logged, not fatal: the list returns the same page without it, only slower.
