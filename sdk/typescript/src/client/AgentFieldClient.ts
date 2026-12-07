@@ -558,8 +558,16 @@ export class AgentFieldClient {
 
         if (isTerminalExecutionStatus(status)) {
           if (status === 'succeeded') {
-            const wrappedResult = snapshot.result?.result;
-            return (wrappedResult === undefined ? snapshot.result : wrappedResult) as T;
+            // Scalars, arrays and null come back as `{ result: <value> }`; objects
+            // come back unchanged. A bare `{ result: null }` is the envelope for a
+            // null result, but an object that also carries other keys alongside
+            // `result: null` is the caller's own object, so keep it whole.
+            const wrapper = snapshot.result;
+            const wrapped = wrapper?.result;
+            if (wrapped === undefined || (wrapped === null && Object.keys(wrapper).length > 1)) {
+              return wrapper as T;
+            }
+            return wrapped as T;
           }
           const detail = snapshot.error || snapshot.statusReason || status;
           const failure: ExecutionError = Object.assign(

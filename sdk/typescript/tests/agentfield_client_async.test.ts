@@ -121,6 +121,15 @@ describe('AgentFieldClient.waitForExecutionResult', () => {
     await expect(makeClient(base).waitForExecutionResult('exec-1')).resolves.toBe(value);
   });
 
+  it('keeps a result object whole when it has a null result field next to other keys', async () => {
+    const payload = { result: null, reason: 'no matches' };
+    const { base } = await startServer((req, res) => {
+      res.status(200).json({ status: 'succeeded', result: payload });
+    });
+
+    await expect(makeClient(base).waitForExecutionResult('exec-1')).resolves.toEqual(payload);
+  });
+
   it('throws when the execution fails', async () => {
     const { base } = await startServer((req, res) => {
       res.status(200).json({ execution_id: 'exec-1', status: 'failed', error: 'blew up' });
