@@ -19,7 +19,7 @@ import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urlparse
 
 from agentfield import openrouter_retry
 from agentfield.openrouter_attribution import merge_attribution_headers
@@ -3140,6 +3140,11 @@ WAVESPEED_DEFAULT_VIDEO_MODEL = "alibaba/wan-3.0/text-to-video"
 WAVESPEED_DEFAULT_IMAGE_TO_VIDEO_MODEL = "alibaba/wan-3.0/image-to-video"
 WAVESPEED_DEFAULT_AUDIO_MODEL = "wavespeed-ai/qwen3-tts/text-to-speech"
 WAVESPEED_MAX_DOWNLOAD_REDIRECTS = 3
+# Seconds a submit may wait for bytes. Sync-mode submissions
+# (``enable_sync_mode``) hold the response open while the model runs, which can
+# take longer than the default window.
+WAVESPEED_SUBMIT_READ_TIMEOUT = 60.0
+WAVESPEED_SYNC_SUBMIT_READ_TIMEOUT = 150.0
 # Terminal states after which a prediction can never complete.
 WAVESPEED_FAILED_STATUSES = frozenset(
     {"failed", "cancelled", "canceled", "timeout", "deleted"}
@@ -3305,11 +3310,24 @@ class WaveSpeedProvider(MediaProvider):
                 f"Invalid WaveSpeedAI model id {send_model!r}: expected "
                 "slash-separated names such as 'bytedance/seedream-v5.5'"
             )
+        if payload.get("enable_base64_output"):
+            raise ValueError(
+                "WaveSpeedAI inline base64 output is not supported: outputs are "
+                "returned as URLs. Remove enable_base64_output."
+            )
         headers = {
             "Authorization": f"Bearer {self._require_api_key()}",
             "Content-Type": "application/json",
         }
-        timeout = aiohttp.ClientTimeout(total=None, connect=30.0, sock_read=60.0)
+        timeout = aiohttp.ClientTimeout(
+            total=None,
+            connect=30.0,
+            sock_read=(
+                WAVESPEED_SYNC_SUBMIT_READ_TIMEOUT
+                if payload.get("enable_sync_mode")
+                else WAVESPEED_SUBMIT_READ_TIMEOUT
+            ),
+        )
         async with aiohttp.ClientSession(timeout=timeout) as session:
             # Redirects are never followed on submit: replaying the POST to
             # another location could start a second billed prediction.
@@ -3389,49 +3407,71 @@ class WaveSpeedProvider(MediaProvider):
     async def _download(self, url: str) -> bytes:
         """Download an output file within the provider timeout.
 
-        Redirects are followed by hand (at most
-        ``WAVESPEED_MAX_DOWNLOAD_REDIRECTS``) so every hop passes the same
-        HTTPS and non-local check as the first URL. The body is read in chunks
-        and the size limit is enforced while reading.
+        ``timeout`` bounds the whole download, redirects included. Redirects
+        are followed by hand (at most ``WAVESPEED_MAX_DOWNLOAD_REDIRECTS``) so
+        every hop passes the same HTTPS and non-local check as the first URL.
+        The body is read in chunks and the size limit is enforced while
+        reading.
         """
+        import asyncio
+
         import aiohttp
 
         timeout = aiohttp.ClientTimeout(total=self._timeout, connect=30.0)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            current = url
-            for _ in range(WAVESPEED_MAX_DOWNLOAD_REDIRECTS + 1):
-                _assert_safe_download_url(current)
-                async with session.get(current, allow_redirects=False) as response:
-                    if response.status in (301, 302, 303, 307, 308):
-                        location = response.headers.get("Location")
-                        if not location:
-                            raise RuntimeError(
-                                "WaveSpeedAI output redirect from "
-                                f"{self._url_label(current)} has no Location"
-                            )
-                        current = urljoin(current, location)
-                        continue
-                    if response.status != 200:
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                return await asyncio.wait_for(
+                    self._fetch_output(session, url), timeout=self._timeout
+                )
+        except asyncio.TimeoutError:
+            raise TimeoutError(
+                f"WaveSpeedAI output download did not finish within "
+                f"{self._timeout} seconds"
+            ) from None
+
+    async def _fetch_output(self, session: Any, url: str) -> bytes:
+        from yarl import URL
+
+        current = url
+        for _ in range(WAVESPEED_MAX_DOWNLOAD_REDIRECTS + 1):
+            _assert_safe_download_url(current)
+            async with session.get(current, allow_redirects=False) as response:
+                if response.status in (301, 302, 303, 307, 308):
+                    location = response.headers.get("Location")
+                    if not location:
                         raise RuntimeError(
-                            "Failed to download WaveSpeedAI output from "
-                            f"{self._url_label(current)}: HTTP {response.status}"
+                            "WaveSpeedAI output redirect from "
+                            f"{self._url_label(current)} has no Location"
                         )
-                    content_length = response.headers.get("Content-Length")
-                    if content_length and int(content_length) > MAX_AUDIO_B64_BYTES:
+                    try:
+                        current = str(URL(current).join(URL(location)))
+                    except ValueError:
                         raise RuntimeError(
-                            f"WaveSpeedAI output too large ({int(content_length)} bytes)"
+                            "WaveSpeedAI output redirect from "
+                            f"{self._url_label(current)} has an invalid Location"
+                        ) from None
+                    continue
+                if response.status != 200:
+                    raise RuntimeError(
+                        "Failed to download WaveSpeedAI output from "
+                        f"{self._url_label(current)}: HTTP {response.status}"
+                    )
+                content_length = response.headers.get("Content-Length")
+                if content_length and int(content_length) > MAX_AUDIO_B64_BYTES:
+                    raise RuntimeError(
+                        f"WaveSpeedAI output too large ({int(content_length)} bytes)"
+                    )
+                chunks: List[bytes] = []
+                total = 0
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    total += len(chunk)
+                    if total > MAX_AUDIO_B64_BYTES:
+                        raise RuntimeError(
+                            "WaveSpeedAI output exceeded "
+                            f"{MAX_AUDIO_B64_BYTES} byte limit"
                         )
-                    chunks: List[bytes] = []
-                    total = 0
-                    async for chunk in response.content.iter_chunked(64 * 1024):
-                        total += len(chunk)
-                        if total > MAX_AUDIO_B64_BYTES:
-                            raise RuntimeError(
-                                "WaveSpeedAI output exceeded "
-                                f"{MAX_AUDIO_B64_BYTES} byte limit"
-                            )
-                        chunks.append(chunk)
-                    return b"".join(chunks)
+                    chunks.append(chunk)
+                return b"".join(chunks)
         raise RuntimeError(
             f"WaveSpeedAI output redirected more than "
             f"{WAVESPEED_MAX_DOWNLOAD_REDIRECTS} times"

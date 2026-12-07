@@ -840,3 +840,126 @@ async def test_outputs_that_are_not_a_list_are_not_split_into_images(
 
     with pytest.raises(RuntimeError, match="no outputs"):
         await WaveSpeedProvider(api_key="k").generate_image("A cat")
+
+
+class SlowResponse(FakeResponse):
+    """A response that takes ``delay`` seconds (real time) to arrive."""
+
+    def __init__(self, *args, delay=0.05, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.delay = delay
+
+    async def __aenter__(self):
+        await asyncio.sleep(self.delay)
+        return self
+
+
+@pytest.mark.asyncio
+async def test_audio_download_timeout_covers_the_whole_redirect_chain(monkeypatch):
+    hops = [
+        SlowResponse(
+            b"",
+            status=302,
+            headers={"Location": f"https://x.test/hop{i}.mp3"},
+        )
+        for i in range(3)
+    ]
+    session = ScriptedSession(
+        created(),
+        [completed(["https://x.test/s.mp3"])] + hops + [FakeResponse(b"ID3")],
+    )
+    install(monkeypatch, session)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    # Each hop is within the 0.12 s budget; together they are not.
+    with pytest.raises(TimeoutError, match="did not finish"):
+        await WaveSpeedProvider(
+            api_key="k", poll_interval=0, timeout=0.12
+        ).generate_audio("Hello")
+
+    assert loop.time() - started < 2.0
+
+
+@pytest.mark.asyncio
+async def test_redirect_location_keeps_empty_path_segments(monkeypatch, no_sleep):
+    session = ScriptedSession(
+        created(),
+        [
+            completed(["https://x.test/base/s.mp3"]),
+            redirect("dir//key/s.mp3"),
+            FakeResponse(b"ID3"),
+        ],
+    )
+    install(monkeypatch, session)
+
+    await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+    # A relative Location resolves against the current URL without collapsing
+    # the empty path segment, which is part of the object key.
+    assert session.gets[-1][0] == "https://x.test/base/dir//key/s.mp3"
+
+
+@pytest.mark.asyncio
+async def test_unparseable_redirect_location_raises(monkeypatch, no_sleep):
+    session = ScriptedSession(
+        created(),
+        [completed(["https://x.test/s.mp3"]), redirect("http://[bad")],
+    )
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match="invalid Location"):
+        await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [True, "true", 1])
+async def test_inline_base64_output_is_rejected_before_submitting(
+    monkeypatch, no_sleep, flag
+):
+    session = ScriptedSession(created())
+    install(monkeypatch, session)
+
+    with pytest.raises(ValueError, match="base64"):
+        await WaveSpeedProvider(api_key="k").generate_image(
+            "A cat", enable_base64_output=flag
+        )
+
+    assert session.posts == []
+
+
+@pytest.mark.asyncio
+async def test_inline_base64_output_false_is_not_rejected(monkeypatch, no_sleep):
+    session = ScriptedSession(created(), [completed(["https://x.test/a.png"])])
+    install(monkeypatch, session)
+
+    await WaveSpeedProvider(api_key="k").generate_image(
+        "A cat", enable_base64_output=False
+    )
+
+    assert session.posts[0][1]["json"]["enable_base64_output"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra, at_least",
+    [({}, 30.0), ({"enable_sync_mode": True}, 110.0)],
+)
+async def test_sync_mode_submit_waits_longer_than_a_plain_submit(
+    monkeypatch, no_sleep, extra, at_least
+):
+    session = ScriptedSession(created(), [completed(["https://x.test/a.png"])])
+    captured = []
+
+    def factory(**kwargs):
+        captured.append(kwargs)
+        return session
+
+    monkeypatch.setattr("aiohttp.ClientSession", factory)
+
+    await WaveSpeedProvider(api_key="k").generate_image("A cat", **extra)
+
+    sock_read = captured[0]["timeout"].sock_read
+    assert sock_read >= at_least
+    if not extra:
+        assert sock_read < 110.0
