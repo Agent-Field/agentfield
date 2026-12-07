@@ -515,12 +515,13 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 	}
 
 	type contentPart struct {
-		Type     string `json:"type"`
-		Text     string `json:"text,omitempty"`
-		B64JSON  string `json:"b64_json,omitempty"`
-		ImageURL struct {
-			URL string `json:"url"`
-		} `json:"image_url"`
+		Type    string `json:"type"`
+		Text    string `json:"text,omitempty"`
+		B64JSON string `json:"b64_json,omitempty"`
+		// ImageURL is normally {"url": "..."}; it is kept raw so that a
+		// provider sending a bare string cannot fail the whole parts array
+		// (which would drop the text and the other images).
+		ImageURL json.RawMessage `json:"image_url,omitempty"`
 	}
 
 	result := &MediaResponse{RawResponse: json.RawMessage(respBody)}
@@ -537,7 +538,7 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 					case "text":
 						result.Text = part.Text
 					case "image_url", "image":
-						if img, ok := imageDataFromOpenRouterURL(part.ImageURL.URL); ok {
+						if img, ok := imageDataFromOpenRouterURL(openRouterPartImageURL(part.ImageURL)); ok {
 							result.Images = append(result.Images, img)
 						} else if part.B64JSON != "" {
 							result.Images = append(result.Images, ImageData{B64JSON: part.B64JSON})
@@ -571,6 +572,26 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 	}
 
 	return result, nil
+}
+
+// openRouterPartImageURL extracts the URL from a content part's image_url,
+// which is {"url": "..."} per the chat-completions schema. A bare string is
+// accepted too; anything else yields "".
+func openRouterPartImageURL(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var obj struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		return obj.URL
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return ""
 }
 
 // imageDataFromOpenRouterURL maps an OpenRouter image_url.url the same way
