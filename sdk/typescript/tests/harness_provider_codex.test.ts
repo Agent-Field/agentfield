@@ -148,3 +148,21 @@ describe('provider factory', () => {
     expect(provider).toBeInstanceOf(CodexProvider);
   });
 });
+
+describe('codex provider signal handling', () => {
+  it('reports a signal-killed CLI as a crash even with partial output', async () => {
+    vi.spyOn(cli, 'runCli').mockResolvedValue({
+      stdout: '{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}\n',
+      stderr: 'out of memory',
+      exitCode: -9,
+    });
+
+    const result = await new CodexProvider().execute('hello', {});
+
+    expect(result.result).toBe('partial');
+    expect(result.isError).toBe(true);
+    expect(result.errorMessage).toBe('Process killed by signal 9. stderr: out of memory');
+    expect(result.failureType).toBe('crash');
+    expect(result.returnCode).toBe(-9);
+  });
+});

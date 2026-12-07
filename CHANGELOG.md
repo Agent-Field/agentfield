@@ -6,6 +6,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.6] - 2026-12-07
+
+
+### Fixed
+
+- Fix(sdk-ts): treat signal-killed codex and gemini runs as errors (#1277) (b9e83e6)
+
+- Fix(sdk): honor Retry-After above maxDelay in TypeScript and Go rate limiters (#1241)
+
+* fix(sdk): honor Retry-After above maxDelay in TypeScript and Go rate limiters
+
+Both limiters ignored a Retry-After larger than maxDelay and fell back to a shorter exponential backoff, and negative jitter could shorten an honored hint. Mirror the Python SDK: honor the hint up to a 300s ceiling and never undercut it with jitter.
+
+* docs(sdk): clarify the Retry-After base delay cap
+
+* test(sdk): pin negative jitter against the Retry-After floor deterministically
+
+The existing floor tests loop over attempts and only catch a missing clamp
+when the process-derived seed happens to draw negative jitter. Pin the draw
+(TypeScript) and the seed (Go) so the clamp is always exercised, and say in
+the Go MaxDelay doc that Retry-After can raise the base up to 300s.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (c75ebdc)
+
+- Fix(sdk-ts): read rate-limit hints from AI SDK errors (#1255)
+
+* fix(sdk-ts): read rate-limit hints from AI SDK errors
+
+* fix(sdk-ts): honor retry-after-ms in the rate limiter
+
+* fix(sdk-ts): ignore malformed retry-after-ms values instead of masking retry-after
+
+parseFloat accepted numeric prefixes ("1bogus" -> 1) and Infinity, so a
+malformed retry-after-ms header won over a valid retry-after. Require a
+complete finite non-negative number and fall through otherwise.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (3f35b65)
+
 ## [0.1.148-rc.5] - 2026-12-07
 
 
