@@ -6,6 +6,130 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.3] - 2026-12-07
+
+
+### CI
+
+- Ci: include Python SDK modules in patch coverage (#1256)
+
+Co-authored-by: Jocelyn <263042152+k65010825-ship-it@users.noreply.github.com> (81310fb)
+
+
+
+### Fixed
+
+- Fix(cli): default OpenRouter model to gemini-3.8-flash (#1265)
+
+* fix(cli): default OpenRouter model to gemini-3.8-flash
+
+openrouter/google/gemini-2.5-flash is no longer served by OpenRouter, so
+agents scaffolded by `af init` (and the model `af doctor` recommends)
+failed on the first app.ai() call. Use openrouter/google/gemini-3.8-flash,
+the same model the Google path already recommends since #1133.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* docs: replace the removed OpenRouter gemini-2.5-flash slug in examples
+
+google/gemini-2.5-flash is no longer listed by OpenRouter (only the -lite,
+-image and -preview variants remain), so the skill's model-override curl
+example, the cheap-model suggestion, and the Pi/harness_duo docs pointed at
+a model that errors. Use google/gemini-3.8-flash, the new af init default.
+The embedded skill copy is kept in sync with skills/.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(sdk-python): add the gemini-3.8-flash context window to the fallback table
+
+The Python SDK sizes its prompt-trim budget from AIConfig._MODEL_CONTEXT_LIMITS
+and falls back to a 10,192-token window for any model not listed, which trims
+prompts above roughly 3k input tokens. The new af init / af doctor OpenRouter
+default (and the existing Google recommendation) was not in the table, so a
+freshly scaffolded agent would have been trimmed aggressively. Add both
+slugs at 1M tokens, like the models they replace.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com> (93f9410)
+
+- Fix(sdk-go): read image_url.url in GenerateImage content parts (#1258)
+
+* fix(sdk-go): read image_url.url in GenerateImage content parts
+
+OpenRouter returns chat-completions images in content as image_url.url,
+either a data:image base64 URL or an https URL. GenerateImage only read a
+flat b64_json field, so those parts became empty ImageData. Decode the URL
+the same way message.images[] already does, and keep the flat b64_json
+fallback.
+
+* fix(sdk-go): tolerate non-object image_url on OpenRouter image content parts
+
+Typing image_url as {"url": string} made a part with a bare-string or
+otherwise unexpected image_url fail the whole parts array, so the message
+text and every other image in it were dropped (the pre-PR parser ignored the
+field). Keep the field raw and decode it defensively so a malformed part only
+costs that part.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(sdk-go): keep inline b64_json alongside image_url on image content parts
+
+A content part with both a URL and inline b64_json returned only the URL after
+the image_url change, dropping bytes the previous parser returned. Keep the
+inline bytes on the same ImageData as the URL.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (b58a2a2)
+
+- Fix(sdk-go): replay reasoning_content on assistant tool-call messages (#1266)
+
+* fix(sdk-go): replay reasoning_content on assistant tool-call messages
+
+* fix(sdk-go): tolerate a non-string reasoning_content when decoding messages
+
+reasoning_content is a string for the providers that send it, but typing the
+decode field as string made any other shape (object, array) fail the whole
+completion, where main ignored the field. Decode it raw and keep it only when
+it is a string, so the replay fix cannot make a valid response undecodable.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (9f6500e)
+
+- Fix(sdk-typescript): propagate Claude Code terminal errors (#1246)
+
+* fix(sdk-typescript): propagate Claude Code terminal errors
+
+* fix(sdk-typescript): treat Claude Code error subtypes as failures
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(sdk-ts): use the API error text when a Claude result has is_error with subtype success
+
+Claude Code reports API failures (invalid key, no credit) as a result with
+subtype "success", is_error true and the error text in `result`. The
+terminal-error handling fell back to the subtype, so the harness reported the
+error message as just "success". Fall back to the result text first, never
+surface "success" as the message, and cover the last-result-wins behaviour.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com> (3d1e503)
+
 ## [0.1.148-rc.2] - 2026-12-07
 
 
