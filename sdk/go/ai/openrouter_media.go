@@ -538,10 +538,14 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 					case "text":
 						result.Text = part.Text
 					case "image_url", "image":
-						if img, ok := imageDataFromOpenRouterURL(openRouterPartImageURL(part.ImageURL)); ok {
+						img, ok := imageDataFromOpenRouterURL(openRouterPartImageURL(part.ImageURL))
+						if part.B64JSON != "" && img.B64JSON == "" {
+							// Inline bytes on the part itself are kept alongside any URL.
+							img.B64JSON = part.B64JSON
+							ok = true
+						}
+						if ok {
 							result.Images = append(result.Images, img)
-						} else if part.B64JSON != "" {
-							result.Images = append(result.Images, ImageData{B64JSON: part.B64JSON})
 						}
 					}
 				}

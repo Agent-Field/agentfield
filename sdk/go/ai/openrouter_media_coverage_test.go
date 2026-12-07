@@ -308,6 +308,25 @@ func TestGenerateImageContentImageURLTolerantShapes(t *testing.T) {
 	assert.Equal(t, "WFhY", resp.Images[2].B64JSON)
 }
 
+// A part carrying both an image_url and inline b64_json must keep the inline
+// bytes (as before image_url was read) as well as the URL.
+func TestGenerateImageContentPartURLAndB64(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"choices":[{"message":{"content":[
+			{"type":"image","b64_json":"QUJD","image_url":{"url":"https://cdn.example/image.png"}}
+		]}}]}`))
+	}))
+	defer srv.Close()
+
+	p := &OpenRouterMediaProvider{APIKey: "k", BaseURL: srv.URL, Client: srv.Client()}
+	resp, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "x"})
+	require.NoError(t, err)
+	require.Len(t, resp.Images, 1)
+	assert.Equal(t, "QUJD", resp.Images[0].B64JSON)
+	assert.Equal(t, "https://cdn.example/image.png", resp.Images[0].URL)
+}
+
 // Image response with malformed JSON → parse error.
 func TestGenerateImageBadJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
