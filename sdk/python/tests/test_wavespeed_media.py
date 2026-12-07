@@ -14,11 +14,26 @@ from agentfield.media_providers import (
 )
 
 
+class FakeContent:
+    """Stand-in for ``aiohttp.StreamReader`` that yields a payload in chunks."""
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.chunks_read = 0
+
+    async def iter_chunked(self, size):
+        data = self.payload if isinstance(self.payload, bytes) else b""
+        for start in range(0, len(data), size):
+            self.chunks_read += 1
+            yield data[start : start + size]
+
+
 class FakeResponse:
     def __init__(self, payload, status=200, headers=None):
         self.payload = payload
         self.status = status
         self.headers = headers or {}
+        self.content = FakeContent(payload)
 
     async def json(self):
         return self.payload
@@ -560,3 +575,268 @@ async def test_audio_download_failure_raises(monkeypatch, no_sleep):
 
     with pytest.raises(RuntimeError, match="HTTP 403"):
         await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+
+# --- Hardening: redirects, download limits, terminal statuses, model ids ------
+
+
+class EndlessContent:
+    """A body that never ends, to prove the size limit is enforced mid-stream."""
+
+    def __init__(self, chunk=b"xxxx"):
+        self.chunk = chunk
+        self.chunks_read = 0
+
+    async def iter_chunked(self, size):
+        while True:
+            self.chunks_read += 1
+            yield self.chunk
+
+
+def redirect(location, status=302):
+    return FakeResponse(b"", status=status, headers={"Location": location})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+async def test_submit_redirect_is_never_followed_or_resent(
+    monkeypatch, no_sleep, status
+):
+    session = ScriptedSession(
+        FakeResponse({}, status=status, headers={"Location": "https://other.test/x"})
+    )
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match="redirected"):
+        await WaveSpeedProvider(api_key="k").generate_image("A cat")
+
+    assert len(session.posts) == 1
+    assert session.posts[0][1]["allow_redirects"] is False
+    assert session.gets == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "location, match",
+    [
+        ("http://cdn.test/file.mp3", "non-HTTPS"),
+        ("https://127.0.0.1/file.mp3", "private IP"),
+        ("https://localhost/file.mp3", "localhost"),
+        ("https://10.0.0.5/file.mp3", "private IP"),
+    ],
+)
+async def test_audio_download_checks_every_redirect_hop(
+    monkeypatch, no_sleep, location, match
+):
+    session = ScriptedSession(
+        created(), [completed(["https://x.test/s.mp3"]), redirect(location)]
+    )
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match=match):
+        await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+    # One poll and one download request; the unsafe hop was never requested.
+    assert [url for url, _ in session.gets][1:] == ["https://x.test/s.mp3"]
+    assert all(kwargs["allow_redirects"] is False for _, kwargs in session.gets[1:])
+
+
+@pytest.mark.asyncio
+async def test_audio_download_follows_a_safe_redirect_without_credentials(
+    monkeypatch, no_sleep
+):
+    session = ScriptedSession(
+        created(),
+        [
+            completed(["https://x.test/s.mp3"]),
+            redirect("/final/s.mp3"),
+            FakeResponse(b"ID3-audio"),
+        ],
+    )
+    install(monkeypatch, session)
+
+    result = await WaveSpeedProvider(api_key="secret-key").generate_audio("Hello")
+
+    assert result.audio.get_bytes() == b"ID3-audio"
+    downloads = session.gets[1:]
+    assert [url for url, _ in downloads] == [
+        "https://x.test/s.mp3",
+        "https://x.test/final/s.mp3",
+    ]
+    assert all("headers" not in kwargs for _, kwargs in downloads)
+
+
+@pytest.mark.asyncio
+async def test_audio_download_redirect_chain_is_capped(monkeypatch, no_sleep):
+    session = ScriptedSession(
+        created(),
+        [completed(["https://x.test/s.mp3"])]
+        + [redirect(f"https://x.test/hop{i}.mp3") for i in range(10)],
+    )
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match="redirected more than"):
+        await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+    # The first URL plus WAVESPEED_MAX_DOWNLOAD_REDIRECTS follow-ups, no more.
+    assert len(session.gets) - 1 == 4
+
+
+@pytest.mark.asyncio
+async def test_audio_download_redirect_without_location_raises(monkeypatch, no_sleep):
+    session = ScriptedSession(
+        created(),
+        [completed(["https://x.test/s.mp3"]), FakeResponse(b"", status=302)],
+    )
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match="no Location"):
+        await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+
+@pytest.mark.asyncio
+async def test_audio_download_limit_is_enforced_while_streaming(monkeypatch, no_sleep):
+    monkeypatch.setattr("agentfield.media_providers.MAX_AUDIO_B64_BYTES", 10)
+    body = FakeResponse(b"")
+    body.content = EndlessContent()
+    session = ScriptedSession(created(), [completed(["https://x.test/s.mp3"]), body])
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match="byte limit"):
+        await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+    # 4-byte chunks against a 10-byte limit: stopped at the third chunk.
+    assert body.content.chunks_read == 3
+
+
+@pytest.mark.asyncio
+async def test_audio_download_content_length_over_limit_is_rejected(
+    monkeypatch, no_sleep
+):
+    monkeypatch.setattr("agentfield.media_providers.MAX_AUDIO_B64_BYTES", 10)
+    big = FakeResponse(b"x", headers={"Content-Length": "11"})
+    session = ScriptedSession(created(), [completed(["https://x.test/s.mp3"]), big])
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match="too large"):
+        await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+    assert big.content.chunks_read == 0
+
+
+@pytest.mark.asyncio
+async def test_audio_download_errors_do_not_leak_the_url_query(monkeypatch, no_sleep):
+    session = ScriptedSession(
+        created(),
+        [
+            completed(["https://x.test/s.mp3?Signature=SECRET-SIGNATURE"]),
+            FakeResponse(b"", status=403),
+        ],
+    )
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await WaveSpeedProvider(api_key="k").generate_audio("Hello")
+
+    assert "SECRET-SIGNATURE" not in str(excinfo.value)
+    assert "x.test/s.mp3" in str(excinfo.value)
+    assert "HTTP 403" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["cancelled", "canceled", "timeout", "deleted"])
+async def test_terminal_failure_statuses_stop_polling_with_the_provider_error(
+    monkeypatch, no_sleep, status
+):
+    stopped = FakeResponse(
+        envelope(
+            {
+                "id": "pred-1",
+                "status": status,
+                "outputs": [],
+                "error": "provider stopped",
+            }
+        )
+    )
+    session = ScriptedSession(created(), [stopped, completed(["https://x.test/a.png"])])
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match=f"{status}: provider stopped"):
+        await WaveSpeedProvider(api_key="k").generate_image("A cat")
+
+    assert len(session.gets) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "../admin",
+        "a/../b",
+        "a/./b",
+        "a?x=1",
+        "a#frag",
+        "a\\b",
+        "a b",
+        "a//b",
+        "%2e%2e/x",
+        ".hidden/x",
+        "wavespeed/../x",
+    ],
+)
+async def test_model_ids_that_could_change_the_request_path_are_rejected(
+    monkeypatch, no_sleep, model
+):
+    session = ScriptedSession(created())
+    install(monkeypatch, session)
+
+    with pytest.raises(ValueError, match="Invalid WaveSpeedAI model id"):
+        await WaveSpeedProvider(api_key="k").generate_image("A cat", model=model)
+
+    assert session.posts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "bytedance/seedream-v5.5",
+        "wavespeed-ai/z-image/turbo",
+        "wavespeed/alibaba/wan-3.0/text-to-video",
+        "vendor/model_name.v2",
+    ],
+)
+async def test_catalogue_style_model_ids_are_accepted(monkeypatch, no_sleep, model):
+    session = ScriptedSession(created(), [completed(["https://x.test/a.png"])])
+    install(monkeypatch, session)
+
+    await WaveSpeedProvider(api_key="k").generate_image("A cat", model=model)
+
+    expected = model.removeprefix("wavespeed/")
+    assert session.posts[0][0] == f"{WAVESPEED_BASE_URL}/api/v3/{expected}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prediction_id", [".", ".."])
+async def test_dot_segment_prediction_ids_are_rejected(
+    monkeypatch, no_sleep, prediction_id
+):
+    session = ScriptedSession(created(prediction_id))
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match="invalid prediction id"):
+        await WaveSpeedProvider(api_key="k").generate_image("A cat")
+
+    assert session.gets == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outputs", ["abc", {"0": "https://x.test/a.png"}, 5])
+async def test_outputs_that_are_not_a_list_are_not_split_into_images(
+    monkeypatch, no_sleep, outputs
+):
+    session = ScriptedSession(created(), [completed(outputs)])
+    install(monkeypatch, session)
+
+    with pytest.raises(RuntimeError, match="no outputs"):
+        await WaveSpeedProvider(api_key="k").generate_image("A cat")
