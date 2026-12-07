@@ -97,6 +97,11 @@ function statusVariant(
  * envelope again would hand the reasoner `input.input` and every required
  * field would be missing. Strings are parsed first so a pasted body is
  * unwrapped too.
+ *
+ * This runs only when a stored input is loaded into the box, where the user
+ * sees the result before running it. It never rewrites what the user typed:
+ * a reasoner may legitimately take a single object field named `input`, and
+ * Execute and the copied cURL send the box exactly as it reads.
  */
 function stripInputEnvelope(value: unknown): unknown {
   let v = value;
@@ -403,7 +408,7 @@ export function PlaygroundPage() {
 
     try {
       const data = await reasonersApi.executeReasoner(selectedId, {
-        input: stripInputEnvelope(parsed) as Record<string, unknown>,
+        input: parsed as Record<string, unknown>,
       });
       setResult(data.result ?? data);
       // "View run" opens /runs/:runId, which is keyed by the run, not by the

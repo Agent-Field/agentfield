@@ -267,4 +267,55 @@ describe("PlaygroundPage", () => {
       expect(screen.getByRole("textbox")).toHaveValue('{\n  "prompt": "from history"\n}');
     });
   });
+
+  // Contract: a stored run's execute-request envelope is unwrapped when it is
+  // loaded into the editor, where the user can see it; Execute then sends the
+  // editor text exactly as it reads, so a reasoner whose own input has a single
+  // object field named `input` still receives it.
+  it("unwraps a stored envelope on load but sends the editor text as typed", async () => {
+    state.getAllReasoners.mockResolvedValue({
+      reasoners: [buildReasoner()],
+      total: 1,
+      online_count: 1,
+      offline_count: 0,
+      nodes_count: 1,
+    });
+    state.getReasonerDetails.mockResolvedValue(buildReasoner());
+    state.getExecutionHistory.mockResolvedValue({
+      executions: [
+        {
+          execution_id: "exec-stored",
+          duration_ms: 50,
+          status: "succeeded",
+          input_data: { input: { prompt: "stored" } },
+          output_data: { answer: "cached" },
+          started_at: "2026-04-08T00:00:00Z",
+        },
+      ],
+    });
+    state.executeReasoner.mockResolvedValue({
+      run_id: "run-1",
+      execution_id: "exec-1",
+      status: "succeeded",
+      result: { answer: "ok" },
+    });
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /load input/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("textbox")).toHaveValue('{\n  "prompt": "stored"\n}');
+    });
+
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: '{"input":{"customer_id":"123"}}' },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /execute/i }));
+
+    await waitFor(() => {
+      expect(state.executeReasoner).toHaveBeenCalledWith("node-1.reasoner-1", {
+        input: { input: { customer_id: "123" } },
+      });
+    });
+  });
 });
