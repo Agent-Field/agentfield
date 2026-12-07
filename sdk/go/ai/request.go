@@ -175,7 +175,9 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		Content    json.RawMessage `json:"content"`
 		ToolCalls  []ToolCall      `json:"tool_calls,omitempty"`
 		ToolCallID string          `json:"tool_call_id,omitempty"`
-		Reasoning  string          `json:"reasoning_content,omitempty"`
+		// Kept raw: providers send a string, but a non-string extension must not
+		// fail decoding of an otherwise valid message.
+		Reasoning json.RawMessage `json:"reasoning_content,omitempty"`
 	}{}
 
 	if err := json.Unmarshal(data, aux); err != nil {
@@ -185,7 +187,13 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	m.Role = aux.Role
 	m.ToolCalls = aux.ToolCalls
 	m.ToolCallID = aux.ToolCallID
-	m.ReasoningContent = aux.Reasoning
+	m.ReasoningContent = ""
+	if len(aux.Reasoning) > 0 {
+		var reasoning string
+		if err := json.Unmarshal(aux.Reasoning, &reasoning); err == nil {
+			m.ReasoningContent = reasoning
+		}
+	}
 
 	// Handle null content (common in tool-call assistant messages)
 	if len(aux.Content) == 0 || string(aux.Content) == "null" {
