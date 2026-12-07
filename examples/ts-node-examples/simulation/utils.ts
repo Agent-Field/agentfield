@@ -45,7 +45,7 @@ export function parseWithSchema<T>(
   const parsed = schema.safeParse(parsedInput);
   if (parsed.success) return parsed.data;
 
-  console.warn(`⚠️ ${label} schema mismatch`, parsed.error?.errors ?? parsed.error);
+  console.warn(`⚠️ ${label} schema mismatch`, parsed.error?.issues ?? parsed.error);
   if (strict) {
     throw new Error(`${label} schema validation failed`);
   }
