@@ -2912,9 +2912,10 @@ class OpenRouterProvider(MediaProvider):
                     while b"\n" in buf:
                         raw_line, buf = buf.split(b"\n", 1)
                         decoded = raw_line.decode("utf-8", errors="replace").strip()
-                        if not decoded.startswith("data: "):
+                        # The space after ``data:`` is optional in SSE.
+                        if not decoded.startswith("data:"):
                             continue
-                        data_str = decoded[len("data: ") :]
+                        data_str = decoded[len("data:") :].lstrip()
                         if data_str == "[DONE]":
                             done = True
                             break
@@ -2922,10 +2923,14 @@ class OpenRouterProvider(MediaProvider):
                             event = json_mod.loads(data_str)
                         except json_mod.JSONDecodeError:
                             continue
+                        if not isinstance(event, dict):
+                            # Valid JSON that is not an event object (``null``,
+                            # a number, ...) carries no audio; skip it.
+                            continue
 
                         # OpenRouter reports mid-stream failures as an
                         # in-band ``{"error": {...}}`` event on an HTTP 200.
-                        if isinstance(event, dict) and event.get("error"):
+                        if event.get("error"):
                             err = event["error"]
                             msg = (
                                 err.get("message")

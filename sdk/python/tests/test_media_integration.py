@@ -392,9 +392,19 @@ class TestOpenRouterVideoE2E:
 
 
 class TestOpenRouterAudioE2E:
+    @pytest.mark.parametrize(
+        "junk",
+        [
+            [],
+            # Valid JSON that is not an event object carries no audio and
+            # must not abort an otherwise good stream.
+            [b"data: null\n", b"data: 5\n", b"data: [1]\n", b"data:\n"],
+        ],
+    )
+    @pytest.mark.parametrize("prefix", [b"data: ", b"data:"])
     @pytest.mark.asyncio
-    async def test_audio_sse_stream_to_audio_output(self):
-        """Mock SSE stream -> AudioOutput with transcript."""
+    async def test_audio_sse_stream_to_audio_output(self, prefix, junk):
+        """Mock SSE stream -> AudioOutput; the space after ``data:`` is optional."""
         provider = OpenRouterProvider(api_key="test-key")
 
         # Simulate SSE lines
@@ -404,6 +414,8 @@ class TestOpenRouterAudioE2E:
             b'data: {"choices":[{"delta":{"audio":{"data":"BBBB","transcript":"Hi"}}}]}\n',
             b"data: [DONE]\n",
         ]
+        sse_lines = [line.replace(b"data: ", prefix, 1) for line in sse_lines]
+        sse_lines[1:1] = [line.replace(b"data: ", prefix, 1) for line in junk]
 
         mock_resp = AsyncMock()
         mock_resp.status = 200
