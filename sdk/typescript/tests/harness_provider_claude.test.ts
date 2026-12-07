@@ -317,6 +317,74 @@ describe('ClaudeCodeProvider', () => {
     expect(raw.errorMessage).toBe('error_during_execution');
   });
 
+  it('surfaces the API error text when a success-subtype result has is_error', async () => {
+    // Claude Code reports API failures (bad key, no credit) as subtype "success"
+    // with is_error true and the error text in `result`.
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield {
+              type: 'result',
+              subtype: 'success',
+              is_error: true,
+              result: 'Credit balance is too low',
+              session_id: 'sess-5',
+            };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', {});
+
+    expect(raw.isError).toBe(true);
+    expect(raw.errorMessage).toBe('Credit balance is too low');
+    expect(raw.metrics.sessionId).toBe('sess-5');
+  });
+
+  it('never reports "success" as the error message', async () => {
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield { type: 'result', subtype: 'success', is_error: true };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', {});
+
+    expect(raw.isError).toBe(true);
+    expect(raw.errorMessage).toBe('Claude Code execution failed');
+  });
+
+  it('lets a later successful result clear an earlier error result', async () => {
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['boom'] };
+            yield { type: 'result', subtype: 'success', is_error: false, result: 'recovered' };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', {});
+
+    expect(raw.isError).toBe(false);
+    expect(raw.errorMessage).toBeUndefined();
+    expect(raw.result).toBe('recovered');
+  });
+
   it('returns error result when SDK stream fails', async () => {
     vi.doMock(
       '@anthropic-ai/claude-agent-sdk',

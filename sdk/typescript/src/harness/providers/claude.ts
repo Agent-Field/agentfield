@@ -89,7 +89,11 @@ export class ClaudeCodeProvider implements HarnessProvider {
             const errors = Array.isArray(msgObj.errors)
               ? msgObj.errors.filter((error): error is string => typeof error === 'string')
               : [];
-            errorMessage = errors.join('\n') || subtype || 'Claude Code execution failed';
+            // A `success` subtype with is_error carries the API error text in
+            // `result`; the error_* subtypes carry it in `errors`.
+            const resultDetail = typeof msgObj.result === 'string' ? msgObj.result.trim() : '';
+            const subtypeDetail = subtype !== undefined && subtype !== 'success' ? subtype : '';
+            errorMessage = errors.join('\n') || resultDetail || subtypeDetail || 'Claude Code execution failed';
           }
 
           const resultValue = msgObj.result ?? msgObj.text;
