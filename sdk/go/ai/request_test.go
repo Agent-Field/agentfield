@@ -415,3 +415,40 @@ func TestMultipleOptions(t *testing.T) {
 	assert.NotNil(t, req.MaxTokens)
 	assert.Equal(t, 1000, *req.MaxTokens)
 }
+
+func TestMessage_ReasoningContentOmittedWhenEmpty(t *testing.T) {
+	msg := Message{
+		Role:      "assistant",
+		ToolCalls: []ToolCall{{ID: "call_1", Type: "function", Function: ToolCallFunction{Name: "f", Arguments: "{}"}}},
+	}
+	out, err := json.Marshal(msg)
+	assert.NoError(t, err)
+	assert.NotContains(t, string(out), "reasoning_content")
+}
+
+// reasoning_content is a string for the providers that send it. A provider
+// that sends something else must not make the whole message undecodable.
+func TestMessage_UnmarshalReasoningContentShapes(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"string", `{"role":"assistant","content":"ok","reasoning_content":"thought"}`, "thought"},
+		{"null", `{"role":"assistant","content":"ok","reasoning_content":null}`, ""},
+		{"absent", `{"role":"assistant","content":"ok"}`, ""},
+		{"object", `{"role":"assistant","content":"ok","reasoning_content":{"text":"thought"}}`, ""},
+		{"array", `{"role":"assistant","content":"ok","reasoning_content":["a","b"]}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var msg Message
+			assert.NoError(t, json.Unmarshal([]byte(tc.body), &msg))
+			assert.Equal(t, "assistant", msg.Role)
+			if assert.Len(t, msg.Content, 1) {
+				assert.Equal(t, "ok", msg.Content[0].Text)
+			}
+			assert.Equal(t, tc.want, msg.ReasoningContent)
+		})
+	}
+}
