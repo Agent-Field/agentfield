@@ -128,7 +128,12 @@ class StatelessRateLimiter:
                         # Obsolete HTTP dates may omit the timezone, but use GMT.
                         if retry_at.tzinfo is None:
                             retry_at = retry_at.replace(tzinfo=timezone.utc)
-                        return retry_at.timestamp() - time.time()
+                        wait = retry_at.timestamp() - time.time()
+                        # An already-passed date is no hint at all: fall
+                        # through so an ``error.retry_after`` attribute (or
+                        # the normal backoff) still applies.
+                        if wait > 0:
+                            return wait
 
         # Check for retry_after in error attributes
         if hasattr(error, "retry_after"):

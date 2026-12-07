@@ -163,6 +163,18 @@ async def test_execute_with_retry_bounds_server_wait(
 
 
 @pytest.mark.unit
+def test_expired_retry_after_date_defers_to_exception_attribute(monkeypatch):
+    """A past HTTP date in the header is no hint; ``error.retry_after`` still counts."""
+    limiter = StatelessRateLimiter()
+    monkeypatch.setattr("agentfield.rate_limiter.time.time", lambda: 1735689600)
+
+    error = DummyHTTPError(retry_after=15.0)
+    error.response.headers["Retry-After"] = "Wed, 01 Jan 2020 00:00:00 GMT"
+
+    assert limiter._extract_retry_after(error) == 15.0
+
+
+@pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "retry_after",
