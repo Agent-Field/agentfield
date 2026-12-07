@@ -844,11 +844,36 @@ func (ls *LocalStorage) ensurePostgresIndexes(ctx context.Context) error {
 // for an expression column; SQLite accepts them too.
 const runActivityIndexStatement = "CREATE INDEX IF NOT EXISTS idx_executions_run_activity ON executions ((COALESCE(updated_at, started_at)), run_id)"
 
+// postgresRunActivityIndexStatement builds the same index CONCURRENTLY. An
+// ordinary build holds a lock that blocks every write to executions until it
+// finishes, and the first start after an upgrade builds it over the whole
+// table while other replicas are still recording executions.
+const postgresRunActivityIndexStatement = "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_executions_run_activity ON executions ((COALESCE(updated_at, started_at)), run_id)"
+
+// postgresInvalidRunActivityIndexQuery finds an index an interrupted
+// concurrent build left behind: IF NOT EXISTS skips it, and the planner never
+// uses an invalid index, so it has to be dropped by hand.
+const postgresInvalidRunActivityIndexQuery = `SELECT EXISTS (
+	SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+	WHERE c.relname = 'idx_executions_run_activity' AND NOT i.indisvalid)`
+
 // ensureRunActivityIndex creates the runs-list activity index. A failure is
 // logged, not fatal: the list returns the same page without it, only slower.
 func (ls *LocalStorage) ensureRunActivityIndex(ctx context.Context) {
-	if _, err := ls.db.ExecContext(ctx, runActivityIndexStatement); err != nil {
+	statement := runActivityIndexStatement
+	if ls.mode == "postgres" {
+		statement = postgresRunActivityIndexStatement
+	}
+	if _, err := ls.db.ExecContext(ctx, statement); err != nil {
 		logger.Logger.Warn().Err(err).Msg("failed to create executions run activity index; the runs list will be slower")
+		return
+	}
+	if ls.mode != "postgres" {
+		return
+	}
+	var invalid bool
+	if err := ls.db.QueryRowContext(ctx, postgresInvalidRunActivityIndexQuery).Scan(&invalid); err == nil && invalid {
+		logger.Logger.Warn().Msg("executions run activity index is invalid (an earlier build was interrupted); run `DROP INDEX CONCURRENTLY idx_executions_run_activity` and restart to rebuild it")
 	}
 }
 
