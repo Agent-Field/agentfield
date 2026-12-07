@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import type { HarnessProvider } from './base.js';
-import { resolveRoot } from './base.js';
+import { resolveRoot, taskInput } from './base.js';
 import type { RawResult } from '../types.js';
 import { createMetrics, createRawResult } from '../types.js';
 import { markProviderCommand, runCli } from '../cli.js';
@@ -100,12 +100,6 @@ function timeoutSeconds(): number {
 
 function innerTimeout(outer: number): number {
   return outer > LANDING_WINDOW_SECONDS ? outer - LANDING_WINDOW_SECONDS : 1;
-}
-
-function taskInput(prompt: string, systemPrompt: unknown): string {
-  return typeof systemPrompt === 'string' && systemPrompt.trim()
-    ? `${systemPrompt.trim()}\n\nTask:\n${prompt}`
-    : prompt;
 }
 
 function crashMessage(exitCode: number, blockedOn: string, deliverable: string | undefined, stderr: string): string {

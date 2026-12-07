@@ -6,6 +6,144 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.4] - 2026-12-07
+
+
+### Chores
+
+- Chore(deps): bump the npm_and_yarn group across 2 directories with 2 updates (#1239)
+
+* chore(deps): bump the npm_and_yarn group across 2 directories with 2 updates
+
+Bumps the npm_and_yarn group with 1 update in the /examples/python_agent_nodes/rag_evaluation/ui directory: [next](https://github.com/vercel/next.js).
+Bumps the npm_and_yarn group with 1 update in the /examples/ts-node-examples directory: [zod](https://github.com/colinhacks/zod).
+
+
+Updates `next` from 15.5.28 to 15.5.29
+- [Release notes](https://github.com/vercel/next.js/releases)
+- [Commits](https://github.com/vercel/next.js/compare/v15.5.28...v15.5.29)
+
+Updates `zod` from 3.25.76 to 4.6.6
+- [Release notes](https://github.com/colinhacks/zod/releases)
+- [Commits](https://github.com/colinhacks/zod/compare/v3.25.76...v4.6.6)
+
+---
+updated-dependencies:
+- dependency-name: next
+  dependency-version: 15.5.29
+  dependency-type: direct:production
+  dependency-group: npm_and_yarn
+- dependency-name: zod
+  dependency-version: 4.6.6
+  dependency-type: direct:production
+  dependency-group: npm_and_yarn
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+* fix(examples): port the simulation example to the zod 4 API
+
+zod 4 requires an explicit key schema in z.record and drops ZodError.errors in
+favour of .issues. Both forms also work on zod 3.25, so this is safe either
+way. Without it the zod ^4.6.6 bump breaks type-checking of the example
+(TS2554 on z.record, TS2339 on .errors).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Signed-off-by: dependabot[bot] <support@github.com>
+Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (01f6c77)
+
+
+
+### Fixed
+
+- Fix(harness): pass system_prompt to codex, gemini and cursor providers (#1252)
+
+* fix(harness): pass system_prompt to codex, gemini and cursor providers
+
+* refactor(harness): share task input formatting across providers
+
+* fix(harness): keep a dash-leading prompt from being read as a CLI option
+
+codex (positional), gemini (-p) and cursor (positional) reject an argument
+that starts with "-" as an unknown option, verified against the real CLIs.
+Before this PR a system prompt was dropped; with it prepended, a markdown
+bullet or "---" front matter would crash the run. Prefix a newline when the
+argument would start with "-" (codex in Go reads stdin and is unaffected).
+
+Also skip the new Go gemini shell fixture on Windows, like the existing
+gemini tests.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (26551f1)
+
+- Fix(control-plane): bound the page parameter on paginated UI endpoints (#1244)
+
+* fix(control-plane): cap the workflow runs page parameter
+
+A page large enough to overflow (page-1)*page_size wrapped to a negative offset, which storage clamps to 0, so the first page came back under the requested page number with has_more set. Clamp page to 1..1,000,000, the same way page_size is already clamped.
+
+* fix(control-plane): bound page for every paginated UI handler
+
+Parse page in one place. A page too large for an int made Atoi fail, so it fell back to the first page, and four other handlers that derive an offset from page had no upper bound at all. parsePage clamps to 1..maxPage, including out-of-range values, and all five handlers use it.
+
+* fix(control-plane): treat a malformed page value as page 1 even if its prefix overflows
+
+strconv.Atoi reports ErrRange as soon as the digits overflow, without looking
+at what follows, so "99999999999999999999x" was clamped to the last page
+instead of falling back to page 1 like every other malformed value. Confirm
+the whole value is an integer before treating ErrRange as a clamp.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (04d54a8)
+
+
+
+### Testing
+
+- Test(agentic): cover the storage-backed load provider (#1253)
+
+* test(agentic): cover the storage-backed load provider
+
+computeStorageLoad, activeExecutionCount and NewStorageLoadProvider in
+internal/handlers/agentic/load.go had no tests. Add table-driven and
+fake-store tests for:
+
+- activeExecutionCount: nil/empty maps, terminal-only, non-terminal-only
+  and mixed status counts
+- computeStorageLoad: running vs total agents (including a nil entry),
+  active executions summed across runs (nil summary skipped), ActiveOnly
+  query filter, ListAgents error failing the snapshot, and a
+  QueryRunSummaries error degrading active_executions to zero
+- NewStorageLoadProvider: serves the cached snapshot within the TTL
+
+load.go goes from 3 uncovered functions to 100% function coverage; the
+agentic package goes from 93.3% to 97.3%. Test-only, no behavior change.
+
+Refs #387
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* test(agentic): cover storage-backed provider keeping last snapshot on error
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (3a4e8a5)
+
 ## [0.1.148-rc.3] - 2026-12-07
 
 

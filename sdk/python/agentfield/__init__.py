@@ -42,6 +42,7 @@ from .media_providers import (
     LiteLLMProvider,
     MiniMaxProvider,
     OpenRouterProvider,
+    WaveSpeedProvider,
     get_provider,
     register_provider,
 )
@@ -143,6 +144,7 @@ __all__ = [
     "LiteLLMProvider",
     "MiniMaxProvider",
     "OpenRouterProvider",
+    "WaveSpeedProvider",
     "get_provider",
     "register_provider",
     # DID authentication
@@ -197,4 +199,4 @@ __all__ = [
     "reasoner",
 ]
 
-__version__ = "0.1.148-rc.3"
+__version__ = "0.1.148-rc.4"
