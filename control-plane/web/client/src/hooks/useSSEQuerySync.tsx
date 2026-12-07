@@ -68,9 +68,18 @@ function shouldInvalidateForEvent(data: unknown): boolean {
  */
 export const LIVE_REFRESH_INTERVAL_MS = 2000;
 
+/**
+ * How many times a key is held back because an on-screen query is mid-fetch
+ * before it is refreshed anyway (5 x LIVE_REFRESH_INTERVAL_MS), so a query
+ * that is always fetching cannot keep an event from showing.
+ */
+export const MAX_LIVE_REFRESH_DEFERRALS = 5;
+
 function useCoalescedInvalidation() {
   const queryClient = useQueryClient();
-  const pending = useRef(new Map<string, readonly unknown[]>());
+  const pending = useRef(
+    new Map<string, { queryKey: readonly unknown[]; deferrals: number }>(),
+  );
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFlush = useRef(0);
 
@@ -78,20 +87,28 @@ function useCoalescedInvalidation() {
     function flush() {
       timer.current = null;
       lastFlush.current = Date.now();
-      const keys = [...pending.current.values()];
+      const entries = [...pending.current.entries()];
       pending.current.clear();
       let deferred = false;
-      for (const queryKey of keys) {
-        // A refetch already in flight may hold a response read before this
-        // event. Invalidating now would reuse it (cancelRefetch is off) and
-        // mark it fresh, and the event would never show. Keep the key and
-        // look again next interval, when that fetch has settled.
-        if (queryClient.isFetching({ queryKey }) > 0) {
-          pending.current.set(JSON.stringify(queryKey), queryKey);
+      for (const [id, entry] of entries) {
+        // A refetch already in flight for an on-screen query may hold a
+        // response read before this event. Invalidating now would reuse it
+        // (cancelRefetch is off) and mark it fresh, and the event would never
+        // show. Keep the key and look again next interval, when that fetch has
+        // settled. Only active queries count: a request left running by a
+        // filter the user has left must not hold the key.
+        if (
+          entry.deferrals < MAX_LIVE_REFRESH_DEFERRALS &&
+          queryClient.isFetching({ queryKey: entry.queryKey, type: "active" }) > 0
+        ) {
+          pending.current.set(id, { ...entry, deferrals: entry.deferrals + 1 });
           deferred = true;
           continue;
         }
-        void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+        void queryClient.invalidateQueries(
+          { queryKey: entry.queryKey },
+          { cancelRefetch: false },
+        );
       }
       if (deferred) {
         timer.current = setTimeout(flush, LIVE_REFRESH_INTERVAL_MS);
@@ -102,7 +119,12 @@ function useCoalescedInvalidation() {
 
   const schedule = useCallback(
     (keys: ReadonlyArray<readonly unknown[]>) => {
-      for (const key of keys) pending.current.set(JSON.stringify(key), key);
+      for (const key of keys) {
+        const id = JSON.stringify(key);
+        if (!pending.current.has(id)) {
+          pending.current.set(id, { queryKey: key, deferrals: 0 });
+        }
+      }
       if (timer.current) return;
       const wait = LIVE_REFRESH_INTERVAL_MS - (Date.now() - lastFlush.current);
       if (wait <= 0) {
