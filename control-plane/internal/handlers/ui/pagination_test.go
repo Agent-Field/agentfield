@@ -29,6 +29,10 @@ func TestParsePage(t *testing.T) {
 		{"1000001", maxPage},
 		{"99999999999999999999", maxPage},
 		{"-99999999999999999999", 1},
+		{"99999999999999999999x", 1},
+		{"99999999999999999999.5", 1},
+		{"99999999999999999999 7", 1},
+		{"+99999999999999999999", maxPage},
 	}
 	for _, tt := range tests {
 		require.Equal(t, tt.want, parsePage(tt.value), "parsePage(%q)", tt.value)
