@@ -363,8 +363,8 @@ func TestRecentRunIDsByActivityWidensPastBusyRuns(t *testing.T) {
 
 	for _, pg := range []struct{ limit, offset int }{{1, 0}, {3, 2}, {25, 0}, {10, 30}, {5, 36}, {5, 37}, {5, 100}} {
 		f := types.ExecutionFilter{SortBy: "updated_at", SortDescending: true, Limit: pg.limit, Offset: pg.offset}
-		want, _ := referenceRunSummaries(t, ls, ctx, f)
-		got, err := ls.recentRunIDsByActivity(ctx, pg.offset, pg.limit)
+		want, runs := referenceRunSummaries(t, ls, ctx, f)
+		got, err := ls.recentRunIDsByActivity(ctx, pg.offset, pg.limit, runs)
 		require.NoError(t, err)
 		wantIDs := make([]string, 0, len(want))
 		for _, w := range want {
@@ -381,6 +381,54 @@ func TestRecentRunIDsByActivityWidensPastBusyRuns(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, rowsRead)
 	require.Less(t, len(runIDs), 10)
+}
+
+// Contract: a newest-first page is the grouped query's page even when the
+// newest run alone has more executions than the first scan window, so the
+// walk must widen past it to reach the older run; and a page asking for more
+// runs than exist returns every run, in order, with the true total.
+func TestRunSummariesPageReachesPastARunWithManyExecutions(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+
+	base := time.Date(2025, 5, 6, 7, 0, 0, 0, time.UTC)
+	seed := func(runID string, n int, start time.Time) {
+		for i := 0; i < n; i++ {
+			at := start.Add(time.Duration(i) * time.Second)
+			require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+				ExecutionID: fmt.Sprintf("%s-exec-%04d", runID, i),
+				RunID:       runID,
+				AgentNodeID: "agent-1",
+				ReasonerID:  "reasoner",
+				NodeID:      "node-1",
+				Status:      string(types.ExecutionStatusSucceeded),
+				StartedAt:   at,
+				CreatedAt:   at,
+				UpdatedAt:   at,
+			}))
+		}
+	}
+	seed("run-old", 3, base)
+	seed("run-busy", runActivityScanMinRows+88, base.Add(time.Hour))
+
+	for _, pg := range []struct{ limit, offset int }{{20, 0}, {1, 0}, {1, 1}, {200, 1}} {
+		f := types.ExecutionFilter{SortBy: "updated_at", SortDescending: true, Limit: pg.limit, Offset: pg.offset}
+		want, wantTotal := referenceRunSummaries(t, ls, ctx, f)
+		got, gotTotal, err := ls.QueryRunSummaries(ctx, f)
+		require.NoError(t, err, "limit %d offset %d", pg.limit, pg.offset)
+		require.Equal(t, 2, wantTotal)
+		require.Equal(t, wantTotal, gotTotal)
+		require.Len(t, got, len(want), "limit %d offset %d", pg.limit, pg.offset)
+		for i := range want {
+			require.Equal(t, want[i].RunID, got[i].RunID, "limit %d offset %d", pg.limit, pg.offset)
+			require.Equal(t, want[i].Total, got[i].TotalExecutions)
+		}
+	}
+	all, _, err := ls.QueryRunSummaries(ctx, types.ExecutionFilter{SortBy: "updated_at", SortDescending: true, Limit: 20})
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	require.Equal(t, "run-busy", all[0].RunID)
+	require.Equal(t, runActivityScanMinRows+88, all[0].TotalExecutions)
+	require.Equal(t, "run-old", all[1].RunID)
 }
 
 func TestRunActivityIndexServesTheRecentRunsScan(t *testing.T) {

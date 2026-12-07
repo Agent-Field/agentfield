@@ -622,7 +622,7 @@ func (ls *LocalStorage) QueryRunSummaries(ctx context.Context, filter types.Exec
 	var pageRunIDs []string
 	var err error
 	if runSummaryFilterIsEmpty(filter) && orderColumn == "latest_activity" && orderDirection == "DESC" {
-		pageRunIDs, err = ls.recentRunIDsByActivity(ctx, offset, limit)
+		pageRunIDs, err = ls.recentRunIDsByActivity(ctx, offset, limit, totalRuns)
 	} else {
 		pageRunIDs, err = ls.runSummaryPageRunIDs(ctx, whereClause, havingClause, args, orderColumn, orderDirection, limit, offset)
 	}
@@ -1067,8 +1067,19 @@ const runActivityScanMaxHint = 1024
 // is complete instead of grouping every execution in the table. The window is
 // bounded with LIMIT and widened when it holds too few distinct runs, so no
 // driver ever has to drain an unbounded result after the early stop.
-func (ls *LocalStorage) recentRunIDsByActivity(ctx context.Context, offset, limit int) ([]string, error) {
+//
+// runs is how many distinct runs the table holds. A page cannot hold more runs
+// than exist, so the walk stops once it has found them all instead of reading
+// to the end of a table whose few runs have very many executions, and an
+// offset past the last run is an empty page without touching the table.
+func (ls *LocalStorage) recentRunIDsByActivity(ctx context.Context, offset, limit, runs int) ([]string, error) {
+	if offset >= runs {
+		return nil, nil
+	}
 	need := offset + limit
+	if need > runs || need < 0 {
+		need = runs
+	}
 	window := need * 16
 	if window < runActivityScanMinRows {
 		window = runActivityScanMinRows
