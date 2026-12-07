@@ -6,6 +6,12 @@ export interface AutoExpandingTextareaProps
   maxHeight?: number;
 }
 
+// Derived from the prop so it follows @types/react: 19.3 types onInput with
+// InputEvent, earlier releases with FormEvent.
+type TextareaInputEvent = Parameters<
+  NonNullable<React.TextareaHTMLAttributes<HTMLTextAreaElement>["onInput"]>
+>[0];
+
 const AutoExpandingTextarea = React.forwardRef<HTMLTextAreaElement, AutoExpandingTextareaProps>(
   ({ className, maxHeight = 120, ...props }, ref) => {
     const textareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -45,7 +51,7 @@ const AutoExpandingTextarea = React.forwardRef<HTMLTextAreaElement, AutoExpandin
     }, [props.value, props.defaultValue, adjustHeight]);
 
     // Adjust height on input
-    const handleInput = React.useCallback((e: React.FormEvent<HTMLTextAreaElement>) => {
+    const handleInput = React.useCallback((e: TextareaInputEvent) => {
       adjustHeight();
       if (props.onInput) {
         props.onInput(e);
