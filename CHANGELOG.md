@@ -6,6 +6,166 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.5] - 2026-12-07
+
+
+### Added
+
+- Feat(sdk/python): add WaveSpeedAI media provider (#1224)
+
+* feat(sdk/python): add WaveSpeedAI media provider
+
+Add WaveSpeedProvider for image, speech, and video generation through the
+WaveSpeedAI REST API (submit, then poll the prediction result). Any
+catalogue model id can be used; model-specific inputs are passed through
+as keyword arguments.
+
+- Register the provider as "wavespeed" in the provider registry and route
+  the "wavespeed/" model prefix through AgentAI for image, audio, and video
+- Add AIConfig.wavespeed_api_key (falls back to WAVESPEED_API_KEY)
+- Treat non-200 envelope codes as errors, never resubmit, and retry only
+  transient errors while polling, with a configurable timeout
+- Add mocked-HTTP unit tests and document the environment variable
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+
+* fix(sdk/python): address WaveSpeed provider review
+
+- Drop the interface-only response_format and style arguments from the
+  image payload; reject response_format="b64_json" since the API returns
+  URLs only
+- Enforce timeout while polling: bound each sleep and each result GET by
+  the time remaining
+- Keep polling on 429 and 408 like 5xx, honouring Retry-After capped by
+  the deadline; the submit request is still never retried
+- Download speech output so AudioOutput.save() and get_bytes() work
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(sdk/python): harden the WaveSpeed provider's submit, download and ids
+
+- Submit never follows redirects (a replayed POST could start a second billed
+  prediction); a 3xx is raised as an error.
+- Audio output download follows redirects by hand, up to 3 hops, checking
+  every hop with the existing HTTPS / non-local URL guard, and enforces the
+  size limit while streaming instead of after buffering the whole body. Errors
+  name the URL without its query string, since output URLs can be signed.
+- cancelled, canceled, timeout and deleted predictions fail immediately with
+  the provider's error instead of polling until the SDK timeout.
+- Model ids must be catalogue-style path segments, so dot segments, query or
+  fragment characters, backslashes and whitespace cannot change the request
+  path. "." and ".." prediction ids are refused.
+- A non-list `outputs` value is an error rather than being split into
+  per-character URLs.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(sdk/python): bound the WaveSpeed download as a whole and refuse inline base64
+
+- The audio download timeout now covers the redirect chain and the body
+  together instead of restarting for every hop.
+- A relative redirect Location is resolved with yarl (as aiohttp does), which
+  keeps empty path segments that urljoin collapses; an unparseable Location is
+  an error.
+- enable_base64_output is rejected before submitting: the provider only
+  understands URL outputs, so the option would bill a prediction whose result
+  cannot be used.
+- Sync-mode submissions get a read timeout longer than the sync response
+  window, so a slow sync response is not abandoned after it was accepted.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude <noreply@anthropic.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com> (7247c1d)
+
+
+
+### Fixed
+
+- Fix(sdk-typescript): preserve null child execution results (#1245)
+
+* fix(sdk-typescript): preserve null child execution results
+
+* fix(sdk-ts): keep a result object whole when it carries a null result field
+
+Only a bare { result: null } is the envelope for a null result. An object
+that also has other keys next to result: null is the reasoner's own return
+value; the previous ?? fallback returned it whole, so unwrapping it to null
+would have lost data.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (912d7f0)
+
+- Fix(sdk-typescript): raise on in-band error events in OpenRouter audio stream (#1259)
+
+* fix(sdk-typescript): raise on in-band error events in OpenRouter audio stream
+
+OpenRouter reports mid-stream failures as a data: {"error": ...} event on
+an HTTP 200. The SSE parser skipped events without choices, so generateAudio
+returned an empty or truncated audio result instead of the provider error.
+
+* test(sdk-typescript): cover OpenRouter audio error detail branches
+
+The patch coverage gate was at 78% on this change. A numeric payload,
+a message without a code, a code without a message, and an empty error
+object were untested.
+
+* fix(sdk-ts): cancel the audio response body when an in-band error ends the stream
+
+Throwing on an in-band OpenRouter error event left the SSE body locked and
+unread until the fetch timeout. Cancel the reader before rethrowing, best
+effort, so the connection is released immediately.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (2c5d156)
+
+- Fix(sdk-python): accept SSE data fields without a space in OpenRouter audio (#1251)
+
+* fix(sdk-python): accept SSE data fields without a space in OpenRouter audio
+
+* fix(sdk-python): skip non-object SSE events in OpenRouter audio stream
+
+With the optional-space fix, frames such as `data:null` now reach the JSON
+parse. A valid-JSON event that is not an object (null, a number, an array)
+raised AttributeError at `event.get` and discarded the audio already
+streamed. Skip such events like any other frame that carries no audio.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (fd0a356)
+
+- Fix(sdk-python): honor HTTP dates in Retry-After (#1247)
+
+* fix(sdk-python): honor HTTP dates in Retry-After
+
+* test(sdk-python): cover unparseable and past-date Retry-After
+
+* fix(sdk-python): treat an expired Retry-After date as no hint
+
+A past HTTP date produced a negative wait that was returned as the answer,
+so the `error.retry_after` attribute fallback was never consulted and the
+default backoff applied instead. Fall through when the date has passed.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (c5a3041)
+
 ## [0.1.148-rc.4] - 2026-12-07
 
 
