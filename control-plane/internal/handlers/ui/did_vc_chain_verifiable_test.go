@@ -151,3 +151,8 @@ func TestUIWorkflowVCChainSummaryViewOmitsPerStepCredentials(t *testing.T) {
 	require.Empty(t, summary.WorkflowVC.VCDocument)
 	require.Less(t, rec.Body.Len(), full.Body.Len())
 }
+
+// A chain that was never built has no summary either.
+func TestSummarizeWorkflowVCChainOfNoChainIsNoChain(t *testing.T) {
+	require.Nil(t, summarizeWorkflowVCChain(nil))
+}
