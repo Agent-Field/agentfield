@@ -518,6 +518,10 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 		Type    string `json:"type"`
 		Text    string `json:"text,omitempty"`
 		B64JSON string `json:"b64_json,omitempty"`
+		// ImageURL is normally {"url": "..."}; it is kept raw so that a
+		// provider sending a bare string cannot fail the whole parts array
+		// (which would drop the text and the other images).
+		ImageURL json.RawMessage `json:"image_url,omitempty"`
 	}
 
 	result := &MediaResponse{RawResponse: json.RawMessage(respBody)}
@@ -534,9 +538,15 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 					case "text":
 						result.Text = part.Text
 					case "image_url", "image":
-						result.Images = append(result.Images, ImageData{
-							B64JSON: part.B64JSON,
-						})
+						img, ok := imageDataFromOpenRouterURL(openRouterPartImageURL(part.ImageURL))
+						if part.B64JSON != "" && img.B64JSON == "" {
+							// Inline bytes on the part itself are kept alongside any URL.
+							img.B64JSON = part.B64JSON
+							ok = true
+						}
+						if ok {
+							result.Images = append(result.Images, img)
+						}
 					}
 				}
 			} else {
@@ -559,22 +569,51 @@ func (p *OpenRouterMediaProvider) GenerateImage(ctx context.Context, req ImageRe
 
 		// Handle images returned in message.images[] (Gemini-style: content=null, images=[...])
 		for _, img := range choice.Message.Images {
-			imgData := ImageData{}
-			url := img.ImageURL.URL
-			if strings.HasPrefix(url, "data:image/") {
-				if b64Start := strings.Index(url, "base64,"); b64Start >= 0 {
-					imgData.B64JSON = url[b64Start+7:]
-				}
-			} else if url != "" {
-				imgData.URL = url
-			}
-			if imgData.B64JSON != "" || imgData.URL != "" {
+			if imgData, ok := imageDataFromOpenRouterURL(img.ImageURL.URL); ok {
 				result.Images = append(result.Images, imgData)
 			}
 		}
 	}
 
 	return result, nil
+}
+
+// openRouterPartImageURL extracts the URL from a content part's image_url,
+// which is {"url": "..."} per the chat-completions schema. A bare string is
+// accepted too; anything else yields "".
+func openRouterPartImageURL(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var obj struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		return obj.URL
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return ""
+}
+
+// imageDataFromOpenRouterURL maps an OpenRouter image_url.url the same way
+// for content parts and message.images[]. A data:image URL contributes its
+// base64 payload; any other non-empty URL is kept as a remote URL.
+func imageDataFromOpenRouterURL(raw string) (ImageData, bool) {
+	img := ImageData{}
+	if strings.HasPrefix(raw, "data:image/") {
+		if b64Start := strings.Index(raw, "base64,"); b64Start >= 0 {
+			img.B64JSON = raw[b64Start+7:]
+		}
+	} else if raw != "" {
+		img.URL = raw
+	}
+	if img.B64JSON == "" && img.URL == "" {
+		return ImageData{}, false
+	}
+	return img, true
 }
 
 // GenerateAudio auto-routes to the right OpenRouter endpoint based on the
