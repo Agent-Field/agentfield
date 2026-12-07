@@ -349,15 +349,54 @@ func TestBackoffDelayUsesRetryAfter(t *testing.T) {
 	assert.InDelta(t, 3*time.Second, d, float64(50*time.Millisecond))
 }
 
-func TestBackoffDelayIgnoresUnreasonableRetryAfter(t *testing.T) {
+func TestBackoffDelayHonorsRetryAfterAboveMaxDelay(t *testing.T) {
+	rl := NewRateLimiter(RateLimiterConfig{
+		BaseDelay:    time.Second,
+		MaxDelay:     5 * time.Second,
+		JitterFactor: 0.25,
+	})
+	// retryAfter exceeds maxDelay but is within the Retry-After ceiling: the
+	// server cooldown must not be cut short, even with negative jitter.
+	for attempt := 0; attempt < 5; attempt++ {
+		d := rl.backoffDelay(attempt, 20*time.Second)
+		assert.GreaterOrEqual(t, d, 20*time.Second)
+	}
+}
+
+func TestBackoffDelayNegativeJitterNeverUndercutsRetryAfter(t *testing.T) {
+	rl := NewRateLimiter(RateLimiterConfig{
+		BaseDelay:    time.Second,
+		MaxDelay:     5 * time.Second,
+		JitterFactor: 0.25,
+	})
+	rl.containerSeed = 2 // The first draw is below 0.5 and produces negative jitter.
+
+	// Unclamped, this would wait about 16.7s; the server asked for 20s.
+	assert.Equal(t, 20*time.Second, rl.backoffDelay(0, 20*time.Second))
+}
+
+func TestBackoffDelayCapsRetryAfterAtCeiling(t *testing.T) {
 	rl := NewRateLimiter(RateLimiterConfig{
 		BaseDelay:    time.Second,
 		MaxDelay:     5 * time.Second,
 		JitterFactor: 0.0001,
 	})
-	// retryAfter exceeds maxDelay: fall back to exponential backoff.
 	d := rl.backoffDelay(0, time.Hour)
-	assert.InDelta(t, time.Second, d, float64(50*time.Millisecond))
+	assert.InDelta(t, 300*time.Second, d, float64(100*time.Millisecond))
+}
+
+func TestBackoffDelayAllowsPositiveJitterAboveRetryAfterBaseCap(t *testing.T) {
+	const jitterFactor = 0.25
+	const baseDelayCap = 300 * time.Second
+	rl := NewRateLimiter(RateLimiterConfig{
+		MaxDelay:     5 * time.Second,
+		JitterFactor: jitterFactor,
+	})
+	rl.containerSeed = 1 // The first draw is above 0.5 and produces positive jitter.
+
+	delay := rl.backoffDelay(0, time.Hour)
+	assert.Greater(t, delay, baseDelayCap)
+	assert.LessOrEqual(t, delay, time.Duration(float64(baseDelayCap)*(1+jitterFactor)))
 }
 
 func TestBackoffDelayEnforcesMinimum(t *testing.T) {

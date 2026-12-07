@@ -33,6 +33,9 @@ export class RateLimitError extends Error {
   }
 }
 
+/** Retry-After base delay cap in seconds. Keep in sync with the Python and Go SDKs. */
+const MAX_RETRY_AFTER_SECONDS = 300;
+
 export interface RateLimiterOptions {
   maxRetries?: number;
   baseDelay?: number;
@@ -77,7 +80,8 @@ export class StatelessRateLimiter {
     return parseInt(hash.slice(0, 8), 16);
   }
 
-  protected _isRateLimitError(error: unknown): boolean {
+  protected _isRateLimitError(thrown: unknown): boolean {
+    const error = unwrapRetryError(thrown);
     if (!error) return false;
 
     if (error instanceof RateLimitError) {
@@ -127,7 +131,8 @@ export class StatelessRateLimiter {
     return rateLimitKeywords.some((keyword) => message.includes(keyword));
   }
 
-  protected _extractRetryAfter(error: unknown): number | undefined {
+  protected _extractRetryAfter(thrown: unknown): number | undefined {
+    const error = unwrapRetryError(thrown);
     if (!error) return undefined;
 
     if (error instanceof RateLimitError && error.retryAfter) {
@@ -139,12 +144,28 @@ export class StatelessRateLimiter {
     type HeaderBag = Record<string, string | string[] | undefined>;
     const err = error as {
       response?: { headers?: HeaderBag; Headers?: HeaderBag; header?: HeaderBag };
+      responseHeaders?: HeaderBag;
       retryAfter?: string | number;
       retry_after?: string | number;
     };
 
-    const headers = err.response?.headers ?? err.response?.Headers ?? err.response?.header;
+    // The AI SDK's APICallError exposes headers as `responseHeaders`.
+    const headers =
+      err.response?.headers ?? err.response?.Headers ?? err.response?.header ?? err.responseHeaders;
     if (headers && typeof headers === 'object') {
+      // `retry-after-ms` carries sub-second hints, so it wins over `retry-after`.
+      const retryAfterMsKey = Object.keys(headers).find((k) => k.toLowerCase() === 'retry-after-ms');
+      if (retryAfterMsKey) {
+        const raw = headers[retryAfterMsKey];
+        // Number() rejects trailing junk ("1bogus") and Infinity, which would
+        // otherwise mask a valid `retry-after` header below.
+        const text = String(Array.isArray(raw) ? raw[0] : raw).trim();
+        const parsed = text === '' ? Number.NaN : Number(text);
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          return parsed / 1000;
+        }
+      }
+
       const retryAfterKey = Object.keys(headers).find((k) => k.toLowerCase() === 'retry-after');
       if (retryAfterKey) {
         const raw = headers[retryAfterKey];
@@ -178,9 +199,13 @@ export class StatelessRateLimiter {
   }
 
   protected _calculateBackoffDelay(attempt: number, retryAfter?: number): number {
+    // Honor valid Retry-After hints up to the base delay cap; positive jitter
+    // may extend the wait. Invalid hints use the normal backoff.
     let baseDelay: number;
-    if (retryAfter && retryAfter <= this.maxDelay) {
-      baseDelay = retryAfter;
+    let minimumDelay = 0;
+    if (retryAfter !== undefined && Number.isFinite(retryAfter) && retryAfter > 0) {
+      baseDelay = Math.min(retryAfter, Math.max(this.maxDelay, MAX_RETRY_AFTER_SECONDS));
+      minimumDelay = baseDelay;
     } else {
       baseDelay = Math.min(this.baseDelay * 2 ** attempt, this.maxDelay);
     }
@@ -189,7 +214,8 @@ export class StatelessRateLimiter {
     const rng = this._createJitterRng(this._containerSeed + attempt);
     const jitter = (rng() * 2 - 1) * jitterRange;
 
-    const delay = Math.max(0.1, baseDelay + jitter);
+    // Negative jitter must not end the server's cooldown early.
+    const delay = Math.max(0.1, minimumDelay, baseDelay + jitter);
     return delay;
   }
 
@@ -268,6 +294,12 @@ export class StatelessRateLimiter {
   }
 }
 
+
+/** The AI SDK wraps the provider error in a RetryError once its own retries run out. */
+function unwrapRetryError(error: unknown): unknown {
+  const wrapper = error as { name?: string; lastError?: unknown } | null | undefined;
+  return wrapper?.name === 'AI_RetryError' && wrapper.lastError ? wrapper.lastError : error;
+}
 
 function toError(error: unknown): Error {
   if (error instanceof Error) return error;
