@@ -6,6 +6,212 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.7] - 2026-12-07
+
+
+### Fixed
+
+- Fix: control plane and UI fixes (#1171)
+
+* fix(web): send the API key on direct fetches; unwrap replayed playground input
+
+Several UI calls use fetch directly instead of the shared client and never send X-API-Key, so with API key auth on they fail with 401: the Integrations and Triggers pages, the trigger sheet, new-trigger dialog and event replay, step approval actions, the workflow graph's step details, execution retry, and the DID resolution bundle download. Two of them read the key from storage slots the app never writes (localStorage agentfield_api_key, sessionStorage apiKey). They now use one authHeaders() helper backed by the key the app signed in with.
+
+Replaying a run in the Playground pre-filled the stored request body, which is the whole {"input": {...}} envelope; Execute wrapped it again, so the reasoner received input.input and rejected the call with missing required fields. The envelope is now removed when the box is filled from a replay or a recent run, and before execute.
+
+* fix(web): playground View run opens the run, not the execution id
+
+The execute response carries both execution_id and run_id; the Playground preferred execution_id, so View run went to /runs/<execution id>, which is a 404. It now prefers run_id.
+
+* fix(control-plane): store execution VC created_at in UTC on SQLite
+
+StoreExecutionVC and StoreExecutionVCRecord wrote created_at with
+time.Now() in the host's zone. SQLite keeps it as text, and the
+created_after/created_before filters bind a UTC bound, so on a host west of
+UTC a VC created a moment ago sorted before a bound in the past and was
+filtered out; ORDER BY created_at likewise mixed rows written under
+different offsets.
+
+Writers now store UTC, and a one-time startup pass on SQLite rewrites rows
+an older build stored in the host's zone, keeping each row's instant.
+Postgres columns are timestamptz and are unaffected.
+
+* fix(web): coalesce live query refreshes and slow the running-run poll
+
+Every execution event invalidated the runs list, the dashboard summary, the
+run DAG and the step detail at once, with cancelRefetch on, so under steady
+traffic the Runs page restarted its list request dozens of times a minute and
+each cancelled request still ran to completion on the server. Invalidations
+are now coalesced (at most one flush per two seconds, the first immediate,
+without cancelling an in-flight fetch), and a running run polls every ten
+seconds as a safety net while the event stream is connected.
+
+* perf(control-plane): page the runs list before aggregating it
+
+QueryRunSummaries grouped every execution in the table, computing every
+summary column for every run, and then kept one page. It now chooses the
+page's run_ids first, computing only the sort key, and aggregates just those
+runs with the same filters. The default page (no filters, latest activity
+first) is read from a new expression index on
+COALESCE(updated_at, started_at) and stops as soon as the page is complete.
+run_id breaks sort ties so page boundaries no longer move between requests.
+Tests compare every sort column, direction, filter and page against the
+previous single grouped query.
+
+* fix(control-plane): store execution started_at in UTC
+
+SQLite compares started_at as the text the driver wrote, and the driver writes
+a time in the zone it carries. An execution whose start time was not UTC was
+filtered and sorted as though it started at a different instant; a since
+bound given in UTC dropped it. Insert and update now write the UTC instant.
+Rows already stored are unchanged.
+
+* perf(web): fetch only the VC chain summary on the run page
+
+The run page fetched the whole workflow VC chain, one signed credential per
+step, to show its verifiability warning and issuer DID: about 1.2 MB for a
+1500-step run, on every page open. GET /api/ui/v1/workflows/:id/vc-chain
+accepts view=summary, which returns the same status, step counts,
+verifiability and workflow issuer without component_vcs, the workflow
+credential's document or the DID resolution bundle. The default response is
+unchanged, and the audit download still fetches the full chain.
+
+* fix(storage): size the run summary page slice without the request limit
+
+CodeQL flagged runSummaryPageRunIDs for allocating a slice whose capacity
+came from the request-supplied limit. The caller clamps it, but CodeQL does
+not see a reassignment clamp across the call. The slice now grows by append.
+
+Assisted-by: CodeAF
+Co-Authored-By: CodeAF <267109073+agentfield-bot@users.noreply.github.com>
+
+* fix(storage): answer a runs page past the last run without sizing from its offset
+
+The runs list derives its offset from an unbounded page number, and the
+activity-index page scan sized its result slice and seen-set from
+offset+limit. A request for page 400000000 asked the allocator for
+terabytes: a fatal "runtime: out of memory" that no recover() catches, so
+one request took the control plane down.
+
+QueryRunSummaries now returns an empty page with the true total as soon as
+the offset is at or past the run count, for every sort and filter, and the
+scan's capacity hints are capped so a direct caller cannot reproduce it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(storage): stop the activity scan at the number of runs that exist
+
+The unfiltered newest-first page walks the activity index until it has found
+offset+limit distinct runs. On a table with few runs and very many
+executions it never found that many, re-read prefixes of 512, 2048, 8192 ...
+rows and finally the whole table, for a page of two runs. It now takes the
+run count QueryRunSummaries already has and stops once it has found every
+run, so the walk ends within the first few rows of the index, and an offset
+at or past the last run returns without touching the table at all.
+
+A new test seeds a run whose executions outnumber the first scan window plus
+an older run, which also exercises the window widening through the public
+path (the existing widening test never left its first window).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(storage): build the runs activity index concurrently on PostgreSQL
+
+An ordinary CREATE INDEX holds a lock that blocks every write to the
+executions table until the build finishes, and the first start after this
+change builds the index over the whole table while other replicas are still
+recording executions. PostgreSQL now builds it CONCURRENTLY, which waits for
+open transactions instead of blocking writers, and logs a warning with the
+fix when an interrupted earlier build left an invalid index behind (IF NOT
+EXISTS would skip it for good and the planner never uses an invalid index).
+
+Checked against PostgreSQL 14: the page-versus-grouped-query comparison over
+every filter, sort and page passes, the index is valid, and a second start
+is a no-op.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(web): send the Playground input exactly as the editor holds it
+
+The envelope strip also ran on Execute, so typing {"input": {...}} for a
+reasoner whose own input has a single object field named `input` sent the
+reasoner the inner object instead, while the copied cURL command sent what
+was typed. A stored run's {"input": ...} envelope is now unwrapped only when
+it is loaded into the editor (replay and "Load input"), where the user sees
+the result; Execute and the cURL command both send the editor text as it
+reads.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(web): refresh a live query again when its fetch was already in flight
+
+With cancelRefetch off, invalidating a query that is mid-fetch reuses the
+request in flight and marks the result fresh. If that request was sent
+before the event, the event never showed: the Runs page kept a finished run
+as running until a manual refresh, since it has no polling interval. The
+coalescer now holds a key back while its query is fetching and looks again
+next interval, so the event is refreshed once that fetch has settled.
+
+Also clears the timer handle when the hook unmounts, so a remount (Strict
+Mode runs setup, cleanup, setup) cannot see a stale handle and stop
+scheduling.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(web): load reasoner history into the Playground as the API serves it
+
+The reasoner history endpoint already returns the decoded input (the stored
+execute request is unwrapped server-side), so unwrapping an `input` key
+again on "Load input" turned a legitimate {"input": {...}} reasoner input
+into its inner object. History is now loaded as served; only a run opened
+from the run page, whose stored input is the execute request itself, has
+its envelope unwrapped when it seeds the editor. The test now uses the real
+history shape.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(web): hold a live refresh back only for on-screen fetches, and not forever
+
+Holding a key while any query under its prefix was fetching counted
+requests left running by a filter the user had already left, and a query
+that is always fetching could keep a refresh from ever running. Only active
+queries now hold a key, and after five looks (10 s) it is refreshed anyway.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(storage): send a page that reaches past the runs to the grouped query
+
+The activity-index walk reads rows until it has offset+limit distinct runs.
+Capping that at the run count truncated a page when a run was inserted between
+the count and the page query. Route a page that asks for more runs than exist
+to the grouped page query instead, and keep the walk's request uncapped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(storage): look for an invalid activity index on the executions table only
+
+The invalid-index probe matched by index name alone, so a same-named index on
+another table could trigger the warning. Match it to executions.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* test(storage): cover the UTC rewrite's failure paths and the index fallback
+
+The one-time created_at rewrite reports a database that will not read, rewrite
+or record it, leaves a value no time can be read from as it is, and never
+marks itself done after a failure. A VC stored without a time is created now
+in UTC. Building the runs activity index never fails startup. A chain that was
+never built has no summary.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: santoshkumarradha <eng@agentfield.ai>
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (6f51ec6)
+
 ## [0.1.148-rc.6] - 2026-12-07
 
 
