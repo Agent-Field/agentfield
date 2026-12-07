@@ -64,10 +64,69 @@ jobs:
           else
             printf 'stub' > vendor/af
           fi
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # af-tray lands in Contents/MacOS, where it is signed as code, so the
+            # stub has to be a real Mach-O binary rather than a text file.
+            printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/af-tray-stub.c"
+            cc -o vendor/af-tray "$RUNNER_TEMP/af-tray-stub.c"
+          fi
+
+      # The release job runs this same fetch before it builds the installers.
+      # It broke there once (a runner-image PowerShell update changed
+      # Expand-Archive) with no PR check to catch it, so releases went out
+      # without their Windows installer. Run it here on both OSes, before
+      # packaging so the unpacked app carries the deploy engine, as in a release.
+      - name: Fetch deploy engine (OpenTofu + Railway provider)
+        working-directory: desktop
+        run: npm run fetch:deploy-engine
 
       - name: Package (unsigned, unpacked)
         working-directory: desktop
         run: npm run dist:dir
+
+      # electron-builder silently skips a missing extraResources source, so
+      # look inside the packaged app, not just at vendor/.
+      - name: Assert the packaged app bundles the deploy engine
+        working-directory: desktop
+        shell: bash
+        # Plain tests only: see the v0.1.119 note in release.yml.
+        run: |
+          if [ -z "$(find release -type f \( -name tofu -o -name tofu.exe \) -path '*/bin/deploy-engine/*' 2>/dev/null)" ]; then
+            echo "::error::the packaged app has no bin/deploy-engine/tofu binary"
+            exit 1
+          fi
+          if [ -z "$(find release -type f -name 'terraform-provider-railway*' -path '*/bin/deploy-engine/providers/*' 2>/dev/null)" ]; then
+            echo "::error::the packaged app has no Railway provider binary under bin/deploy-engine/providers"
+            exit 1
+          fi
+
+      # The tray helper must ship inside the app, with the one bundled login
+      # agent that Service Management registers. Without them the app falls back
+      # to copying the helper into a second bundle, which is the install pattern
+      # endpoint-security tools flag as malware persistence.
+      - name: Check the packaged tray layout (macOS)
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=(release/mac*/*.app)
+          if [ ${#apps[@]} -ne 1 ]; then
+            echo "expected one packed .app under desktop/release, found: ${apps[*]:-nothing}" >&2
+            exit 1
+          fi
+          app="${apps[0]}"
+          test -x "$app/Contents/MacOS/af-tray"
+          agents=("$app"/Contents/Library/LaunchAgents/*.plist)
+          if [ ${#agents[@]} -ne 1 ] || [ "$(basename "${agents[0]}")" != "ai.agentfield.tray.login.plist" ]; then
+            echo "expected exactly ai.agentfield.tray.login.plist, found: ${agents[*]:-nothing}" >&2
+            exit 1
+          fi
+          plutil -lint "${agents[0]}"
+          # BundleProgram is resolved against the app bundle, so it must name the helper.
+          test "$(plutil -extract BundleProgram raw -o - "${agents[0]}")" = "Contents/MacOS/af-tray"
+          # The ad-hoc signature must seal the helper and the plist like any other code.
+          codesign --verify --deep --strict --verbose=2 "$app"
 
   # Manual-dispatch-only: prove the macOS signing/notarization secrets work
   # without cutting a release. Imports the Developer ID cert into a keychain

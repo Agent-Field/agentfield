@@ -244,6 +244,89 @@ func TestGenerateImageGeminiStyleImages(t *testing.T) {
 	assert.Equal(t, "https://cdn/pic.png", resp.Images[1].URL)
 }
 
+// Image response where content parts use image_url.url, the shape OpenRouter
+// sends for chat-completions image models (data URL and a remote URL).
+func TestGenerateImageContentImageURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body := `{
+			"choices":[{
+				"message":{
+					"content":[
+						{"type":"text","text":"Here is your image"},
+						{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}},
+						{"type":"image_url","image_url":{"url":"https://cdn.example/pic.png"}},
+						{"type":"image","image_url":{"url":""}}
+					]
+				}
+			}]
+		}`
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	p := &OpenRouterMediaProvider{APIKey: "k", BaseURL: srv.URL, Client: srv.Client()}
+	resp, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "x"})
+	require.NoError(t, err)
+	assert.Equal(t, "Here is your image", resp.Text)
+	require.Len(t, resp.Images, 2)
+	assert.Equal(t, "QUJD", resp.Images[0].B64JSON)
+	assert.Equal(t, "https://cdn.example/pic.png", resp.Images[1].URL)
+}
+
+// A provider that sends image_url as a bare string (or something unexpected)
+// must not fail the whole parts array: the text and the well-formed images in
+// the same message still come through.
+func TestGenerateImageContentImageURLTolerantShapes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body := `{
+			"choices":[{
+				"message":{
+					"content":[
+						{"type":"text","text":"mixed shapes"},
+						{"type":"image_url","image_url":"https://cdn.example/bare.png"},
+						{"type":"image_url","image_url":42},
+						{"type":"image_url","image_url":null},
+						{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}},
+						{"type":"image","b64_json":"WFhY"}
+					]
+				}
+			}]
+		}`
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	p := &OpenRouterMediaProvider{APIKey: "k", BaseURL: srv.URL, Client: srv.Client()}
+	resp, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "x"})
+	require.NoError(t, err)
+	assert.Equal(t, "mixed shapes", resp.Text)
+	require.Len(t, resp.Images, 3)
+	assert.Equal(t, "https://cdn.example/bare.png", resp.Images[0].URL)
+	assert.Equal(t, "QUJD", resp.Images[1].B64JSON)
+	assert.Equal(t, "WFhY", resp.Images[2].B64JSON)
+}
+
+// A part carrying both an image_url and inline b64_json must keep the inline
+// bytes (as before image_url was read) as well as the URL.
+func TestGenerateImageContentPartURLAndB64(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"choices":[{"message":{"content":[
+			{"type":"image","b64_json":"QUJD","image_url":{"url":"https://cdn.example/image.png"}}
+		]}}]}`))
+	}))
+	defer srv.Close()
+
+	p := &OpenRouterMediaProvider{APIKey: "k", BaseURL: srv.URL, Client: srv.Client()}
+	resp, err := p.GenerateImage(context.Background(), ImageRequest{Prompt: "x"})
+	require.NoError(t, err)
+	require.Len(t, resp.Images, 1)
+	assert.Equal(t, "QUJD", resp.Images[0].B64JSON)
+	assert.Equal(t, "https://cdn.example/image.png", resp.Images[0].URL)
+}
+
 // Image response with malformed JSON → parse error.
 func TestGenerateImageBadJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

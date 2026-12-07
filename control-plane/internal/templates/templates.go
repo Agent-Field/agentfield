@@ -27,7 +27,7 @@ type TemplateData struct {
 	ControlPlaneImage string // "agentfield/control-plane:latest"
 	ControlPlanePort  int    // 8080
 	AgentPort         int    // 8001
-	DefaultModel      string // "openrouter/google/gemini-2.5-flash"
+	DefaultModel      string // "openrouter/google/gemini-3.8-flash"
 }
 
 // GetTemplate retrieves a specific template by its path.

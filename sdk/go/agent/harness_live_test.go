@@ -22,8 +22,14 @@ import (
 )
 
 // fakeCodeAF is a codeaf that streams two entries, waits for a person's note
-// on its steer file, says it read it, and answers.
+// on its steer file, says it read it, and answers. Like a current build, it
+// lists the watched run's flags when asked for `chat --help`; the SDK asks
+// before it starts a watched run.
 const fakeCodeAF = `#!/bin/sh
+if [ "$1" = chat ] && [ "$2" = --help ]; then
+  printf '%s\n' 'flags:' '  --events string' '  --json' '  --session string' '  --steer string'
+  exit 0
+fi
 events=""; steer=""
 while [ $# -gt 0 ]; do
   case "$1" in --events) events="$2"; shift;; --steer) steer="$2"; shift;; esac
@@ -106,7 +112,7 @@ func steerRequest(a *Agent, id, message string) *httptest.ResponseRecorder {
 	return rec
 }
 
-// THE DEVELOPER WRITES ONLY a.Harness(...): the run's transcript reaches its
+// Contract B2 and B6: A reasoner calls a.Harness(...): the run's transcript reaches its
 // own execution's logs verbatim and in order, a person's steer reaches the
 // running codeaf, and nothing else is steerable.
 func TestHarnessOnCodeAFStreamsItsTranscriptAndTakesASteer(t *testing.T) {
@@ -136,7 +142,7 @@ func TestHarnessOnCodeAFStreamsItsTranscriptAndTakesASteer(t *testing.T) {
 	// Not a codeaf run: refused, whatever is running beside it.
 	rec := steerRequest(a, "exec-plan", "hello")
 	assert.Equal(t, http.StatusConflict, rec.Code)
-	assert.Contains(t, rec.Body.String(), "not running the codeaf harness")
+	assert.Contains(t, rec.Body.String(), "not running anything that takes notes right now")
 
 	require.Eventually(t, func() bool { return a.steer.get("exec-write") != nil }, 5*time.Second, 10*time.Millisecond, "the run never became steerable")
 	rec = steerRequest(a, "exec-write", "also add a doc comment")
@@ -226,7 +232,7 @@ func TestHarnessOnAnotherProviderIsNeverSteerable(t *testing.T) {
 	assert.ErrorIs(t, a.Steer("exec-x", "hi"), ErrNotSteerable)
 }
 
-// The link: a steer for a codeaf run is acked accepted, one for anything else
+// Contract B5 and B6: A steer with a mailbox is acked accepted, one without it
 // is acked rejected with the refusal's words, and hello says what it accepts.
 func TestLinkServesSteerAndRefusesANonCodeAFExecution(t *testing.T) {
 	t.Setenv("AGENTFIELD_LOG_STDOUT", "off")
@@ -292,7 +298,7 @@ func TestLinkServesSteerAndRefusesANonCodeAFExecution(t *testing.T) {
 	first, second, again := <-acks, <-acks, <-acks
 	assert.Equal(t, "dlv_1", first["id"])
 	assert.Equal(t, 409, first["code"])
-	assert.Contains(t, first["body"], "not running the codeaf harness")
+	assert.Contains(t, first["body"], "not running anything that takes notes right now")
 	assert.Equal(t, "dlv_2", second["id"])
 	assert.Equal(t, 200, second["code"])
 	assert.Equal(t, second, again, "a redelivery is answered with the same ack")
@@ -402,6 +408,10 @@ func TestRelayRidesTheLinkAndFallsBackToHTTP(t *testing.T) {
 // recordingCodeAF records its argv and stdin into REC_DIR so a test can prove
 // whether codeaf ran on the origin/main exec path or the watched chat path.
 const recordingCodeAF = `#!/bin/sh
+if [ "$1" = chat ] && [ "$2" = --help ]; then
+  printf '%s\n' 'flags:' '  --events string' '  --json' '  --session string' '  --steer string'
+  exit 0
+fi
 : > "$REC_DIR/argv"
 for arg in "$@"; do
   printf '%s\n' "$arg" >> "$REC_DIR/argv"
@@ -498,7 +508,7 @@ func TestAgentStreamsOnlyWatchedRuns(t *testing.T) {
 	assert.ErrorIs(t, a.Steer("exec-unwatched", "do not steer"), ErrNotSteerable)
 	steerRec := steerRequest(a, "exec-unwatched", "do not steer")
 	assert.Equal(t, http.StatusConflict, steerRec.Code)
-	assert.Contains(t, steerRec.Body.String(), "not running the codeaf harness")
+	assert.Contains(t, steerRec.Body.String(), "not running anything that takes notes right now")
 
 	require.NoError(t, os.Remove(holdFile))
 	require.Eventually(t, func() bool {

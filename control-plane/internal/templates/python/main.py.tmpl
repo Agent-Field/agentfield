@@ -19,7 +19,7 @@ app = Agent(
     ai_config=AIConfig(
         # LiteLLM auto-detects provider from the model string.
         # Override per-request by passing model="..." to your entry reasoner.
-        model=os.getenv("AI_MODEL", "openrouter/google/gemini-2.5-flash"),
+        model=os.getenv("AI_MODEL", "openrouter/google/gemini-3.8-flash"),
     ),
     dev_mode=True,
 )

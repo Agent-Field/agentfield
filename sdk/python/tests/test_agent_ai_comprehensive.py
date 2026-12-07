@@ -2,6 +2,7 @@
 Comprehensive tests for AgentAI covering critical execution paths.
 """
 
+from copy import deepcopy
 import json
 import sys
 import types
@@ -245,6 +246,104 @@ async def test_ai_merges_user_keyword_with_positional_multimodal_args(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("input_shape", ["message", "conversation", "mixed"])
+@pytest.mark.parametrize("multimodal", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_ai_user_keyword_does_not_mutate_reused_messages(
+    monkeypatch, agent_with_ai, input_shape, multimodal, stream
+):
+    """Each request appends only its own prompt without changing caller input."""
+    content = (
+        [
+            {"type": "text", "text": "Original context"},
+            {
+                "type": "image_url",
+                "image_url": {"url": "https://example.com/image.jpg", "detail": "low"},
+            },
+        ]
+        if multimodal
+        else "Original context"
+    )
+    message = {"role": "user", "name": "caller", "content": content}
+    if input_shape == "conversation":
+        input_arg = [
+            {"role": "system", "content": "System instruction"},
+            message,
+            {"role": "assistant", "content": "Previous answer"},
+        ]
+    elif input_shape == "mixed":
+        input_arg = [{"text": "Earlier context"}, message]
+    else:
+        input_arg = message
+    original = deepcopy(input_arg)
+    original_parts = (
+        deepcopy(content) if multimodal else [{"type": "text", "text": content}]
+    )
+
+    litellm_module = setup_litellm_stub(monkeypatch)
+
+    async def complete(**kwargs):
+        async def chunks():
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="response"))]
+            )
+
+        return chunks() if stream else make_chat_response("response")
+
+    litellm_module.acompletion.side_effect = complete
+    ai = AgentAI(agent_with_ai)
+
+    for prompt in ("First question", "Second question"):
+        response = await ai.ai(input_arg, user=prompt, stream=stream)
+        if stream:
+            assert [chunk.choices[0].delta.content async for chunk in response] == [
+                "response"
+            ]
+        else:
+            assert response.text == "response"
+        messages = litellm_module.acompletion.call_args.kwargs["messages"]
+        user_message = next(m for m in reversed(messages) if m["role"] == "user")
+        assert user_message == {
+            "role": "user",
+            "name": "caller",
+            "content": original_parts + [{"type": "text", "text": prompt}],
+        }
+        assert input_arg == original
+
+
+@pytest.mark.asyncio
+async def test_ai_tool_prompt_does_not_mutate_reused_system_message(
+    monkeypatch, agent_with_ai
+):
+    """Tool instructions are request-local when a conversation is reused."""
+    from agentfield.prompt_templates import PromptTemplates
+
+    agent_with_ai.ai_config.prompt_templates = PromptTemplates(
+        tool_system_prompt="Use tools when needed."
+    )
+    conversation = [
+        {"role": "system", "content": "Original instruction"},
+        {"role": "user", "content": "Question"},
+    ]
+    original = deepcopy(conversation)
+    litellm_module = setup_litellm_stub(monkeypatch)
+    litellm_module.acompletion.return_value = make_chat_response("response")
+    ai = AgentAI(agent_with_ai)
+
+    for _ in range(2):
+        response = await ai.ai(conversation, tools=[])
+        assert response.text == "response"
+        assert litellm_module.acompletion.call_args.kwargs["messages"] == [
+            {
+                "role": "system",
+                "content": "Original instruction\n\nUse tools when needed.",
+            },
+            {"role": "user", "content": "Question"},
+        ]
+        assert conversation == original
+
+
+@pytest.mark.asyncio
 async def test_ai_error_recovery_and_retry(monkeypatch, agent_with_ai):
     """Test error recovery and retry logic."""
     litellm_module = setup_litellm_stub(monkeypatch)
@@ -430,3 +529,177 @@ async def test_ai_system_and_user_prompts(monkeypatch, agent_with_ai):
     assert len(messages) >= 2
     assert any(msg.get("role") == "system" for msg in messages)
     assert any(msg.get("role") == "user" for msg in messages)
+
+
+@pytest.mark.asyncio
+async def test_ai_tool_loop_records_usage_per_turn(monkeypatch, agent_with_ai):
+    """Every LLM turn of the tool-calling loop is recorded in the cost tracker."""
+    from agentfield.cost_tracker import CostTracker
+
+    agent_with_ai.cost_tracker = CostTracker()
+    litellm_module = setup_litellm_stub(monkeypatch)
+
+    def chat(content, tool_calls, usage):
+        return SimpleNamespace(
+            model="gpt-4",
+            usage=usage,
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=content,
+                        audio=None,
+                        tool_calls=tool_calls,
+                        model_dump=lambda: {
+                            "role": "assistant",
+                            "content": content,
+                        },
+                    )
+                )
+            ],
+        )
+
+    tool_call = SimpleNamespace(
+        id="call_1",
+        function=SimpleNamespace(name="lookup", arguments="{}"),
+    )
+    litellm_module.acompletion.side_effect = [
+        chat(
+            None,
+            [tool_call],
+            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        ),
+        chat(
+            "done",
+            None,
+            {"prompt_tokens": 20, "completion_tokens": 7, "total_tokens": 27},
+        ),
+    ]
+    agent_with_ai.call = AsyncMock(return_value={"ok": True})
+
+    ai = AgentAI(agent_with_ai)
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "d",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    await ai.ai("question", tools=tools)
+
+    summary = agent_with_ai.cost_tracker.serialize()
+    assert len(summary["entries"]) == 2
+    assert summary["total_tokens"] == 42
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rate_limit_retry", [True, False])
+async def test_ai_tool_loop_records_cache_tokens_and_missing_usage(
+    monkeypatch, agent_with_ai, rate_limit_retry
+):
+    """Tool-loop turns keep prompt-cache counts, and a turn whose provider
+    reported no usage is flagged as missing rather than silently dropped."""
+    from agentfield.cost_tracker import CostTracker
+
+    agent_with_ai.cost_tracker = CostTracker()
+    agent_with_ai.ai_config.enable_rate_limit_retry = rate_limit_retry
+    litellm_module = setup_litellm_stub(monkeypatch)
+
+    def chat(content, tool_calls, usage):
+        return SimpleNamespace(
+            model="gpt-4",
+            usage=usage,
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=content,
+                        audio=None,
+                        tool_calls=tool_calls,
+                        model_dump=lambda: {"role": "assistant", "content": content},
+                    )
+                )
+            ],
+        )
+
+    tool_call = SimpleNamespace(
+        id="call_1", function=SimpleNamespace(name="lookup", arguments="{}")
+    )
+    litellm_module.acompletion.side_effect = [
+        chat(
+            None,
+            [tool_call],
+            {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+                "cache_read_input_tokens": 4,
+                "cache_creation_input_tokens": 2,
+            },
+        ),
+        chat("done", None, None),
+    ]
+    agent_with_ai.call = AsyncMock(return_value={"ok": True})
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "d",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    await AgentAI(agent_with_ai).ai("question", tools=tools)
+
+    entries = agent_with_ai.cost_tracker.serialize()["entries"]
+    assert len(entries) == 2
+    assert entries[0]["cache_read_tokens"] == 4
+    assert entries[0]["cache_creation_tokens"] == 2
+    assert entries[1]["usage_status"] == "missing"
+
+
+@pytest.mark.asyncio
+async def test_ai_tool_loop_survives_usage_tracker_failure(monkeypatch, agent_with_ai):
+    """A broken cost tracker must not fail a tool-loop completion that succeeded."""
+
+    class _BrokenTracker:
+        def record(self, **kwargs):
+            raise RuntimeError("tracker down")
+
+    agent_with_ai.cost_tracker = _BrokenTracker()
+    litellm_module = setup_litellm_stub(monkeypatch)
+    usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+    litellm_module.acompletion.side_effect = [
+        SimpleNamespace(
+            model="gpt-4",
+            usage=usage,
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="done",
+                        audio=None,
+                        tool_calls=None,
+                        model_dump=lambda: {"role": "assistant", "content": "done"},
+                    )
+                )
+            ],
+        )
+    ]
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "d",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+
+    result = await AgentAI(agent_with_ai).ai("question", tools=tools)
+
+    assert litellm_module.acompletion.await_count == 1
+    assert result.choices[0].message.content == "done"

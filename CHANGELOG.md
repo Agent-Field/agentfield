@@ -6,6 +6,1175 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.3] - 2026-12-07
+
+
+### CI
+
+- Ci: include Python SDK modules in patch coverage (#1256)
+
+Co-authored-by: Jocelyn <263042152+k65010825-ship-it@users.noreply.github.com> (81310fb)
+
+
+
+### Fixed
+
+- Fix(cli): default OpenRouter model to gemini-3.8-flash (#1265)
+
+* fix(cli): default OpenRouter model to gemini-3.8-flash
+
+openrouter/google/gemini-2.5-flash is no longer served by OpenRouter, so
+agents scaffolded by `af init` (and the model `af doctor` recommends)
+failed on the first app.ai() call. Use openrouter/google/gemini-3.8-flash,
+the same model the Google path already recommends since #1133.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* docs: replace the removed OpenRouter gemini-2.5-flash slug in examples
+
+google/gemini-2.5-flash is no longer listed by OpenRouter (only the -lite,
+-image and -preview variants remain), so the skill's model-override curl
+example, the cheap-model suggestion, and the Pi/harness_duo docs pointed at
+a model that errors. Use google/gemini-3.8-flash, the new af init default.
+The embedded skill copy is kept in sync with skills/.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(sdk-python): add the gemini-3.8-flash context window to the fallback table
+
+The Python SDK sizes its prompt-trim budget from AIConfig._MODEL_CONTEXT_LIMITS
+and falls back to a 10,192-token window for any model not listed, which trims
+prompts above roughly 3k input tokens. The new af init / af doctor OpenRouter
+default (and the existing Google recommendation) was not in the table, so a
+freshly scaffolded agent would have been trimmed aggressively. Add both
+slugs at 1M tokens, like the models they replace.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com> (93f9410)
+
+- Fix(sdk-go): read image_url.url in GenerateImage content parts (#1258)
+
+* fix(sdk-go): read image_url.url in GenerateImage content parts
+
+OpenRouter returns chat-completions images in content as image_url.url,
+either a data:image base64 URL or an https URL. GenerateImage only read a
+flat b64_json field, so those parts became empty ImageData. Decode the URL
+the same way message.images[] already does, and keep the flat b64_json
+fallback.
+
+* fix(sdk-go): tolerate non-object image_url on OpenRouter image content parts
+
+Typing image_url as {"url": string} made a part with a bare-string or
+otherwise unexpected image_url fail the whole parts array, so the message
+text and every other image in it were dropped (the pre-PR parser ignored the
+field). Keep the field raw and decode it defensively so a malformed part only
+costs that part.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(sdk-go): keep inline b64_json alongside image_url on image content parts
+
+A content part with both a URL and inline b64_json returned only the URL after
+the image_url change, dropping bytes the previous parser returned. Keep the
+inline bytes on the same ImageData as the URL.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (b58a2a2)
+
+- Fix(sdk-go): replay reasoning_content on assistant tool-call messages (#1266)
+
+* fix(sdk-go): replay reasoning_content on assistant tool-call messages
+
+* fix(sdk-go): tolerate a non-string reasoning_content when decoding messages
+
+reasoning_content is a string for the providers that send it, but typing the
+decode field as string made any other shape (object, array) fail the whole
+completion, where main ignored the field. Decode it raw and keep it only when
+it is a string, so the replay fix cannot make a valid response undecodable.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (9f6500e)
+
+- Fix(sdk-typescript): propagate Claude Code terminal errors (#1246)
+
+* fix(sdk-typescript): propagate Claude Code terminal errors
+
+* fix(sdk-typescript): treat Claude Code error subtypes as failures
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(sdk-ts): use the API error text when a Claude result has is_error with subtype success
+
+Claude Code reports API failures (invalid key, no credit) as a result with
+subtype "success", is_error true and the error text in `result`. The
+terminal-error handling fell back to the subtype, so the harness reported the
+error message as just "success". Fall back to the result text first, never
+surface "success" as the message, and cover the last-result-wins behaviour.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com> (3d1e503)
+
+## [0.1.148-rc.2] - 2026-12-07
+
+
+### Fixed
+
+- Fix(sdk-typescript): isolate proxy environment variables on Windows (#1269) (73f37cc)
+
+- Fix(sdk-go): raise on in-band error events in OpenRouter audio stream (#1257)
+
+OpenRouter reports a mid-stream failure as a data event {"error":{...}}
+on HTTP 200. GenerateAudio skipped events with no choices, so the caller
+got empty or truncated audio. Reuse parseStreamError, as the chat stream
+already does, and return the provider error. (8f257c5)
+
+- Fix(sdk-python): let AudioOutput save/get_bytes use url and data URLs (#1243)
+
+* fix(sdk-python): let AudioOutput save/get_bytes use url and data URLs
+
+AudioOutput.save()/get_bytes()/play() raised ValueError when only url was set. Mirror VideoOutput: decode data: URLs locally, download http(s) URLs with a timeout, and resolve bytes before opening the destination so a failure cannot truncate an existing file.
+
+* refactor(sdk-python): narrow requests import guard in AudioOutput (f9b8eae)
+
+## [0.1.148-rc.1] - 2026-12-03
+
+
+### Documentation
+
+- Docs(readme): simpler architecture image (#1263)
+
+One idea instead of a module grid: anything calls your AI workers through
+the control plane, which runs, governs and observes them.
+
+Assisted-by: CodeAF
+
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (0a19367)
+
+- Docs(readme): reposition as digital AI workers your company owns (#1262)
+
+New hero (model and Claude Code harness in the code), a control-plane UI
+picture made from the current UI, a new architecture diagram, the suite
+section, and the intro video kept. Adds the suite links to utm-links.csv.
+
+Assisted-by: CodeAF
+
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (c4918f1)
+
+
+
+### Fixed
+
+- Fix(sdk-ts): send the API key on every DID control-plane request (#1267)
+
+Initiative by Gane
+
+DidClient was constructed with config.defaultHeaders, which is never
+set by callers, instead of the apiKey-derived header MemoryClient
+already uses. Every /did/register call went out unauthenticated and
+the control plane returned 401.
+
+Reuses the same authHeaders object (with X-API-Key injected from
+apiKey) for MemoryClient, MemoryEventClient and DidClient, matching
+the fix already applied to the Go SDK's DID client in v0.1.118 (#858).
+
+Co-authored-by: Claude Sonnet 5 <noreply@anthropic.com> (857fa8d)
+
+
+
+### Other
+
+- Readme: new product film (#1264)
+
+Replaces the README video with the new three-minute film: reasoners
+become APIs, then the control plane, governance and observability.
+
+Assisted-by: CodeAF
+
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (b2d7944)
+
+## [0.1.147] - 2026-11-27
+
+## [0.1.147-rc.12] - 2026-11-27
+
+
+### Fixed
+
+- Fix(sdk/go): probe codeaf for watched-run support, fall back to exec, and pin CodeAF v0.8.4 (#1254)
+
+* fix(sdk/go): probe codeaf for watched-run support and fall back to exec on older builds
+
+A watched run starts `codeaf chat --once ... --json --events --steer
+--session`. codeaf v0.8.2 and v0.8.3 refuse that command line ("codeaf chat
+has no --json flag", exit 1, nothing on stdout), and the only fallback fired
+on a different message, so every watched run died at once.
+
+Before choosing the watched path the SDK now runs `<bin> chat --help` (10s
+cap) and requires all four flags to be listed. The answer is cached per
+binary path, modification time and size, so it costs one probe per process
+per binary. A build without them logs one WARNING and runs the unwatched
+`exec` command, exactly as a non-watched run does. A failed probe runs that
+one run unwatched and is not remembered.
+
+The post-run fallback also recognises "has no --(json|events|steer|session)
+flag" and "flag provided but not defined: -(json|events|steer|session|once)",
+and re-runs only when the run exited non-zero with no envelope on stdout.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(sdk/go): pin CodeAF v0.8.4, the first release whose chat --once takes the watched-run flags
+
+v0.8.2 refused `codeaf chat --once ... --json --events --steer --session`
+("codeaf chat has no --json flag"), so every watched run the harness started
+on the managed binary exited at once. v0.8.4 accepts them. The six hashes are
+the release's own checksums.txt, each checked against the downloaded asset.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (7813f84)
+
+## [0.1.147-rc.11] - 2026-11-23
+
+
+### Added
+
+- Feat: generic app link (owner proof, provider-agnostic live watch and steer, contract doc) (#1238)
+
+* feat(control-plane): proof of owner consent for run ownership
+
+X-AgentField-Run-Owner was a free string. Add an optional
+X-AgentField-Run-Owner-Proof: a signed, scoped (own, read, act), expiring
+token a node mints over its own live link (new `delegate` frame) and that
+the control plane verifies on a root execute and on relay read/ack, steer
+and approval-response. A bad, expired or mismatched proof is refused with
+403 in both modes and no execution record is written.
+
+Defaults are unchanged: a claim with no proof is accepted as before, with
+one debounced warning and a Prometheus counter. Strict mode
+(agentfield.run_owner.require_proof / AGENTFIELD_RUN_OWNER_REQUIRE_PROOF)
+refuses unproven claims. The signing key is configured, else kept in a
+0600 file in the data directory, else per-process; it is never derived from
+the API key. The proof shows a link with that node name consented; it is
+not an identity proof.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(control-plane): keep owner proofs out of request and recovery logs
+
+Gin's recovery dump prints every request header when a handler panics, which
+would write an X-AgentField-Run-Owner-Proof token to the log, and a proof
+misplaced in a query string would reach the access log. Redact the proof in
+both.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* feat(sdk/go): provider-agnostic live watch and steer
+
+Live watch and steer worked only for the codeaf harness: the started entry
+was hard-coded to codeaf and only that provider read Options.Live.
+
+- harness.LiveProvider (LiveInfo) is the interface a harness implements to be
+  watched and steered; the runner hands Options.Live only to a LiveProvider.
+  harness.RegisterProvider plugs in a custom harness.
+- Agent.LiveRun gives a plain reasoner the same watch/steer channel.
+- CodeAF is one implementation: its started entry is byte-identical, and its
+  events/steer files and old-binary fallback are unchanged.
+- ErrNotSteerable no longer names a harness.
+- A steer note's receipt is relayed under the mailbox lock, so it cannot
+  land after the run's ended entry.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* feat(sdk/go): request a run owner proof over the node link
+
+Agent.RunOwnerProof asks the node's own link for a proof of owner consent
+(the control plane's new `delegate` frame) and RunOwnerProofHeader names the
+header to send it in. With no link up it returns an error and never invents a
+token; the ask honours its context.
+
+linkOnce now sends hello before publishing the connection to other
+goroutines: the hub ignores any frame that arrives before hello, so a relay
+or proof request racing the handshake could be dropped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* docs: app link contract
+
+Describe, in neutral terms, how an app registers as a node over the outbound
+link and works with reasoners: frames, run ownership and the owner proof (with
+its trust model), watching, steer, pause-with-question and the approval doors,
+reasoner tag conventions, and how a reasoner starts work in an app.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (c7a165f)
+
+## [0.1.147-rc.10] - 2026-11-23
+
+
+### Fixed
+
+- Fix(desktop): extract deploy-engine zips with tar.exe so the Windows installer builds again (#1240)
+
+* fix(desktop): extract the deploy-engine zips with tar.exe on Windows
+
+fetch-deploy-engine.mjs extracted the OpenTofu and Railway provider zips by
+running powershell.exe (Windows PowerShell 5.1) with Expand-Archive. The
+release job's step shell is pwsh 7, which exports a PSModulePath holding its
+own Microsoft.PowerShell.Archive. Runner image win25-vs2026 20261116.315
+updated PowerShell 7.6.9 to 7.6.10, and with it that module from 1.2.6 to
+1.2.7, whose Expand-Archive calls the .NET Core only overload
+ZipFileExtensions.ExtractToDirectory(ZipArchive, string, bool). The child 5.1
+process loads that copy and fails with MethodCountCouldNotFindBest. The error
+is non-terminating, so powershell.exe still exited 0, the directory stayed
+empty, and the script died with "Provider archive did not contain the Railway
+provider binary". Every release run since 2026-11-19 lost its Windows .exe.
+
+Extract with the bsdtar that ships in System32 instead, by absolute path
+because Git for Windows puts a GNU tar (no zip support) first on PATH. It does
+not depend on PowerShell module resolution, exits non-zero on a truncated
+archive or a bad CRC (Expand-Archive let a bad CRC through), and macOS/Linux
+still run `unzip -o <zip> -d <dir>` as before.
+
+The extractor moves to scripts/extract-zip.mjs so it can be tested: the new
+test builds real zips and runs the platform extractor on whichever OS the
+Desktop CI uses. The fetch script now also names the missing file (and what it
+did find) when either archive lacks its binary.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* ci(desktop): run the deploy-engine fetch on PRs and assert the provider binary
+
+The release job's fetch step broke on a runner image update and nothing on a
+PR exercised it, so releases shipped without a Windows installer for days.
+Desktop CI now runs `npm run fetch:deploy-engine` on macOS and Windows before
+packaging (as the release does), then checks that the packaged app contains
+the tofu and Railway provider binaries; electron-builder silently skips a
+missing extraResources source.
+
+The release job's "Assert deploy engine is bundled" step only checked that the
+providers directory exists. It now also requires a provider binary in it, so an
+installer cannot ship without one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (06a6d4a)
+
+## [0.1.147-rc.9] - 2026-11-23
+
+
+### Added
+
+- Feat(python-sdk): support MiniMax H3 image generation (#1211)
+
+* feat(python-sdk): support MiniMax H3 image generation
+
+* fix(python-sdk): treat builtin TimeoutError as an interrupted MiniMax H3 image request
+
+On Python 3.10 asyncio.TimeoutError is a distinct class from the builtin
+TimeoutError, so a socket-level timeout while reading the response body
+escaped the interrupted-request handler instead of becoming the documented
+"may still complete" RuntimeError. Catch both.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* fix(python-sdk): harden MiniMax H3 image error handling
+
+The H3 image endpoint is not idempotent: the server charges for generated
+images even when the client never reads the response. Surface that in the
+errors where the outcome is unknown (unreadable body, unusable 200 body)
+and treat a malformed response head like the other interrupted-request
+cases. Also keep a malformed revised_prompt from discarding the whole
+batch, and fall back to the per-image error message when an all-failed
+response has no top-level error.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (cbd99d9)
+
+## [0.1.147-rc.8] - 2026-11-23
+
+
+### Fixed
+
+- Fix(tray): reduce endpoint-security false positives on macOS (#1236)
+
+* Separate macOS tray setup from server startup
+
+* Sign and notarize standalone macOS tray binaries
+
+* fix(tray): remove the staged tray copy when the packaged app takes over
+
+Older Desktop builds and install.sh copied the tray helper to
+~/.agentfield/bin/af-tray. Once the tray runs from the signed Desktop app that
+copy is an unreferenced executable in a hidden folder, which is exactly what
+endpoint-security tools quarantine. Delete it when Desktop adopts or hides the
+tray, but never while a tray job still names it and never the running program.
+
+af service uninstall now also removes the session tray plist and the staged
+copy, so an uninstall leaves no launchd job or helper behind.
+
+Co-authored-by: ZeroPoint95 <329227198+ZeroPoint95@users.noreply.github.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(install): stop stripping the macOS quarantine attribute
+
+curl never sets com.apple.quarantine on what it downloads, so the three
+xattr -d calls removed nothing, and a script that clears that attribute looks
+like Gatekeeper evasion to endpoint-security tools. The release binaries are
+Developer ID signed and notarized, so macOS accepts them as they are.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(uninstall): deregister the macOS login jobs before deleting the binaries
+
+uninstall.sh removed ~/.agentfield but left the launchd jobs and the menu-bar
+app pointing at executables that no longer existed. Run af service uninstall
+first, while the binary is still there, so no login job is left behind.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* docs: describe the opt-in macOS tray install
+
+The README still said the installer registers the control plane at login and
+adds a menu-bar icon by default. The tray install is opt-in (--with-tray) and
+existing tray installs are updated in place. Also drop an orphaned test comment
+left where TestParseInstallOptions was removed.
+
+Co-authored-by: ZeroPoint95 <329227198+ZeroPoint95@users.noreply.github.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(tray): read the Claude Code login from the Keychain only after opt-in
+
+The tray silently ran security find-generic-password against the Claude Code
+credential every five minutes and sent the token to the Claude usage endpoint.
+A background helper reading another application's saved login without being
+asked is what endpoint-security tools classify as credential theft.
+
+The usage rows now sit behind a "Show Claude usage limits" menu item that is off
+by default. fetchClaudeQuotaNow is the single door and returns before any
+security process is spawned unless the user has turned it on.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(tray): ask for the API key with a native alert instead of osascript
+
+The tray prompted for the control-plane API key by spawning osascript with a
+hidden-answer AppleScript dialog, which is also how credential-phishing malware
+asks for a password and is flagged as such. Use an NSAlert with a secure text
+field from the signed helper itself, and the same for the error alerts, so the
+tray no longer runs osascript at all.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* test(tray): pin what endpoint-security tools react to
+
+Source-level guards that run on every platform: the install, start and update
+path never names xattr or the quarantine attribute, the tray never runs
+osascript, and the only reader of the Keychain item is the opt-in-gated one.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* ci(release): sign and notarize af as well as the tray, and check the app's helper
+
+The control plane is launched at login by launchd just like the tray, so sign
+and notarize the standalone darwin af binaries with the same Developer ID,
+hardened runtime and timestamp. Production releases fail rather than ship
+unsigned macOS binaries; staging keeps the warn-and-continue behaviour of the
+Desktop installer step. The release job also verifies that the packed app
+carries the helper signed with the release Team ID and exactly one login agent
+definition.
+
+Co-authored-by: ZeroPoint95 <329227198+ZeroPoint95@users.noreply.github.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* ci: prove the packaged tray layout and run the darwin tray tests
+
+Desktop CI now builds the unsigned app with a real Mach-O af-tray stub and
+checks that the helper lands in Contents/MacOS and the one login agent in
+Contents/Library/LaunchAgents with a BundleProgram naming the helper. The macOS
+control-plane job runs the darwin-only tray and launchd tests, which the Linux
+jobs cannot execute.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* docs(desktop): describe the packaged tray helper and release signing
+
+Replace the stale "no signing identity" limitation: release builds are Developer
+ID signed and notarized. Explain where the helper and its login agent live and
+that the Claude usage rows are opt-in.
+
+Co-authored-by: ZeroPoint95 <329227198+ZeroPoint95@users.noreply.github.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* test(tray): cover the session-plist, path and desktop-tray contracts
+
+Pins the behaviours the patch-coverage gate found untested: `af service
+status` following a server the tray registered for the session only, the
+session and staged-copy paths staying out of LaunchAgents, a failed opt-out
+of the Claude usage switch being reported, the tray job template escaping
+reserved characters while the legacy template stays recognisable for
+upgrades, and `desktop-tray` rejecting malformed arguments (exit 2) and being
+unsupported off macOS (exit 1).
+
+The status code gains a `launchdSupportedFn` seam, like the existing
+`agentLoadedFn`, so the session-plist branch is reachable on Linux CI.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: ZeroPoint95 <329227198+ZeroPoint95@users.noreply.github.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (961af5f)
+
+## [0.1.147-rc.7] - 2026-11-23
+
+
+### Chores
+
+- Chore(deps): bump go.opentelemetry.io/otel/sdk from 1.46.0 to 1.47.0 in /control-plane in the go_modules group across 1 directory (#1196)
+
+* chore(deps): bump go.opentelemetry.io/otel/sdk
+
+Bumps the go_modules group with 1 update in the /control-plane directory: [go.opentelemetry.io/otel/sdk](https://github.com/open-telemetry/opentelemetry-go).
+
+
+Updates `go.opentelemetry.io/otel/sdk` from 1.46.0 to 1.47.0
+- [Release notes](https://github.com/open-telemetry/opentelemetry-go/releases)
+- [Changelog](https://github.com/open-telemetry/opentelemetry-go/blob/main/CHANGELOG.md)
+- [Commits](https://github.com/open-telemetry/opentelemetry-go/compare/v1.46.0...v1.47.0)
+
+---
+updated-dependencies:
+- dependency-name: go.opentelemetry.io/otel/sdk
+  dependency-version: 1.47.0
+  dependency-type: direct:production
+  dependency-group: go_modules
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+* build: move the Go toolchain to 1.26 for the control plane
+
+otel/sdk 1.47.0 requires go 1.26.0 in go.mod. CI used go 1.25.x with
+GOTOOLCHAIN=auto and every Dockerfile used golang:1.25 with
+GOTOOLCHAIN=local, so the image and functional-test builds failed with
+"go.mod requires go >= 1.26.0". Go 1.25 is also past upstream support
+(1.26 and 1.27 are the supported releases), and 1.47.0 closes the open
+AttributeValueLengthLimit advisories on otel/sdk and otel/trace.
+
+Bump setup-go in control-plane.yml, coverage.yml and release.yml, and the
+golang build images in the control-plane, cloud and functional-test
+Dockerfiles. sdk/go and the Go examples keep their own go directives.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Signed-off-by: dependabot[bot] <support@github.com>
+Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (3200731)
+
+## [0.1.147-rc.6] - 2026-11-23
+
+
+### Chores
+
+- Chore(deps): bump the npm_and_yarn group across 2 directories with 2 updates (#1155)
+
+* chore(deps): bump the npm_and_yarn group across 2 directories with 2 updates
+
+Bumps the npm_and_yarn group with 1 update in the /desktop directory: [esbuild](https://github.com/evanw/esbuild).
+Bumps the npm_and_yarn group with 1 update in the /sdk/typescript directory: [follow-redirects](https://github.com/follow-redirects/follow-redirects).
+
+
+Removes `esbuild`
+
+Updates `follow-redirects` from 1.16.1 to 1.16.2
+- [Release notes](https://github.com/follow-redirects/follow-redirects/releases)
+- [Commits](https://github.com/follow-redirects/follow-redirects/compare/v1.16.1...v1.16.2)
+
+---
+updated-dependencies:
+- dependency-name: esbuild
+  dependency-version:
+  dependency-type: indirect
+  dependency-group: npm_and_yarn
+- dependency-name: follow-redirects
+  dependency-version: 1.16.2
+  dependency-type: indirect
+  dependency-group: npm_and_yarn
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+* fix(desktop): move @vitejs/plugin-react to 6.x alongside vite 8
+
+The grouped bump took desktop to vite 8 and electron-vite 6, but
+@vitejs/plugin-react 4.x only peers vite up to 7, so npm ci failed with
+ERESOLVE on the Windows packaging job. plugin-react 6 is the vite 8
+release line and is what the web client already uses. Also drop the
+unrelated sdk/typescript lockfile version churn so the PR keeps to the
+dependency change.
+
+npm ci, tsc --noEmit, vitest (673 passed) and electron-vite build pass
+locally on Node 22; the preload bundle is still CJS.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Signed-off-by: dependabot[bot] <support@github.com>
+Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (8d8775e)
+
+## [0.1.147-rc.5] - 2026-11-23
+
+
+### Fixed
+
+- Fix(sdk-python): record prompt-cache tokens for streaming calls (#1222)
+
+* fix(sdk-python): record prompt-cache tokens for streaming calls
+
+* fix(sdk-python): keep the token receipt when a cache count is malformed
+
+A non-finite cached_tokens value made _extract_usage raise inside _finish,
+and the surrounding handler then dropped the whole receipt, which main
+recorded. Fall back to no cache counts instead.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (3b2a50b)
+
+- Fix(sdk-python): record token usage for every tool-calling turn in ai(tools=...) (#1221)
+
+* fix(sdk-python): record token usage for every tool-calling turn in ai(tools=...)
+
+The tool-calling path of AgentAI.ai() returned before the cost-tracker
+recording used by the plain completion path, so ai(tools=...) never
+contributed tokens or cost to the tracker. Record usage per LLM turn
+inside the tool-loop completion callback.
+
+* test(sdk-python): cover cache tokens and missing usage in tool-loop turns
+
+Both rate-limit-retry and direct paths of the per-turn recorder are
+exercised, so every line added by the usage-recording fix is covered.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* fix(sdk-python): never fail a tool-loop turn on a usage-tracker error
+
+Recording is an observation side effect, like the stream path. Without the
+guard, a tracker error (for example a lock timeout) would turn a successful
+completion into an exception, which the tool loop never did before it
+recorded usage.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (dc802dc)
+
+## [0.1.147-rc.4] - 2026-11-23
+
+
+### Documentation
+
+- Docs: fix broken relative links in examples and SDK READMEs (#1232) (7014ddf)
+
+## [0.1.147-rc.3] - 2026-11-23
+
+
+### Fixed
+
+- Fix(sdk-go): panic on nil skill in IncludeRouter and name the handler (#1233) (cb7f77e)
+
+- Fix(control-plane): honor AGENTFIELD_STORAGE_LOCAL_* env overrides (#1218)
+
+ApplyEnvOverrides did not read AGENTFIELD_STORAGE_LOCAL_DATABASE_PATH or
+AGENTFIELD_STORAGE_LOCAL_KV_STORE_PATH. Viper's AutomaticEnv only resolves
+keys it already knows from a config file, so without one the documented
+variables were ignored and the default data paths were used.
+
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (ddfa7fa)
+
+- Fix(sdk-python): raise on in-band error events in OpenRouter audio/music stream (#1223)
+
+OpenRouter reports mid-stream failures as a data: {"error": ...} event on an HTTP 200. The SSE parser skipped events without choices, so callers got an empty or truncated audio result instead of the provider error. Raise RuntimeError with the provider message, like the Go SDK fix. (4ac6eb8)
+
+## [0.1.147-rc.2] - 2026-11-23
+
+
+### Chores
+
+- Chore(deps): patch follow-redirects to 1.16.2 (#1153) (36a263f)
+
+
+
+### Documentation
+
+- Docs(skills): add agentfield-sdk, a reference skill for coding agents (#1230)
+
+A short, factual SKILL.md for coding agents writing code against the
+Python and TypeScript SDKs: install, a minimal agent in each language
+(taken from examples/python_agent_nodes/hello_world and the af init
+TypeScript template), sync and async execution with polling and
+webhooks, cross-agent calls, human approval, and where identity,
+policy and audit are configured, with links to the docs.
+
+It follows the skills.sh layout (skills/<name>/SKILL.md with name and
+description frontmatter), so `npx skills add Agent-Field/agentfield`
+lists it next to the existing three. It describes how to use AgentField
+only and does not tell an agent to choose it over another framework.
+
+Assisted-by: CodeAF
+
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (198e6e8)
+
+- Docs: add a short comparison section to the README (#1220)
+
+* docs: add a short comparison section to the README
+
+How AgentField compares with LangGraph, CrewAI, Temporal and the OpenAI
+Agents SDK, each row linking its agentfield.ai comparison page, with one
+line on when to choose each.
+
+Assisted-by: CodeAF
+Co-Authored-By: CodeAF <267109073+agentfield-bot@users.noreply.github.com>
+
+* docs: AgentField replaces agent frameworks rather than sitting under them
+
+Assisted-by: CodeAF
+Co-Authored-By: CodeAF <267109073+agentfield-bot@users.noreply.github.com>
+
+* docs: tag the comparison links for the UTM manifest
+
+Assisted-by: CodeAF
+Co-Authored-By: CodeAF <267109073+agentfield-bot@users.noreply.github.com>
+
+---------
+
+Co-authored-by: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (4e9fb95)
+
+## [0.1.147-rc.1] - 2026-11-19
+
+
+### Fixed
+
+- Fix(sdk-go): honor the Retry-After header on 429 responses
+
+APIError dropped the response headers, so the rate limiter never saw the provider's Retry-After hint. Record the header (seconds or HTTP date) in APIError.RetryAfter and prefer it when computing the backoff.
+
+Signed-off-by: Alex Castillo <alex.castillog33@gmail.com> (f404fbf)
+
+## [0.1.146] - 2026-11-18
+
+## [0.1.146-rc.39] - 2026-11-18
+
+
+### Fixed
+
+- Fix(sdk-go): accept SSE data fields without a space in audio generation (#1210)
+
+OpenRouterMediaProvider.GenerateAudio only recognised lines starting with "data: ", so a valid SSE "data:{...}" event was skipped and the call returned success with empty audio and text. The SSE field value may follow the colon directly; match "data:" and let the existing TrimSpace drop the optional space, as client.go already does.
+
+Signed-off-by: Alex Castillo <alex.castillog33@gmail.com> (36d50b4)
+
+## [0.1.146-rc.38] - 2026-11-16
+
+
+### Added
+
+- Feat(sdk/go): real-time memory change subscriptions (#1208)
+
+* feat(sdk/go): real-time memory change subscriptions
+
+Add Memory().Watch, Memory().OnChange and Memory().History to the Go SDK,
+backed by the control plane's /api/v1/memory/events/ws and
+/api/v1/memory/events/history endpoints.
+
+- Server-side filtering by patterns (filepath.Match), scope and scope ID
+- Initial connect is synchronous so auth and pattern errors surface early
+- Reconnect with exponential backoff (1s to 30s), bounded attempts;
+  4xx handshake refusals stop immediately
+- Buffered events channel that applies backpressure instead of dropping
+- MemoryChangeEvent mirrors the wire format (set/delete actions, raw JSON
+  data); the "actor" scope is reported as ScopeUser
+- Backends without event support return ErrMemoryEventsUnsupported
+
+Closes #95
+
+* refactor(sdk/go): tighten memory subscription lifecycle and docs
+
+- OnChange stops through a derived context; Close no longer needs a
+  separate stop channel, and the context is released when the
+  subscription ends on its own
+- Reuse sleepCtx for reconnect waits and isTransientPollStatus for
+  permanent handshake refusals
+- Map the "actor" scope to ScopeUser in MemoryChangeEvent.UnmarshalJSON
+  instead of at each decode site
+- Extend the read deadline after each delivery so a slow consumer does
+  not make a healthy connection look silent
+- Copy DialTLSContext into the WebSocket dialer, and document that a
+  wrapping RoundTripper's settings do not apply to the handshake
+- Document that OnReconnect must not call Close, and that OnChange cannot
+  report reconnect gaps
+- Factor repeated test plumbing into helpers (fc96211)
+
+## [0.1.146-rc.37] - 2026-11-16
+
+
+### Fixed
+
+- Fix(web): hide LLM health UI when monitoring is not enabled (#1173)
+
+* fix(web): hide LLM health UI when monitoring is not enabled
+
+LLM health monitoring is opt-in (agentfield.llm_health). With it off, the
+server answers {enabled:false} and the header pill read the missing
+healthy field as false, so every default install showed "LLM Degraded".
+The pill, its popover row and the dashboard card now render only when the
+server reports monitoring as enabled.
+
+* test(web): monitored fixture for the dashboard LLM card
+
+The dashboard now draws the LLM card only when monitoring is enabled, so
+the default fixture says enabled: true, and a new case pins that the card
+is left out when it is not. (1593ad6)
+
+## [0.1.146-rc.36] - 2026-11-16
+
+
+### Fixed
+
+- Fix(control-plane): memory event subscription reliability and ordering (#1207)
+
+* fix(control-plane): memory event subscription reliability and ordering
+
+Subscriptions
+- Unsubscribe when the subscriber's context ends, so disconnected
+  clients no longer leave dead channels behind
+- Publish synchronously, so events reach each subscriber in the order
+  they were published
+- A subscriber whose 100-event buffer is full is disconnected and its
+  channel closed, instead of silently missing individual events
+
+WebSocket and SSE handlers
+- The server pings every 25s and drops a connection that is silent for
+  60s; the subscription lives exactly as long as the connection
+- A subscriber dropped for falling behind gets close code 1013 (WS) or
+  an "error" event (SSE), so clients can tell their stream has a gap
+- Malformed glob patterns are rejected with 400 instead of silently
+  matching nothing
+
+History
+- Patterns use path.Match (shared as types.MatchKeyPatterns), so
+  matching does not depend on the server's operating system
+- since is exclusive: only events strictly after it are returned
+- Local mode returns events in publication order; decimal BoltDB keys
+  previously sorted "10" before "2", so Limit kept the wrong events
+
+Refs #95
+
+* test(control-plane): decode only message frames in the memory event visibility test
+
+The SSE stub closes its channel to end the stream. With the subscription fix,
+a close while the request is still live is reported to the client as an
+"event: error" frame (the subscriber fell behind), which carries text rather
+than a change event. The test decoded every data: line as a change event and
+failed on that frame. Decode only message frames; the error frame is the
+intended behaviour of this change.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (6b09e65)
+
+## [0.1.146-rc.35] - 2026-11-16
+
+
+### Documentation
+
+- Docs: add Awesome AI Agents badge to README (#1190) (f6f3003)
+
+
+
+### Fixed
+
+- Fix(did): preserve component identities during concurrent registration (#1209)
+
+* fix(did): analyze registration from one identity snapshot
+
+Use the response snapshot for component differential analysis so a concurrent registration cannot make a no-change response omit newly issued DIDs. Cover reasoner and skill issuance with deterministic SQLite interleavings and serial controls.
+
+Fixes #1205
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com>
+
+* fix(did): retain identities across overlapping registrations
+
+Return a complete identity package from full registration and include concurrently issued requested components in partial responses without counting them as new allocations. Cover overlapping reasoners and skills, SDK key continuity and response-refresh failure.
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com>
+
+---------
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com> (10fabe3)
+
+## [0.1.146-rc.34] - 2026-11-15
+
+
+### Fixed
+
+- Fix(python): preserve stored memory JSON value types (#1199)
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com> (95c109d)
+
+## [0.1.146-rc.33] - 2026-11-15
+
+
+### Fixed
+
+- Fix(python): decode URL escapes in inline base64 media (#1200)
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com> (e497b75)
+
+- Fix(config): honor AGENTFIELD_AUTHORIZATION_TAG_APPROVAL_MODE (#1201)
+
+docs/ENVIRONMENT_VARIABLES.md documents the variable, but ApplyEnvOverrides
+never read it, so setting it left tag_approval_rules.default_mode untouched
+and tags stayed auto-approved. Read it into
+features.did.authorization.tag_approval_rules.default_mode and document the
+modes the tag approval service implements (auto, manual, forbidden).
+
+Also drop AGENTFIELD_AUTHORIZATION_MASTER_SEED from the docs: nothing reads
+it, the master seed is generated and stored in the DID registry. (bd7a3c3)
+
+- Fix(control-plane): read AGENTFIELD_API_CORS_* without a config file (#1202)
+
+The CORS variables documented in docs/ENVIRONMENT_VARIABLES.md only reached
+the config through viper's AutomaticEnv, which resolves a key only when a
+loaded config file already contains it. With no config file (Railway, bare
+binary) they were dropped and the server kept the localhost default origins.
+
+Read the five variables in ApplyEnvOverrides, next to the other overrides
+that exist for the same reason. (e746d09)
+
+- Fix(go-sdk): preserve streaming read errors after buffered data (#1203)
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com> (dde816a)
+
+- Fix(sdk-ts): apply rate-limit retry and circuit breaker to AIClient.stream (#1206) (ff1db1b)
+
+## [0.1.146-rc.32] - 2026-11-14
+
+
+### Fixed
+
+- Fix(python): enforce total timeout while awaiting approval (#1198)
+
+* fix(python): enforce total timeout while awaiting approval
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com>
+
+* fix(python): preserve approval wait cancellation on supported runtimes
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com>
+
+* style(python): format approval polling additions
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com>
+
+---------
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com> (c148bb5)
+
+- Fix(go-sdk): parse data fields in SSE events (#1197)
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com> (07cbd29)
+
+- Fix(sdk/go): surface in-stream error events from StreamComplete (#1194)
+
+An SSE data event of the form {"error":{...}} was unmarshalled into an
+empty StreamChunk and yielded as a normal chunk, so the caller never saw
+the provider failure. Return it as an error so it reaches errCh.
+
+Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com> (fef65a5)
+
+## [0.1.146-rc.31] - 2026-11-13
+
+
+### Fixed
+
+- Fix(sdk-ts): keep memory scope ids with their own scope (#1189) (47be6b8)
+
+- Fix(python): keep AI prompt augmentation out of caller history (#1186)
+
+Signed-off-by: Steven Huang <134844631+remote-controlled-man@users.noreply.github.com> (f714089)
+
+- Fix(python): finish harness cleanup before propagating cancellation (#1180)
+
+* fix(python): finish harness cleanup before propagating cancellation
+
+* fix(python): retain harness cleanup during loop shutdown
+
+* test(python): respect cancellation message version contract (0145089)
+
+## [0.1.146-rc.30] - 2026-11-13
+
+
+### Fixed
+
+- Fix(sdk-typescript): omit temperature for models that reject it (#1193)
+
+generate, stream, and the tool-call loop forwarded a configured
+temperature to gpt-5, the o-series, and newer Claude models, which
+reject it. Mirror the Go SDK rejectsTemperature criterion and leave
+the field unset for those models. (9679cb6)
+
+- Fix(memory): honor legacy vector delete body scope (#1192)
+
+* fix(memory): honor legacy vector delete body scope
+
+* test(memory): align legacy delete authorization contract (ab60871)
+
+## [0.1.146-rc.29] - 2026-11-12
+
+
+### Other
+
+- Repair a workflow row left running after a failed terminal event; optional control plane bind host (#1187)
+
+* fix(sdk/go): apply default token and timeout caps to partial AI config (#1184)
+
+* fix: recover terminal event delivery and workflow projection writes (#1182)
+
+* fix(control-plane): allow selecting the HTTP and admin gRPC bind host (#1185)
+
+* Keep partial AI configs uncapped by default (withdraws the #1184 change)
+
+The #1184 change gave a partial ai.Config the SDK's default limits (4096
+output tokens, 30 seconds). Nodes that build a partial config today run with
+no cap, and a 30-second limit would cut off completions that succeed now.
+Existing deployments must keep their behaviour, so the default stays as it
+is; #1184 remains open for an explicit, opt-in way to ask for the caps.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Fable 5.2 <noreply@anthropic.com> (4fb8f0d)
+
+## [0.1.146-rc.28] - 2026-11-11
+
+
+### Other
+
+- Control-plane: an offline node keeps its executions until it comes back
+
+A node that registers with metadata.custom.holds_executions_offline = true
+(the codeaf factory on a laptop that sleeps) no longer has its running work
+timed out by the stale sweep just because nothing renewed it while it was
+away. Before the sweeps run, each cleanup pass marks the quiet executions of
+an opted-in, registered node whose lease has lapsed as held: status stays
+running, status_reason is node_offline, and the stale, workflow-stale and
+stale-retry sweeps all skip it.
+
+A hold ends four ways. The node's next lease lists the execution as inflight:
+released, it carries on. The lease does not list it: failed now as
+node_lost_execution. The node is no longer registered: failed as
+node_removed. The hold outlives offline_hold_ceiling (default 168h, env
+AGENTFIELD_EXECUTION_OFFLINE_HOLD_CEILING): failed as node_offline_too_long.
+Nodes that did not opt in are reaped exactly as before, and an opted-in node
+that is online but stops listing an execution is still reaped.
+
+Assisted-by: CodeAF
+Co-Authored-By: CodeAF <267109073+agentfield-bot@users.noreply.github.com> (246bfc7)
+
+
+
+### Testing
+
+- Test(control-plane): cover offline hold opt-in, config, handlers, and storage (87726a1)
+
+## [0.1.146-rc.27] - 2026-11-10
+
+
+### Fixed
+
+- Fix(sdk): return an error to the model for malformed tool-call arguments (#1168)
+
+* fix(sdk): return an error to the model for malformed tool-call arguments
+
+When an LLM tool call carried invalid or truncated JSON arguments, both the
+Python and Go SDKs silently replaced them with {} and still executed the
+tool, so the tool ran with missing/default inputs and the model never learned
+its call was broken. Report the parse error back as a tool message (like the
+existing missing-"arguments" case) and skip execution. An empty arguments
+string is still accepted as "no arguments", since some providers send that for
+parameterless tools.
+
+* style(sdk): format malformed-arguments assertion
+
+Signed-off-by: Alex Castillo <alex.castillog33@gmail.com>
+
+* test(sdk): update error-path tests for invalid tool-call arguments
+
+Invalid arguments no longer create a tool-call record, so assert on the
+tool error message fed back to the model instead of trace.calls.
+
+---------
+
+Signed-off-by: Alex Castillo <alex.castillog33@gmail.com> (bcef6b5)
+
+## [0.1.146-rc.26] - 2026-11-10
+
+
+### Fixed
+
+- Fix(storage): create the relay and approval tables with the schema, never cache a failed create (#1177)
+
+The three tables #1174 added (execution_relay, run_owners, execution_approval_questions) were created lazily with CREATE TABLE IF NOT EXISTS. On Postgres two first uses raced on pg_type_typname_nsp_index, and the store cached the error, so run ownership and relay writes stayed broken until a restart; ordinary executions also ran DDL on every call.
+
+The tables are now created at startup in autoMigrateSchema for SQLite and Postgres. The remaining guard serializes creation per db, caches only success, runs no DDL in steady state, and treats a concurrent create by another process as success.
+
+Proved by the existing-deployments smoke suite (15/15 on main plus this change).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (186f695)
+
 ## [0.1.146-rc.25] - 2026-11-09
 
 

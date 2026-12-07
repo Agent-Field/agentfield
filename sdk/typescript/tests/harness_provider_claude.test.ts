@@ -18,7 +18,15 @@ describe('ClaudeCodeProvider', () => {
           captured.options = options;
           return (async function* stream() {
             yield { type: 'assistant', content: [{ type: 'text', text: 'intermediate' }] };
-            yield { type: 'result', result: 'final', session_id: 'sess-1', cost_usd: 0.2, num_turns: 4 };
+            yield {
+              type: 'result',
+              subtype: 'success',
+              is_error: false,
+              result: 'final',
+              session_id: 'sess-1',
+              cost_usd: 0.2,
+              num_turns: 4,
+            };
           })();
         },
       }),
@@ -253,6 +261,128 @@ describe('ClaudeCodeProvider', () => {
     expect(raw.metrics.inputTokens).toBeUndefined();
     expect(raw.metrics.outputTokens).toBeUndefined();
     expect(raw.metrics.usage).toBeUndefined();
+  });
+
+  it('returns terminal SDK errors with their session and metrics', async () => {
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield {
+              type: 'result',
+              subtype: 'error_max_turns',
+              is_error: true,
+              errors: ['Maximum turns reached', 'Run stopped'],
+              session_id: 'sess-4',
+              total_cost_usd: 0.3,
+              num_turns: 2,
+              usage: { input_tokens: 100, output_tokens: 20 },
+            };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', { maxTurns: 2 });
+
+    expect(raw.isError).toBe(true);
+    expect(raw.errorMessage).toBe('Maximum turns reached\nRun stopped');
+    expect(raw.metrics).toMatchObject({
+      sessionId: 'sess-4',
+      totalCostUsd: 0.3,
+      numTurns: 2,
+      inputTokens: 100,
+      outputTokens: 20,
+    });
+  });
+
+  it('treats an error subtype as a failure when is_error is absent', async () => {
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield { type: 'result', subtype: 'error_during_execution' };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', {});
+
+    expect(raw.isError).toBe(true);
+    expect(raw.errorMessage).toBe('error_during_execution');
+  });
+
+  it('surfaces the API error text when a success-subtype result has is_error', async () => {
+    // Claude Code reports API failures (bad key, no credit) as subtype "success"
+    // with is_error true and the error text in `result`.
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield {
+              type: 'result',
+              subtype: 'success',
+              is_error: true,
+              result: 'Credit balance is too low',
+              session_id: 'sess-5',
+            };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', {});
+
+    expect(raw.isError).toBe(true);
+    expect(raw.errorMessage).toBe('Credit balance is too low');
+    expect(raw.metrics.sessionId).toBe('sess-5');
+  });
+
+  it('never reports "success" as the error message', async () => {
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield { type: 'result', subtype: 'success', is_error: true };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', {});
+
+    expect(raw.isError).toBe(true);
+    expect(raw.errorMessage).toBe('Claude Code execution failed');
+  });
+
+  it('lets a later successful result clear an earlier error result', async () => {
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['boom'] };
+            yield { type: 'result', subtype: 'success', is_error: false, result: 'recovered' };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', {});
+
+    expect(raw.isError).toBe(false);
+    expect(raw.errorMessage).toBeUndefined();
+    expect(raw.result).toBe('recovered');
   });
 
   it('returns error result when SDK stream fails', async () => {
