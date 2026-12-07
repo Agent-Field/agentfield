@@ -618,12 +618,14 @@ class AIConfig(BaseModel):
     # Fallback model context mappings for when LiteLLM detection fails
     _MODEL_CONTEXT_LIMITS = {
         # OpenRouter Gemini models
+        "openrouter/google/gemini-3.8-flash": 1048576,  # 1M tokens (af init default)
         "openrouter/google/gemini-2.5-flash-lite": 1048576,  # 1M tokens
         "openrouter/google/gemini-2.5-flash": 1048576,  # 1M tokens
         "openrouter/google/gemini-2.5-pro": 2097152,  # 2M tokens
         "openrouter/google/gemini-1.5-pro": 2097152,  # 2M tokens
         "openrouter/google/gemini-1.5-flash": 1048576,  # 1M tokens
         # Direct Gemini models
+        "gemini-3.8-flash": 1048576,
         "gemini-2.5-flash": 1048576,
         "gemini-2.5-pro": 2097152,
         "gemini-1.5-pro": 2097152,

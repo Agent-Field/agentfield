@@ -15,7 +15,7 @@ additional providers, while a call that omits `Provider` runs the SDK default,
 `openrouter/minimax/minimax-m2.7`. Set
 `HARNESS_MODEL=openrouter/minimax/minimax-m3.1-flash` for MiniMax M3.1 Flash,
 `HARNESS_MODEL=openrouter/minimax/minimax-m3` for MiniMax M3, or
-`HARNESS_MODEL=openrouter/google/gemini-2.5-flash` for the Gemini Flash path.
+`HARNESS_MODEL=openrouter/google/gemini-3.8-flash` for the Gemini Flash path.
 OpenRouter route suffixes such as `:free` are passed to Pi and OMP unchanged.
 
 ## Run

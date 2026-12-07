@@ -754,6 +754,29 @@ class TestAIConfig:
         assert limits["openrouter/z-ai/glm-5.2"] == 131072
         assert limits["z-ai/glm-5.2"] == 131072
 
+    def test_scaffold_default_models_have_full_context_limits(self):
+        """The models `af init` / `af doctor` recommend must not fall to the
+        10k-token fallback budget (which trims prompts above ~3k tokens)."""
+        cfg = AIConfig()
+        for model in ("openrouter/google/gemini-3.8-flash", "gemini-3.8-flash"):
+            assert cfg._MODEL_CONTEXT_LIMITS[model] == 1048576
+
+        fake = stdlib_types.ModuleType("litellm")
+        fake.suppress_debug_info = True
+        fake.get_model_info = lambda m: (_ for _ in ()).throw(Exception("fail"))
+        old = sys.modules.get("litellm")
+        sys.modules["litellm"] = fake
+        try:
+            result = asyncio.get_event_loop().run_until_complete(
+                cfg.get_model_limits("openrouter/google/gemini-3.8-flash")
+            )
+            assert result["context_length"] == 1048576
+        finally:
+            if old is not None:
+                sys.modules["litellm"] = old
+            else:
+                sys.modules.pop("litellm", None)
+
     def test_protected_namespaces(self):
         cfg = AIConfig()
         assert cfg.model_config == {"protected_namespaces": ()}

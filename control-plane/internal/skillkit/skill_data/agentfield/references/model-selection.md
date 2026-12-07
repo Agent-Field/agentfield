@@ -116,7 +116,7 @@ Pick the first one available. If even those fail validation against the live mod
 
 When the user says "best open-source" they usually mean "Apache-licensed / open-weight model I can run anywhere if I leave OpenRouter." That excludes GPT-4o, Claude Sonnet, Gemini Pro — all commercial closed models.
 
-If the user instead says "best cheap model" or "best reasoning model" without "open-source", widen the filter to include `openai/gpt-4o-mini`, `anthropic/claude-haiku-4-5`, `google/gemini-2.5-flash` — these are commercial but very cost-effective.
+If the user instead says "best cheap model" or "best reasoning model" without "open-source", widen the filter to include `openai/gpt-4o-mini`, `anthropic/claude-haiku-4-5`, `google/gemini-3.8-flash` — these are commercial but very cost-effective.
 
 ---
 
@@ -145,7 +145,7 @@ The user then runs:
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/execute/async/<slug>.entry \
-  -d '{"input": {"...": "...", "model": "openrouter/google/gemini-2.5-flash"}}'
+  -d '{"input": {"...": "...", "model": "openrouter/google/gemini-3.8-flash"}}'
 ```
 
 When `model` is omitted, the AIConfig default (from `AI_MODEL` env) is used. **`app.call()` has no native model override parameter — you MUST thread `model` as a regular reasoner kwarg.**
