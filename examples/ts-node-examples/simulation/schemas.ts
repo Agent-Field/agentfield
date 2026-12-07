@@ -4,7 +4,7 @@ import { z } from 'zod';
 const coercedNumber = z.coerce.number();
 
 // Helper: coerce record values to numbers (for outcomeDistribution)
-const coercedNumberRecord = z.record(z.coerce.number());
+const coercedNumberRecord = z.record(z.string(), z.coerce.number());
 
 export const ScenarioInputSchema = z.object({
   scenario: z.string(),
@@ -22,7 +22,7 @@ export const ScenarioAnalysisSchema = z.object({
 export type ScenarioAnalysis = z.infer<typeof ScenarioAnalysisSchema>;
 
 export const FactorGraphSchema = z.object({
-  attributes: z.record(z.string()),
+  attributes: z.record(z.string(), z.string()),
   attributeGraph: z.string(),
   samplingStrategy: z.string()
 });
@@ -30,7 +30,7 @@ export type FactorGraph = z.infer<typeof FactorGraphSchema>;
 
 export const EntityProfileSchema = z.object({
   entityId: z.string(),
-  attributes: z.record(z.any()),
+  attributes: z.record(z.string(), z.any()),
   profileSummary: z.string()
 });
 export type EntityProfile = z.infer<typeof EntityProfileSchema>;

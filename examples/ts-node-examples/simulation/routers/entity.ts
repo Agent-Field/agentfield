@@ -66,7 +66,7 @@ Make entities feel realistic and distinct from each other.
 RESPONSE FORMAT: Return ONLY a JSON array of objects (no wrapper), length ${count}, where each object has all attributes. No prose, no markdown, no code fences.`;
 
       // Use lenient schema: accept 1+ items (model may return fewer than requested)
-      const CallBatchSchema = z.array(z.record(z.any())).min(1);
+      const CallBatchSchema = z.array(z.record(z.string(), z.any())).min(1);
 
       try {
         // Lower temperature for more consistent structured output
