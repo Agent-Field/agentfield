@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.2] - 2026-12-07
+
+
+### Fixed
+
+- Fix(sdk-typescript): isolate proxy environment variables on Windows (#1269) (73f37cc)
+
+- Fix(sdk-go): raise on in-band error events in OpenRouter audio stream (#1257)
+
+OpenRouter reports a mid-stream failure as a data event {"error":{...}}
+on HTTP 200. GenerateAudio skipped events with no choices, so the caller
+got empty or truncated audio. Reuse parseStreamError, as the chat stream
+already does, and return the provider error. (8f257c5)
+
+- Fix(sdk-python): let AudioOutput save/get_bytes use url and data URLs (#1243)
+
+* fix(sdk-python): let AudioOutput save/get_bytes use url and data URLs
+
+AudioOutput.save()/get_bytes()/play() raised ValueError when only url was set. Mirror VideoOutput: decode data: URLs locally, download http(s) URLs with a timeout, and resolve bytes before opening the destination so a failure cannot truncate an existing file.
+
+* refactor(sdk-python): narrow requests import guard in AudioOutput (f9b8eae)
+
 ## [0.1.148-rc.1] - 2026-12-03
 
 
