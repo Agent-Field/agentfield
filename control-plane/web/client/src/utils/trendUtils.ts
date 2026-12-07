@@ -87,21 +87,3 @@ export function getTrendColorClass(color: TrendResult["color"]): string {
       return "text-muted-foreground";
   }
 }
-
-/**
- * Normalize data points for sparkline (0-1 range)
- */
-export function normalizeForSparkline(data: number[]): number[] {
-  if (data.length === 0) return [];
-
-  const min = Math.min(...data);
-  const max = Math.max(...data);
-  const range = max - min;
-
-  if (range === 0) {
-    // All values are the same - return flat line at 0.5
-    return data.map(() => 0.5);
-  }
-
-  return data.map((value) => (value - min) / range);
-}

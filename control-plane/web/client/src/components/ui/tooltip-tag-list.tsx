@@ -27,7 +27,7 @@ export function TooltipTagList({ groups }: TooltipTagListProps) {
       {groups.map((group, i) => (
         <div key={i}>
           {group.label && (
-            <div className="text-micro uppercase tracking-wider text-primary-foreground/60 mb-0.5">
+            <div className="text-micro text-primary-foreground/60 mb-0.5">
               {group.label}
             </div>
           )}

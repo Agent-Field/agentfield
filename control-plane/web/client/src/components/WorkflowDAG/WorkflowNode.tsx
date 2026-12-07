@@ -393,7 +393,7 @@ export const WorkflowNode = memo(
 
         {external && (
           <div
-            className="pointer-events-none absolute -top-3 left-9 z-20 inline-flex h-5 max-w-[calc(100%-3rem)] items-center gap-1 rounded-full border border-sky-400/45 bg-background/95 px-2 text-[10px] font-semibold uppercase leading-none tracking-wide text-sky-700 shadow-sm shadow-sky-950/10 backdrop-blur dark:bg-card/95 dark:text-sky-300"
+            className="pointer-events-none absolute -top-3 left-9 z-20 inline-flex h-5 max-w-[calc(100%-3rem)] items-center gap-1 rounded-full border border-sky-400/45 bg-background/95 px-2 text-nano font-semibold uppercase leading-none tracking-wide text-sky-700 shadow-sm shadow-sky-950/10 backdrop-blur dark:bg-card/95 dark:text-sky-300"
             title={[
               "External capability",
               external.provider,

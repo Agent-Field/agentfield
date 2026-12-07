@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Sparkline } from "@/components/ui/Sparkline";
+import { Sparkline } from "@/components/kit/Sparkline";
 import { cn } from "@/lib/utils";
 import type { IconComponent } from "@/components/ui/icon-bridge";
 import {
@@ -58,19 +58,6 @@ export function TrendMetricCard({
     return null;
   }, [currentValue, previousValue, trendPolarity]);
 
-  // Determine sparkline color based on trend
-  const sparklineColor = useMemo(() => {
-    if (!trend) return "var(--primary)";
-    switch (trend.color) {
-      case "success":
-        return "rgb(16 185 129)"; // emerald-500
-      case "destructive":
-        return "var(--destructive)";
-      default:
-        return "var(--primary)";
-    }
-  }, [trend]);
-
   return (
     <Card
       className={cn(
@@ -81,7 +68,7 @@ export function TrendMetricCard({
       <CardContent className="flex flex-col justify-between h-28 p-4">
         {/* Header with label and icon */}
         <div className="flex items-center justify-between text-muted-foreground">
-          <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider tracking-wider">{label}</span>
+          <span className="text-xs font-medium text-muted-foreground tracking-wider">{label}</span>
           {Icon && <Icon className="h-3.5 w-3.5 text-muted-foreground" />}
         </div>
 
@@ -115,13 +102,7 @@ export function TrendMetricCard({
             {/* Sparkline */}
             {sparklineData && sparklineData.length >= 2 && (
               <div className="flex-shrink-0">
-                <Sparkline
-                  data={sparklineData}
-                  width={56}
-                  height={24}
-                  color={sparklineColor}
-                  showArea={true}
-                />
+                <Sparkline data={sparklineData} height={24} tone={trend?.color === "success" ? "ok" : "neutral"} label={`${label}, recent values: ${sparklineData.join(", ")}`} />
               </div>
             )}
           </div>

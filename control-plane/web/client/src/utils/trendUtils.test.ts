@@ -4,7 +4,6 @@ import {
   calculateTrend,
   formatDeltaWithArrow,
   getTrendColorClass,
-  normalizeForSparkline,
 } from "./trendUtils";
 
 describe("calculateTrend", () => {
@@ -77,20 +76,5 @@ describe("getTrendColorClass", () => {
     expect(getTrendColorClass("success")).toBe("text-emerald-500");
     expect(getTrendColorClass("destructive")).toBe("text-destructive");
     expect(getTrendColorClass("muted")).toBe("text-muted-foreground");
-  });
-});
-
-describe("normalizeForSparkline", () => {
-  it("returns an empty array when given no data", () => {
-    expect(normalizeForSparkline([])).toEqual([]);
-  });
-
-  it("normalizes a varied series to the 0-1 range", () => {
-    expect(normalizeForSparkline([10, 20, 30])).toEqual([0, 0.5, 1]);
-    expect(normalizeForSparkline([-5, 0, 5])).toEqual([0, 0.5, 1]);
-  });
-
-  it("returns a flat midline when every value is identical", () => {
-    expect(normalizeForSparkline([7, 7, 7])).toEqual([0.5, 0.5, 0.5]);
   });
 });

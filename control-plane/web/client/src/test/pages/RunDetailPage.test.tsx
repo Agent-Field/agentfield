@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   getExecutionDetails: vi.fn<(executionId: string) => Promise<{ input_data: unknown }>>(),
   retryExecutionWebhook: vi.fn<(executionId: string) => Promise<void>>(),
   getWorkflowVCChain: vi.fn<(workflowId: string) => Promise<any>>(),
+  getWorkflowVCChainSummary: vi.fn<(workflowId: string) => Promise<any>>(),
   downloadWorkflowShareFile: vi.fn<(workflowId: string) => Promise<void>>(),
   downloadWorkflowVCAuditFile: vi.fn<(workflowId: string) => Promise<void>>(),
   navigateSpy: vi.fn(),
@@ -51,6 +52,8 @@ vi.mock("@tanstack/react-query", () => ({
 
 vi.mock("@/hooks/queries", () => ({
   useRunDAG: () => state.runDag,
+  // The cause line and the call pane read a call's own record; these tests don't need its contents.
+  useStepDetail: () => ({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() }),
   useCancelWorkflowTree: () => ({ mutateAsync: state.cancelTreeMutateAsync, isPending: false }),
   usePauseExecution: () => ({ mutateAsync: state.pauseMutateAsync, isPending: false }),
   useResumeExecution: () => ({ mutateAsync: state.resumeMutateAsync, isPending: false }),
@@ -67,8 +70,14 @@ vi.mock("@/services/executionsApi", () => ({
   getExecutionDetails: (executionId: string) => state.getExecutionDetails(executionId),
 }));
 
+vi.mock("@/services/runLogApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/runLogApi")>()),
+  fetchRunAccessDecisions: vi.fn(async () => ({ items: [] })),
+}));
+
 vi.mock("@/services/vcApi", () => ({
   getWorkflowVCChain: (workflowId: string) => state.getWorkflowVCChain(workflowId),
+  getWorkflowVCChainSummary: (workflowId: string) => state.getWorkflowVCChainSummary(workflowId),
   downloadWorkflowShareFile: (workflowId: string) => state.downloadWorkflowShareFile(workflowId),
   downloadWorkflowVCAuditFile: (workflowId: string) => state.downloadWorkflowVCAuditFile(workflowId),
 }));
@@ -86,7 +95,6 @@ vi.mock("@/components/runs/RunLifecycleMenu", () => ({
 
 vi.mock("@/components/RunTrace", () => ({
   buildTraceTree: (timeline: Array<{ execution_id: string }>) => ({ execution_id: timeline[0]?.execution_id ?? "none" }),
-  formatDuration: (duration: number) => `${duration}ms`,
   RunTrace: ({
     selectedId,
     onSelect,
@@ -103,40 +111,74 @@ vi.mock("@/components/RunTrace", () => ({
   ),
 }));
 
-vi.mock("@/components/StepDetail", () => ({
-  StepDetail: ({ executionId }: { executionId: string }) => <div>Step {executionId}</div>,
-}));
+// The call tree and the selected call are their own components (tested in components/runDetail); the page test
+// sees them through these stand-ins: the selection, the run's reasoners, a graph and a logs view.
+vi.mock("@/components/runDetail/RunCallsView", async () => {
+  const { useState } = await import("react");
+  return {
+    RunCallsView: ({
+      model,
+      selectedId,
+      onSelect,
+      graphActions,
+    }: {
+      model: { byId: Map<string, { id: string; step: { reasoner_id: string } }> };
+      selectedId: string | null;
+      onSelect: (id: string) => void;
+      graphActions: {
+        onRestartWorkflowFromNode: (n: { execution_id: string; reasoner_id: string }) => void;
+        onRerunNodeOnly: (n: { execution_id: string; reasoner_id: string }) => void;
+        onForkFromNode: (id: string) => void;
+      };
+    }) => {
+      const [graph, setGraph] = useState(false);
+      const [logs, setLogs] = useState(false);
+      const worker = { execution_id: "exec-2", reasoner_id: "worker" };
+      return (
+        <div>
+          <button type="button" onClick={() => setGraph(true)}>
+            Graph
+          </button>
+          {graph ? (
+            <div>
+              <div>Graph {selectedId ?? "none"}</div>
+              <button type="button" onClick={() => onSelect("exec-2")}>
+                Graph select exec-2
+              </button>
+              <button type="button" onClick={() => graphActions.onRestartWorkflowFromNode(worker)}>
+                Graph restart worker
+              </button>
+              <button type="button" onClick={() => graphActions.onRerunNodeOnly(worker)}>
+                Graph rerun worker
+              </button>
+              <button type="button" onClick={() => graphActions.onForkFromNode("exec-2")}>
+                Graph fork worker
+              </button>
+            </div>
+          ) : (
+            <div>
+              <div>Trace {selectedId ?? "none"}</div>
+              <ul>
+                {[...model.byId.values()].map((n) => (
+                  <li key={n.id}>{n.step.reasoner_id}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div>Step {selectedId}</div>
+          <button type="button" onClick={() => setLogs(true)}>
+            Logs
+          </button>
+          {logs ? <div>Logs {selectedId}</div> : null}
+        </div>
+      );
+    },
+  };
+});
 
-vi.mock("@/components/WorkflowDAG", () => ({
-  WorkflowDAGViewer: ({
-    selectedNodeIds,
-    onExecutionClick,
-    onRestartWorkflowFromNode,
-    onRerunNodeOnly,
-    onForkFromNode,
-  }: {
-    selectedNodeIds?: string[];
-    onExecutionClick?: (execution: { execution_id: string; reasoner_id?: string }) => void;
-    onRestartWorkflowFromNode?: (execution: { execution_id: string; reasoner_id: string }) => void;
-    onRerunNodeOnly?: (execution: { execution_id: string; reasoner_id: string }) => void;
-    onForkFromNode?: (execution: { execution_id: string; reasoner_id: string }) => void;
-  }) => (
-    <div>
-      <div>Graph {selectedNodeIds?.join(",") ?? "none"}</div>
-      <button type="button" onClick={() => onExecutionClick?.({ execution_id: "exec-2" })}>
-        Graph select exec-2
-      </button>
-      <button type="button" onClick={() => onRestartWorkflowFromNode?.({ execution_id: "exec-2", reasoner_id: "worker" })}>
-        Graph restart worker
-      </button>
-      <button type="button" onClick={() => onRerunNodeOnly?.({ execution_id: "exec-2", reasoner_id: "worker" })}>
-        Graph rerun worker
-      </button>
-      <button type="button" onClick={() => onForkFromNode?.({ execution_id: "exec-2", reasoner_id: "worker" })}>
-        Graph fork worker
-      </button>
-    </div>
-  ),
+vi.mock("@/components/runDetail/CallDetail", () => ({
+  CallDetail: ({ node }: { node: { id: string } }) => <div>Step {node.id}</div>,
+  BlockedChip: ({ refusals }: { refusals: unknown[] }) => <span>{refusals.length} blocked</span>,
 }));
 
 vi.mock("@/components/execution", () => ({
@@ -303,9 +345,9 @@ vi.mock("lucide-react", async (importOriginal) => {
   };
 });
 
-function renderPage() {
+function renderPage(entry = "/runs/run-1") {
   return render(
-    <MemoryRouter initialEntries={["/runs/run-1"]}>
+    <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/runs/:runId" element={<RunDetailPage />} />
       </Routes>
@@ -392,9 +434,47 @@ describe("RunDetailPage", () => {
     state.getExecutionDetails.mockReset();
     state.retryExecutionWebhook.mockReset();
     state.getWorkflowVCChain.mockReset();
+    state.getWorkflowVCChainSummary.mockReset();
     state.downloadWorkflowShareFile.mockReset();
     state.downloadWorkflowVCAuditFile.mockReset();
     state.navigateSpy.mockReset();
+  });
+
+  it("asks for the chain summary on open, never the full per-step chain", async () => {
+    state.runDag = { data: buildDag(), isLoading: false, isError: false, error: null };
+    state.queryData = undefined;
+    state.getWorkflowVCChainSummary.mockResolvedValue({ workflow_vc: { issuer_did: "did:example:issuer" } });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(state.getWorkflowVCChainSummary).toHaveBeenCalled();
+    });
+    expect(state.getWorkflowVCChain).not.toHaveBeenCalled();
+  });
+
+  it("preselects the step named by ?step= when the run has it", async () => {
+    state.runDag = { data: buildDag(), isLoading: false, isError: false, error: null };
+    state.queryData = {};
+
+    renderPage("/runs/run-1?step=exec-2");
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Step exec-2").length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByText("Step exec-1")).not.toBeInTheDocument();
+  });
+
+  it("falls back to the cause when ?step= names an execution outside the run", async () => {
+    state.runDag = { data: buildDag(), isLoading: false, isError: false, error: null };
+    state.queryData = {};
+
+    renderPage("/runs/run-1?step=exec-elsewhere");
+
+    // The run has a failed call (exec-2), so it opens on that call, as it does with no ?step= at all.
+    await waitFor(() => {
+      expect(screen.getAllByText("Step exec-2").length).toBeGreaterThan(0);
+    });
   });
 
   it("renders loading state then populated trace/log surfaces and replay action", async () => {
@@ -426,11 +506,12 @@ describe("RunDetailPage", () => {
     );
 
     expect(await screen.findByText("Run Alpha")).toBeInTheDocument();
-    expect(screen.getByText("Trace exec-1")).toBeInTheDocument();
-    expect(screen.getByText("Step exec-1")).toBeInTheDocument();
+    // A run with a failed call opens on that call (exec-2), not on its root.
+    expect(screen.getByText("Trace exec-2")).toBeInTheDocument();
+    expect(screen.getByText("Step exec-2")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Logs"));
-    expect(await screen.findByText("Logs exec-1")).toBeInTheDocument();
+    expect(await screen.findByText("Logs exec-2")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Replay"));
     await waitFor(() => {
@@ -455,7 +536,8 @@ describe("RunDetailPage", () => {
 
     expect(await screen.findByText("Run Alpha")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Graph"));
-    expect(await screen.findByText("Graph exec-1")).toBeInTheDocument();
+    // The failed call is selected first.
+    expect(await screen.findByText("Graph exec-2")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Graph select exec-2"));
     expect(await screen.findByText("Graph exec-2")).toBeInTheDocument();
@@ -542,7 +624,7 @@ describe("RunDetailPage", () => {
     expect(await screen.findByText("Run Alpha")).toBeInTheDocument();
     expect(screen.getByText("Step exec-1")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("Share"));
+    fireEvent.click(screen.getByText("Download as an offline page"));
     await waitFor(() => {
       expect(state.downloadWorkflowShareFile).toHaveBeenCalledWith("wf-1");
     });
@@ -962,13 +1044,9 @@ describe("RunDetailPage", () => {
 
     expect(await screen.findByRole("heading", { name: "planner-fallback" })).toBeInTheDocument();
     expect(screen.getByText("Identity:did:example:vc-chain")).toBeInTheDocument();
-    expect(screen.getByText("Reasoners")).toBeInTheDocument();
-    expect(screen.getByText("worker-fallback")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        /No outbound webhooks — register a webhook URL on the reasoner to\s+receive callbacks\./,
-      ),
-    ).toBeInTheDocument();
+    // Every reasoner in the run is a row of the call tree; a run with no webhooks says nothing about them.
+    expect(screen.getAllByText("worker-fallback").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/No outbound webhooks/)).toBeNull();
   });
 
   it("warns when the workflow VC chain cannot be fully verified", async () => {
@@ -1024,9 +1102,9 @@ describe("RunDetailPage", () => {
 
     renderPage();
 
-    expect(await screen.findByText("No agent or reasoner identifiers on this run.")).toBeInTheDocument();
+    expect(await screen.findByText("This run has no calls yet.")).toBeInTheDocument();
     expect(screen.getByText("2 steps registered for callbacks — no delivery attempts recorded yet.")).toBeInTheDocument();
-    expect(screen.getByText("No step selected")).toBeInTheDocument();
+    expect(screen.queryByText("No step selected")).toBeNull();
   });
 
   it("supports retry-all webhook failures and step selection from the failure list", async () => {
@@ -1041,7 +1119,7 @@ describe("RunDetailPage", () => {
         webhook_failures: [
           buildDag().webhook_failures![0],
           {
-            execution_id: "exec-3",
+            execution_id: "exec-1",
             agent_node_id: "",
             reasoner_id: "",
             event_type: "started",
@@ -1064,8 +1142,10 @@ describe("RunDetailPage", () => {
     fireEvent.click(screen.getByText("Retry all"));
     expect(await screen.findByText("retry-all failed")).toBeInTheDocument();
 
+    // The run opens on its failed call (exec-2); the second failure's Step link moves to the root (exec-1). The
+    // page only selects calls that belong to the run.
     fireEvent.click(screen.getAllByText("Step")[1]);
-    expect(await screen.findByText("Step exec-3")).toBeInTheDocument();
+    expect(await screen.findByText("Step exec-1")).toBeInTheDocument();
   });
 
   it("renders safe run metadata in the header", async () => {

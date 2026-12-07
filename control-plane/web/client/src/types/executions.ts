@@ -168,6 +168,11 @@ export interface WorkflowExecution {
   target_did?: string;
   input_hash?: string;
   output_hash?: string;
+  /** Spend and tokens the call reported, when it reported them. */
+  cost?: number;
+  total_tokens?: number;
+  /** The node instance that ran the call. */
+  instance_id?: string;
 }
 
 // Import ExecutionNote type

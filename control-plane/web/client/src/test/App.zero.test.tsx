@@ -86,12 +86,28 @@ vi.mock("@/pages/AgentsPage", () => ({
   AgentsPage: () => <div>AgentsPage</div>,
 }));
 
+vi.mock("@/pages/AgentsMapPage", () => ({
+  AgentsMapPage: () => <div>AgentsMapPage</div>,
+}));
+
+vi.mock("@/pages/routes/RoutesPage", () => ({
+  RoutesPage: () => <div>RoutesPage</div>,
+}));
+
+vi.mock("@/pages/routes/RouteCreate", () => ({
+  RouteCreate: () => <div>RouteCreate</div>,
+}));
+
+vi.mock("@/pages/routes/RouteDetail", () => ({
+  RouteDetail: () => <div>RouteDetail</div>,
+}));
+
 vi.mock("@/pages/DiscoveryPage", () => ({
   DiscoveryPage: () => <div>DiscoveryPage</div>,
 }));
 
-vi.mock("@/pages/RunsPage", () => ({
-  RunsPage: () => <div>RunsPage</div>,
+vi.mock("@/pages/runLog/RunsLogPage", () => ({
+  RunsLogPage: () => <div>RunsPage</div>,
 }));
 
 vi.mock("@/pages/RunDetailPage", () => ({

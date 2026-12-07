@@ -3,7 +3,10 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MemoryRouter } from "react-router";
 import { HealthStrip } from "@/components/HealthStrip";
+
+const renderStrip = () => render(<MemoryRouter><HealthStrip /></MemoryRouter>);
 
 const state = vi.hoisted(() => ({
   llmHealth: vi.fn(),
@@ -55,123 +58,55 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
 }));
 
+function setup({
+  llm = { enabled: true, healthy: true, endpoints: [{ name: "primary", healthy: true }] } as object | undefined,
+  queue = { enabled: true, total_running: 3, agents: [] } as object | undefined,
+  nodes = [{ health_status: "ready" }, { health_status: "active" }] as object[],
+  connected = true,
+  reconnecting = false,
+} = {}) {
+  state.refreshAllLiveQueries.mockReset();
+  state.llmHealth.mockReturnValue({ isLoading: false, data: llm });
+  state.queueStatus.mockReturnValue({ data: queue });
+  state.agents.mockReturnValue({ data: { count: nodes.length, nodes } });
+  state.sseSync.mockReturnValue({
+    execConnected: connected,
+    reconnecting,
+    refreshAllLiveQueries: state.refreshAllLiveQueries,
+  });
+}
+
 describe("HealthStrip", () => {
-  beforeEach(() => {
-    state.refreshAllLiveQueries.mockReset();
-    state.llmHealth.mockReturnValue({
-      isLoading: false,
-      data: { enabled: true, healthy: true, endpoints: [{ healthy: true }] },
-    });
-    state.queueStatus.mockReturnValue({
-      data: {
-        total_running: 3,
-        agents: [
-          { agent_node_id: "a", running: 2, max: 3, available: 1 },
-          { agent_node_id: "b", running: 1, max: 3, available: 2 },
-        ],
-      },
-    });
-    state.agents.mockReturnValue({
-      data: {
-        count: 2,
-        nodes: [
-          { health_status: "ready", lifecycle_status: "running" },
-          { health_status: "active", lifecycle_status: "ready" },
-        ],
-      },
-    });
-    state.sseSync.mockReturnValue({
-      execConnected: true,
-      reconnecting: false,
-      refreshAllLiveQueries: state.refreshAllLiveQueries,
-    });
-  });
+  beforeEach(() => setup());
 
-  it("renders healthy connected status details", () => {
-    render(<HealthStrip />);
-
-    expect(screen.getByText("Healthy")).toBeInTheDocument();
-    expect(screen.getByText("2/2 online")).toBeInTheDocument();
-    expect(screen.getByText("3 running")).toBeInTheDocument();
+  it("says how many agent nodes are ready and that updates are live", () => {
+    renderStrip();
+    expect(screen.getByRole("link", { name: "2 of 2 agent nodes ready" })).toBeInTheDocument();
     expect(screen.getByText("Live")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", {
-        name: /System status: LLM healthy, 2 of 2 agents online, 3 running, Live/i,
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Refresh runs, agents, and dashboard data" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("3 running")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh data" })).toBeNull();
   });
 
-  it("renders loading and disconnected states and refreshes when requested", async () => {
+  it("leaves out what this control plane does not have configured", () => {
+    setup({ llm: { enabled: false, healthy: false, endpoints: [] }, queue: { enabled: false, total_running: 0, agents: [] } });
+    renderStrip();
+    expect(screen.queryByText(/LLM/)).toBeNull();
+    expect(screen.queryByText(/running/)).toBeNull();
+    expect(screen.queryByText(/Degraded/i)).toBeNull();
+  });
+
+  it("names an LLM endpoint that is down", () => {
+    setup({ llm: { enabled: true, healthy: false, endpoints: [{ name: "primary", healthy: false }] } });
+    renderStrip();
+    expect(screen.getByText("LLM endpoint down")).toBeInTheDocument();
+  });
+
+  it("offers a refresh when live updates stop", async () => {
+    setup({ connected: false });
     const user = userEvent.setup();
-
-    state.llmHealth.mockReturnValue({
-      isLoading: true,
-      data: undefined,
-    });
-    state.queueStatus.mockReturnValue({ data: { agents: [], total_running: 0 } });
-    state.agents.mockReturnValue({
-      data: {
-        count: 1,
-        nodes: [{ health_status: "idle", lifecycle_status: "stopped" }],
-      },
-    });
-    state.sseSync.mockReturnValue({
-      execConnected: false,
-      reconnecting: false,
-      refreshAllLiveQueries: state.refreshAllLiveQueries,
-    });
-
-    render(<HealthStrip />);
-
-    // Until the server says monitoring is on, the LLM indicator is absent.
-    expect(screen.queryByText("LLM")).not.toBeInTheDocument();
-    expect(screen.queryByText("Checking LLM health…")).not.toBeInTheDocument();
-    expect(screen.getByText("0/1 online")).toBeInTheDocument();
+    renderStrip();
     expect(screen.getByText("Disconnected")).toBeInTheDocument();
-    expect(
-      screen.getAllByText(/Execution stream down .* Refresh to resync/i),
-    ).toHaveLength(2);
-
-    await user.click(screen.getByRole("button", { name: "Refresh runs, agents, and dashboard data" }));
+    await user.click(screen.getByRole("button", { name: "Refresh data" }));
     expect(state.refreshAllLiveQueries).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows nothing about the LLM when monitoring is not enabled", () => {
-    state.llmHealth.mockReturnValue({
-      isLoading: false,
-      data: { enabled: false, healthy: false, endpoints: [] },
-    });
-
-    render(<HealthStrip />);
-
-    expect(screen.queryByText("LLM")).not.toBeInTheDocument();
-    expect(screen.queryByText("Degraded")).not.toBeInTheDocument();
-    expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", {
-        name: /^System status: 2 of 2 agents online, 3 running, Live$/i,
-      }),
-    ).toBeInTheDocument();
-  });
-
-  it("shows Degraded when monitoring is enabled and an endpoint is down", () => {
-    state.llmHealth.mockReturnValue({
-      isLoading: false,
-      data: {
-        enabled: true,
-        healthy: true,
-        endpoints: [{ healthy: true }, { healthy: false }],
-      },
-    });
-
-    render(<HealthStrip />);
-
-    expect(screen.getByText("Degraded")).toBeInTheDocument();
-    expect(
-      screen.getAllByText("One or more LLM endpoints are unhealthy"),
-    ).toHaveLength(2);
   });
 });

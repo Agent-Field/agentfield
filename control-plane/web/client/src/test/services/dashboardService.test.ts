@@ -224,3 +224,19 @@ describe('getEnhancedDashboardSummary', () => {
     await expect(getDashboardSummaryWithRetry(0, 0)).rejects.toThrow();
   });
 });
+
+describe('getTriggerMetrics', () => {
+  it('reads the trigger metrics from /api/v1, where the server serves them', async () => {
+    const capturedUrls: string[] = [];
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      capturedUrls.push(url);
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ dlq_depth: 2 }), body: null } as any);
+    });
+
+    const { getTriggerMetrics } = await import('@/services/dashboardService');
+    const result = await getTriggerMetrics();
+
+    expect(capturedUrls[0]).toBe('/api/v1/triggers/metrics');
+    expect(result.dlq_depth).toBe(2);
+  });
+});

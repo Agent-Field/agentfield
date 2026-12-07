@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { StepDetail } from "@/components/StepDetail";
+import { setGlobalApiKey } from "@/services/api";
 
 const state = vi.hoisted(() => ({
   useStepDetail: vi.fn(),
@@ -138,7 +139,8 @@ vi.mock("@/components/ui/icon-bridge", () => ({
   Network: () => <span>network</span>,
 }));
 
-vi.mock("lucide-react", () => ({
+vi.mock("lucide-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("lucide-react")>()),
   Copy: () => <span>copy</span>,
   Check: () => <span>check</span>,
   ShieldAlert: () => <span>shield-alert</span>,
@@ -151,7 +153,7 @@ vi.mock("@/lib/utils", () => ({
   cn: (...values: Array<string | false | null | undefined>) => values.filter(Boolean).join(" "),
 }));
 
-vi.mock("@/components/RunTrace", () => ({
+vi.mock("@/utils/duration", () => ({
   formatDuration: (durationMs?: number) => `${durationMs ?? 0}ms`,
 }));
 
@@ -215,6 +217,9 @@ describe("StepDetail", () => {
         getItem: vi.fn(() => "api-key"),
       },
     });
+    // The approval request takes the key the app signed in with, not a raw
+    // localStorage read.
+    setGlobalApiKey("api-key");
 
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,

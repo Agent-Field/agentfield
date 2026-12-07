@@ -1,0 +1,616 @@
+/*
+ * The kit's shapes, in the WorkAF language (codeaf-desk theme: page-header.css, navRows.css, glyphs.css,
+ * components.css, language-kit.css). Every value is a token from src/index.css; nothing here defines a colour,
+ * size or duration of its own. React wrappers live in src/components/kit/ (PageHeader, Section, Row, Chip,
+ * AskCard, Facts, states). Unlayered on purpose: these win over a kit Card's own utilities.
+ *
+ * Rules of the language, kept here so a view cannot drift:
+ *   - No boxes around everything. A section is a heading and its rows; a card is kept for one thing that asks
+ *     something of you (AskCard) or floats (menus, tooltips).
+ *   - One hover: the --accent fill (ink at 5.5% on the card). One pressed: --press. Keyboard focus on a row is
+ *     the hover fill; on a button, a 2px ring in --ring.
+ *   - Numbers are tabular and right-aligned: "$0.05 · 3m".
+ *   - One primary per surface: the ink pill. Secondary actions are text weight; a quiet action is a grey pill.
+ */
+
+/* ── Page header: a large title, then a quiet meta line (chip · time · duration) ───────────────────────── */
+.af-title {
+  margin: 0;
+  font: var(--font-page-title);
+  letter-spacing: var(--track-title);
+  color: hsl(var(--foreground));
+  text-wrap: balance;
+}
+.af-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font: var(--font-meta);
+  color: hsl(var(--muted-foreground));
+}
+.af-meta > .af-sep {
+  color: hsl(var(--faint));
+}
+.af-section-title {
+  margin: 0;
+  font: var(--font-sheet-heading);
+  color: hsl(var(--foreground));
+}
+.af-label {
+  font: var(--font-section);
+  color: hsl(var(--muted-foreground));
+}
+.af-figure {
+  font-variant-numeric: tabular-nums;
+}
+.af-figure-display {
+  font: var(--font-figure);
+  letter-spacing: var(--track-title);
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--foreground));
+}
+
+/* ── Panel: a section of the page, not a box ─────────────────────────────────────────────────────────── */
+.af-panel {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* A card: one raised thing on the page (the ask, a floating detail). */
+.af-card {
+  background: hsl(var(--card));
+  border-radius: var(--radius-panel);
+  box-shadow: 0 0 0 1px hsl(var(--border));
+}
+/* A nested well inside the page: a code block, a JSON box, an input preview. */
+.af-well {
+  background: hsl(var(--well));
+  border-radius: var(--radius-panel);
+}
+
+/* ── Chip: a rounded grey reference (a repo, an agent node, a run id) ────────────────────────────────── */
+.af-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: hsl(var(--field));
+  font: var(--font-meta);
+  color: hsl(var(--ink-2));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.af-chip > svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+button.af-chip:hover,
+a.af-chip:hover {
+  background: hsl(var(--press));
+  color: hsl(var(--foreground));
+}
+
+/* ── Row: one line; title, then meta right-aligned and tabular, then a chevron ───────────────────────── */
+.af-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 10px;
+  min-height: var(--row-h);
+  padding: 0 8px;
+  border-radius: var(--radius);
+  color: hsl(var(--foreground));
+  font: var(--font-body);
+  transition: background-color var(--dur-fill) var(--ease);
+}
+.af-row:where(a, button, [role="button"], [role="treeitem"], [role="row"]):hover,
+.af-row[data-hover]:hover {
+  background: hsl(var(--accent));
+}
+.af-row:where(a, button):focus-visible {
+  outline: none;
+  background: hsl(var(--accent));
+  box-shadow: inset 0 0 0 1.5px hsl(var(--ring));
+}
+.af-row[aria-current="true"],
+.af-row[aria-selected="true"],
+.af-row[data-selected] {
+  background: hsl(var(--press));
+}
+.af-row-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--font-row-title);
+}
+.af-row-sub {
+  font-weight: 400;
+  color: hsl(var(--muted-foreground));
+}
+.af-row-end {
+  font: var(--font-meta);
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+  text-align: right;
+  white-space: nowrap;
+}
+.af-row-chevron {
+  width: 14px;
+  height: 14px;
+  color: hsl(var(--faint));
+}
+.af-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .af-row {
+    transition: none;
+  }
+}
+
+/* ── Buttons: one ink pill per surface; quiet grey pills; text-weight secondary ──────────────────────── */
+.af-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font: var(--font-control);
+  color: hsl(var(--foreground));
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fill) var(--ease);
+}
+.af-btn > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.af-btn:hover {
+  background: hsl(var(--accent));
+}
+.af-btn[data-variant="quiet"] {
+  background: hsl(var(--field));
+}
+.af-btn[data-variant="quiet"]:hover {
+  background: hsl(var(--press));
+}
+.af-btn[data-variant="primary"] {
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.af-btn[data-variant="primary"]:hover {
+  background: hsl(var(--primary) / 0.86);
+}
+/* An action that takes something away (revoke, delete): the destructive token, never a raw red. */
+.af-btn[data-variant="danger"] {
+  background: hsl(var(--destructive));
+  color: hsl(var(--destructive-foreground));
+}
+.af-btn[data-variant="danger"]:hover {
+  background: hsl(var(--destructive) / 0.86);
+}
+.af-btn[data-size="sm"] {
+  height: 28px;
+  padding: 0 10px;
+}
+.af-btn:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+.af-btn[aria-disabled="true"] {
+  color: hsl(var(--faint));
+  cursor: default;
+}
+.af-btn[aria-disabled="true"]:hover {
+  background: transparent;
+}
+.af-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+}
+.af-icon-btn:hover {
+  background: hsl(var(--accent));
+  color: hsl(var(--foreground));
+}
+.af-icon-btn:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 1px;
+}
+
+/* ── Ask card: something waits on you. A gold dot, "Your call", one question, actions on a hairline foot ─ */
+.af-ask {
+  background: hsl(var(--card));
+  border-radius: var(--radius-panel);
+  box-shadow: 0 0 0 1px hsl(var(--border)), var(--shadow-xs);
+  overflow: hidden;
+}
+.af-ask-body {
+  padding: 14px 16px 12px;
+}
+.af-ask-kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: var(--font-control);
+  color: hsl(var(--gold-ink));
+}
+.af-ask-kicker::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: hsl(var(--gold));
+}
+/* A run that stopped: the same card, its kicker in the error ink. */
+.af-ask[data-tone="error"] .af-ask-kicker {
+  color: hsl(var(--status-error));
+}
+.af-ask[data-tone="error"] .af-ask-kicker::before {
+  background: hsl(var(--status-error-fill));
+}
+/* A run that timed out: the warning (amber) ink, never the error red. */
+.af-ask[data-tone="warning"] .af-ask-kicker {
+  color: hsl(var(--status-warning));
+}
+.af-ask[data-tone="warning"] .af-ask-kicker::before {
+  background: hsl(var(--status-warning-fill));
+}
+.af-ask-title {
+  margin: 6px 0 0;
+  font: var(--font-sheet-heading);
+  color: hsl(var(--foreground));
+}
+.af-ask-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border-top: 1px solid hsl(var(--border));
+}
+
+/* ── Rail: the quiet right column of Details, label then value ───────────────────────────────────────── */
+.af-rail {
+  background: hsl(var(--well));
+  border-radius: var(--radius-panel);
+  padding: 16px;
+}
+.af-facts {
+  display: grid;
+  grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
+  gap: 10px 16px;
+  margin: 0;
+  font: var(--font-body);
+}
+.af-facts dt {
+  color: hsl(var(--muted-foreground));
+}
+.af-facts dd {
+  margin: 0;
+  min-width: 0;
+  color: hsl(var(--foreground));
+  overflow-wrap: anywhere;
+}
+
+/* ── Skeleton: one fill, ink at 15% / 13%, a slow sweep; pages draw their own layout around it ───────── */
+.af-skel {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: hsl(var(--foreground) / 0.08);
+}
+.dark .af-skel {
+  background: hsl(var(--foreground) / 0.09);
+}
+.af-skel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, hsl(var(--foreground) / 0.05), transparent);
+  animation: af-sweep 1600ms linear infinite;
+}
+@keyframes af-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .af-skel::after {
+    animation: none;
+  }
+}
+
+/* ── Calm scrollbars: a translucent ink pill ────────────────────────────────────────────────────────── */
+* {
+  scrollbar-color: hsl(var(--foreground) / 0.22) transparent;
+  scrollbar-width: thin;
+}
+
+/* ── Status chip: a glyph, a 10% tint of its ink, a short word. One tone per meaning ─────────────────── */
+.af-status-chip {
+  --tone: var(--status-neutral);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 7px 0 5px;
+  border-radius: 999px;
+  background: hsl(var(--tone) / 0.1);
+  color: hsl(var(--tone));
+  font: var(--font-section);
+  white-space: nowrap;
+  flex: none;
+}
+.af-status-chip > svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+.af-status-chip[data-tone="ok"] { --tone: var(--status-success); }
+.af-status-chip[data-tone="error"] { --tone: var(--status-error); }
+.af-status-chip[data-tone="warning"] { --tone: var(--status-warning); }
+.af-status-chip[data-tone="info"] { --tone: var(--status-info); }
+.af-status-chip[data-tone="gold"] { --tone: var(--gold-ink); }
+.af-status-chip[data-quiet] {
+  height: auto;
+  padding: 0;
+  background: none;
+}
+
+/* ── Agent-node avatar: the WorkAF agent tile in the node's hue (kit/NodeAvatar, tokens --id-*) ─────── */
+.af-avatar {
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+  overflow: visible;
+}
+.af-avatar .af-avatar-tile {
+  fill: var(--id-fill);
+  stroke: hsl(var(--foreground) / 0.08);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+/* The monogram: the node's ink on its own tile, the person-face initial's weight (F10 PERSON: 600). */
+.af-avatar .af-avatar-mono {
+  fill: var(--id-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.af-avatar .af-avatar-mono[data-len="1"] { font-size: 18px; }
+/* The state badge sits on the tile's corner with a surface ring, so it reads on any hue. */
+.af-avatar .af-avatar-badge {
+  stroke: hsl(var(--background));
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+  paint-order: stroke;
+}
+.af-avatar .af-avatar-amber { fill: hsl(var(--gold)); }
+.af-avatar .af-avatar-fail { fill: hsl(var(--status-error)); }
+.af-avatar .af-avatar-off { fill: hsl(var(--muted-foreground)); }
+.af-avatar .af-avatar-x,
+.af-avatar .af-avatar-dash {
+  fill: none;
+  stroke: hsl(var(--background));
+  stroke-linecap: round;
+}
+/* A node whose heartbeats stopped is drawn faded, so a fleet of them reads as down at a glance. */
+.af-avatar[data-face="asleep"] .af-avatar-tile,
+.af-avatar[data-face="asleep"] .af-avatar-mono { opacity: 0.5; }
+/* "Any agent": the same tile shape in the field grey with a glyph, where a rule names no one in particular. */
+.af-avatar-any {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 34%;
+  background: hsl(var(--field));
+  box-shadow: inset 0 0 0 1px hsl(var(--foreground) / 0.08);
+  color: hsl(var(--muted-foreground));
+}
+.af-avatar-any > svg { width: 62%; height: 62%; }
+
+/* ── Sparkline: bars on one scale; failures stack on top; an empty slice is a 1px baseline ───────────── */
+.af-spark {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1px;
+  flex: none;
+}
+.af-spark-stretch {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  gap: 2px;
+}
+.af-spark-bar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  width: 3px;
+  overflow: hidden;
+  border-radius: 1px 1px 0 0;
+  background: hsl(var(--ink-2) / 0.45);
+}
+.af-spark-stretch .af-spark-bar {
+  flex: 1 1 0;
+  width: auto;
+}
+.af-spark[data-tone="ok"] .af-spark-bar { background: hsl(var(--status-success-fill)); }
+.af-spark[data-tone="identity"] .af-spark-bar { background: var(--id-mark, hsl(var(--ink-2) / 0.45)); }
+.af-spark .af-spark-bar[data-empty] { background: hsl(var(--rule)); }
+.af-spark-fail {
+  display: block;
+  width: 100%;
+  flex: none;
+  background: hsl(var(--status-error-fill));
+}
+
+/* ── Stat tile: a tinted glyph and label, the value, an optional delta and trend (kit/StatTile) ──────── */
+.af-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+.af-tiles > .af-tile { flex: 1 1 10.5rem; }
+/* A zero (or a tile marked quiet) takes only its own width and drops to the heading size in the quiet ink, so the
+   tiles that carry news get the room. Its trend is not drawn: a row of empty bars says nothing. */
+.af-tiles > .af-tile[data-quiet] { flex: 0 1 auto; min-width: 7.5rem; }
+.af-tile[data-quiet] .af-tile-value {
+  font: var(--font-sheet-heading);
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+}
+.af-tile[data-quiet] .af-tile-glyph { --tone: var(--status-neutral); background: transparent; }
+.af-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 12px 10px;
+  border-radius: var(--radius-panel);
+  background: hsl(var(--well));
+  transition: background-color var(--dur-fill) var(--ease);
+}
+@media (hover: hover) {
+  .af-tile[data-link]:hover { background: hsl(var(--accent)); }
+}
+.af-tile-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: var(--font-meta);
+  color: hsl(var(--muted-foreground));
+}
+.af-tile-link { color: inherit; }
+.af-tile-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.af-tile-link:focus-visible { outline: none; }
+.af-tile:has(.af-tile-link:focus-visible) { box-shadow: inset 0 0 0 1.5px hsl(var(--ring)); }
+.af-tile-glyph {
+  --tone: var(--status-neutral);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 7px;
+  background: hsl(var(--tone) / 0.12);
+  color: hsl(var(--tone));
+}
+.af-tile-glyph > svg { width: 13px; height: 13px; }
+.af-tile-glyph[data-tone="ok"] { --tone: var(--status-success); }
+.af-tile-glyph[data-tone="error"] { --tone: var(--status-error); }
+.af-tile-glyph[data-tone="warning"] { --tone: var(--status-warning); }
+.af-tile-glyph[data-tone="info"] { --tone: var(--status-info); }
+.af-tile-glyph[data-tone="gold"] { --tone: var(--gold-ink); }
+.af-tile-value {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font: var(--font-figure);
+  letter-spacing: var(--track-title);
+  color: hsl(var(--foreground));
+}
+.af-tile-value > *:not(:first-child) { position: relative; z-index: 1; }
+.af-tile-unit {
+  margin-left: 2px;
+  font: var(--font-sheet-heading);
+  color: hsl(var(--muted-foreground));
+}
+/* The change or context beside the value ("3 without", "in the latest 50 runs"): small and quiet, never the
+   figure's size. A caller's own span inside keeps its colour. */
+.af-tile-delta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--font-meta);
+  letter-spacing: normal;
+  color: hsl(var(--muted-foreground));
+}
+.af-tile-trend { margin: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .af-tile { transition: none; }
+}
+.af-tiles[data-size="sm"] { gap: 6px; }
+.af-tiles[data-size="sm"] > .af-tile { flex-basis: 5.5rem; }
+.af-tiles[data-size="sm"] .af-tile { padding: 10px; gap: 4px; }
+.af-tiles[data-size="sm"] .af-tile-value { font: var(--font-sheet-heading); font-variant-numeric: tabular-nums; }
+
+/* Chip, small: a function name or a limit inside a dense row (a rule, an approval's effect). */
+.af-chip[data-size="sm"] {
+  height: 20px;
+  padding: 0 6px;
+  gap: 4px;
+  border-radius: 5px;
+}
+.af-chip[data-mono] {
+  font-family: var(--font-mono);
+}
+
+/* Hint: the ⓘ beside a heading that holds its explaining sentence (kit/Hint). Quiet until hovered or focused. */
+.af-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 999px;
+  color: hsl(var(--faint));
+  vertical-align: middle;
+  transition: color var(--dur-fill) var(--ease);
+}
+.af-hint > svg { width: 13px; height: 13px; }
+@media (hover: hover) {
+  .af-hint:hover { color: hsl(var(--foreground)); }
+}
+.af-hint:focus-visible { outline: none; box-shadow: 0 0 0 2px hsl(var(--ring)); color: hsl(var(--foreground)); }
+@media (prefers-reduced-motion: reduce) {
+  .af-hint { transition: none; }
+}
+

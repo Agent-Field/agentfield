@@ -21,7 +21,7 @@ function ProvenanceRow({
 
   return (
     <div className="flex min-w-0 items-center gap-2 py-1 first:pt-0 last:pb-0">
-      <span className="w-[7rem] shrink-0 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+      <span className="w-[7rem] shrink-0 text-nano font-medium text-muted-foreground">
         {label}
       </span>
       <code

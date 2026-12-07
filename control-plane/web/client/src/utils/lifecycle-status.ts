@@ -59,6 +59,9 @@ const LIFECYCLE_ALIASES: Record<string, LifecycleStatus> = {
   up: "ready",
   down: "offline",
   unhealthy: "degraded",
+  // Health statuses that share the question "is it up?".
+  active: "ready",
+  inactive: "offline",
 };
 
 const LIFECYCLE_LABELS: Record<LifecycleStatus, string> = {
@@ -211,4 +214,12 @@ export function getLifecycleLabel(status?: LifecycleStatus | string | null): str
 
 export function isLifecycleOnline(status?: LifecycleStatus | string | null): boolean {
   return getLifecycleTheme(status).online;
+}
+
+/**
+ * Whether an agent node counts as online. The header, the Dashboard and Agent nodes all ask this one question, so
+ * their counts agree: the lifecycle status when the node reports one, else its health status.
+ */
+export function isNodeOnline(node: { lifecycle_status?: string | null; health_status?: string | null }): boolean {
+  return isLifecycleOnline(node.lifecycle_status || node.health_status);
 }

@@ -47,7 +47,7 @@ vi.mock("@/hooks/queries", () => ({
   }),
 }));
 
-vi.mock("@/components/RunTrace", () => ({
+vi.mock("@/utils/duration", () => ({
   formatDuration: (value?: number) => (value == null ? "-" : `${value}ms`),
 }));
 

@@ -64,11 +64,11 @@ const AutoExpandingTextarea = React.forwardRef<HTMLTextAreaElement, AutoExpandin
       <textarea
         className={cn(
           // Base styles matching Input component
-          "flex min-h-[2.5rem] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background",
+          "flex min-h-[2.5rem] w-full rounded-lg border-0 bg-field px-3 py-2 text-body text-foreground transition-colors duration-fill",
           // Placeholder and focus styles
-          "placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+          "placeholder:text-faint focus-visible:outline-none focus:bg-card focus:shadow-[0_0_0_1px_hsl(var(--line-strong))]",
           // Disabled styles
-          "disabled:cursor-not-allowed disabled:opacity-50",
+          "disabled:cursor-default disabled:text-faint",
           // Textarea specific styles
           "resize-none transition-all duration-200 ease-out",
           // Custom scrollbar for better UX

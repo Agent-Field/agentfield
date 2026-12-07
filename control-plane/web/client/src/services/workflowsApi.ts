@@ -328,6 +328,9 @@ export function mapWorkflowSortKeyToApi(sortKey: string): string {
     case "started":
     case "started_at":
       return "created_at";
+    case "duration":
+    case "duration_ms":
+      return "duration";
     case "latest_activity":
     case "updated_at":
     default:

@@ -36,6 +36,8 @@ const STATUS_MAP: Record<string, CanonicalStatus> = {
   in_progress: 'running',
   success: 'succeeded',
   succeeded: 'succeeded',
+  // A display status (see SUCCEEDED_WITH_BLOCKS): the run did succeed.
+  succeeded_with_blocks: 'succeeded',
   completed: 'succeeded',
   verified: 'succeeded',
   done: 'succeeded',
@@ -106,7 +108,33 @@ export function isQueuedStatus(status?: string | null): boolean {
   return normalized === 'queued' || normalized === 'pending';
 }
 
+/**
+ * A run that succeeded although access policies refused or held some of its calls. The API derives it as the run's
+ * `display_status` from `blocked_calls`; the stored status stays "succeeded", so it normalizes to succeeded and every
+ * terminal or success check holds. Only the kit's mark, chip and label read it as its own state.
+ */
+export const SUCCEEDED_WITH_BLOCKS = 'succeeded_with_blocks';
+
+export function isSucceededWithBlocks(status?: string | null): boolean {
+  return (status ?? '').trim().toLowerCase() === SUCCEEDED_WITH_BLOCKS;
+}
+
+/** The status a run is shown with: the API's display status, else derived from its blocked-call count. */
+export function runDisplayStatus(run: { status?: string | null; display_status?: string | null; blocked_calls?: number | null }): string {
+  if (run.display_status) return run.display_status;
+  const status = run.status ?? 'unknown';
+  return (run.blocked_calls ?? 0) > 0 && normalizeExecutionStatus(status) === 'succeeded' ? SUCCEEDED_WITH_BLOCKS : status;
+}
+
+/** The tooltip of a run that succeeded with blocks. */
+export function blockedRunTitle(blocked: number): string {
+  return `Run finished, but ${blocked.toLocaleString()} ${blocked === 1 ? 'call was' : 'calls were'} blocked by policy.`;
+}
+
 export function getStatusLabel(status?: string | null): string {
+  if (isSucceededWithBlocks(status)) {
+    return 'Succeeded with blocks';
+  }
   switch (normalizeExecutionStatus(status)) {
     case 'succeeded':
       return 'Succeeded';
@@ -115,7 +143,7 @@ export function getStatusLabel(status?: string | null): string {
     case 'cancelled':
       return 'Cancelled';
     case 'timeout':
-      return 'Timed Out';
+      return 'Timed out';
     case 'running':
       return 'Running';
     case 'paused':
@@ -176,7 +204,7 @@ const STATUS_TONE_MAP: Record<CanonicalStatus, ThemeStatusTone> = {
   succeeded: 'success',
   failed: 'error',
   cancelled: 'neutral',
-  timeout: 'info',
+  timeout: 'warning',
   unknown: 'neutral',
 };
 

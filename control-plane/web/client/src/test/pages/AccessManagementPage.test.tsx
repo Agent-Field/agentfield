@@ -1,55 +1,37 @@
-import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AccessManagementPage } from "@/pages/AccessManagementPage";
 
+const pending = {
+  agent_id: "agent-pending",
+  proposed_tags: ["alpha"],
+  approved_tags: [],
+  lifecycle_status: "pending_approval",
+  registered_at: "2026-04-01T00:00:00Z",
+};
+const ready = {
+  agent_id: "agent-ready",
+  proposed_tags: ["beta"],
+  approved_tags: ["beta"],
+  lifecycle_status: "ready",
+  registered_at: "2026-04-02T00:00:00Z",
+};
+
 const pageState = vi.hoisted(() => ({
   adminToken: "admin-token" as string | null,
   invalidateQueries: vi.fn(),
-  probeQuery: {
-    data: "token-required" as string | undefined,
-    isLoading: false,
-    isSuccess: true,
-    isError: false,
-    isFetching: false,
-    error: null as Error | null,
-  },
-  policiesQuery: {
-    data: [{ id: 1, name: "policy-a" }],
-    isLoading: false,
-    isFetching: false,
-    isError: false,
-    error: null as Error | null,
-    refetch: vi.fn(),
-  },
-  tagsQuery: {
-    data: [
-      {
-        agent_id: "agent-pending",
-        proposed_tags: ["alpha"],
-        approved_tags: [],
-        lifecycle_status: "pending_approval",
-        registered_at: "2026-04-01T00:00:00Z",
-      },
-    ],
-    isLoading: false,
-    isFetching: false,
-    isError: false,
-    error: null as Error | null,
-  },
+  probeQuery: {} as Record<string, unknown>,
+  policiesQuery: {} as Record<string, unknown>,
+  tagsQuery: {} as Record<string, unknown>,
 }));
 
 vi.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => ({
-    adminToken: pageState.adminToken,
-  }),
+  useAuth: () => ({ adminToken: pageState.adminToken }),
 }));
 
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => ({
-    invalidateQueries: pageState.invalidateQueries,
-  }),
+  useQueryClient: () => ({ invalidateQueries: pageState.invalidateQueries }),
 }));
 
 vi.mock("@/hooks/queries", () => ({
@@ -59,146 +41,92 @@ vi.mock("@/hooks/queries", () => ({
   useAgentTagSummaries: () => pageState.tagsQuery,
 }));
 
-vi.mock("@/components/ui/notification", () => ({
-  NotificationProvider: ({ children }: React.PropsWithChildren) => <>{children}</>,
+vi.mock("@/components/authorization/AdminTokenControl", () => ({
+  AdminTokenButton: ({ access, saved, onOpen }: { access?: string; saved: boolean; onOpen: () => void }) =>
+    access === "token-required" || saved ? (
+      <button type="button" onClick={onOpen}>
+        {saved ? "Admin token" : "Add Admin Token"}
+      </button>
+    ) : null,
+  AdminTokenDialog: ({ open, reason, onTokenSet }: { open: boolean; reason: string | null; onTokenSet: () => void }) =>
+    open ? (
+      <div role="dialog">
+        <p>{reason ?? "no reason"}</p>
+        <button type="button" onClick={onTokenSet}>
+          Save token
+        </button>
+      </div>
+    ) : null,
 }));
 
-vi.mock("@/components/AdminTokenPrompt", () => ({
-  AdminTokenPrompt: ({ onTokenSet }: { onTokenSet: () => void }) => (
-    <button type="button" onClick={onTokenSet}>
-      Save token
-    </button>
+vi.mock("@/components/authorization/PendingApprovals", () => ({
+  PendingApprovals: ({
+    pending: list,
+    canAdmin,
+    rulesKnown,
+    rulesNote,
+    onNeedToken,
+  }: {
+    pending: Array<{ agent_id: string }>;
+    canAdmin: boolean;
+    rulesKnown: boolean;
+    rulesNote?: string;
+    onNeedToken: (r: string) => void;
+  }) => (
+    <div>
+      <div>Pending: {list.map((a) => a.agent_id).join(",") || "none"}</div>
+      <div>Pending can admin: {String(canAdmin)}</div>
+      <div>Rules known: {String(rulesKnown)}</div>
+      <div>Rules note: {rulesNote ?? "none"}</div>
+      <button type="button" onClick={() => onNeedToken("Approving needs the admin token.")}>
+        Approve without token
+      </button>
+    </div>
   ),
 }));
 
-vi.mock("@/components/authorization/AccessRulesTab", () => ({
-  AccessRulesTab: ({
+vi.mock("@/components/authorization/RuleList", () => ({
+  RuleList: ({
     policies,
-    canMutate,
-    fetchError,
-    onRefresh,
+    needsToken,
+    canAdmin,
+    error,
+    onRetry,
+    onChanged,
   }: {
-    policies: Array<{ id: number; name: string }>;
-    canMutate: boolean;
-    fetchError?: Error | null;
-    onRefresh: () => void;
-    loading: boolean;
+    policies: unknown[];
+    needsToken: boolean;
+    canAdmin: boolean;
+    error: Error | null;
+    onRetry: () => void;
+    onChanged: () => void;
   }) => (
     <div>
       <div>Rules count: {policies.length}</div>
-      <div>Rules can mutate: {String(canMutate)}</div>
-      <div>Rules fetch error: {fetchError?.message ?? "none"}</div>
-      <button type="button" onClick={onRefresh}>
-        Refresh policies
+      <div>Rules need token: {String(needsToken)}</div>
+      <div>Rules can admin: {String(canAdmin)}</div>
+      <div>Rules error: {error?.message ?? "none"}</div>
+      <button type="button" onClick={onRetry}>
+        Retry rules
+      </button>
+      <button type="button" onClick={onChanged}>
+        Rules changed
       </button>
     </div>
   ),
 }));
 
-vi.mock("@/components/authorization/AgentTagsTab", () => ({
-  AgentTagsTab: ({
-    agents,
-    canMutate,
-    agentsError,
-    onRefresh,
-  }: {
-    agents: Array<{ agent_id: string }>;
-    canMutate: boolean;
-    agentsError?: Error | null;
-    onRefresh: () => void;
-    agentsLoading: boolean;
-    policies: unknown[];
-  }) => (
+vi.mock("@/components/authorization/AgentList", () => ({
+  AgentList: ({ agents, title }: { agents: Array<{ agent_id: string }>; title: string }) => (
     <div>
-      <div>Agents count: {agents.length}</div>
-      <div>Agents can mutate: {String(canMutate)}</div>
-      <div>Agents error: {agentsError?.message ?? "none"}</div>
-      <button type="button" onClick={onRefresh}>
-        Refresh agents
-      </button>
+      <div>Agent list: {title}</div>
+      <div>Agents: {agents.map((a) => a.agent_id).join(",") || "none"}</div>
     </div>
   ),
 }));
 
-vi.mock("@/components/authorization/HintIcon", () => ({
-  HintIcon: ({ children }: React.PropsWithChildren<{ label: string }>) => <span>{children}</span>,
-}));
-
-vi.mock("@/components/ui/alert", () => ({
-  Alert: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
-  AlertDescription: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
-  AlertTitle: ({ children }: React.PropsWithChildren) => <h3>{children}</h3>,
-}));
-
-vi.mock("@/components/ui/badge", () => ({
-  Badge: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
-}));
-
-vi.mock("@/components/ui/button", () => ({
-  Button: ({
-    children,
-    ...props
-  }: React.PropsWithChildren<React.ButtonHTMLAttributes<HTMLButtonElement>>) => (
-    <button type="button" {...props}>
-      {children}
-    </button>
-  ),
-}));
-
-vi.mock("@/components/ui/card", () => ({
-  Card: ({ children }: React.PropsWithChildren) => <section>{children}</section>,
-  CardContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
-  CardHeader: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
-  CardTitle: ({ children }: React.PropsWithChildren) => <h2>{children}</h2>,
-}));
-
-vi.mock("@/components/ui/tabs", async () => {
-  const ReactModule = await import("react");
-  const TabsContext = ReactModule.createContext<{
-    value: string;
-    setValue: (value: string) => void;
-  }>({ value: "access-rules", setValue: () => {} });
-
-  return {
-    Tabs: ({
-      children,
-      defaultValue,
-    }: React.PropsWithChildren<{ defaultValue: string }>) => {
-      const [value, setValue] = ReactModule.useState(defaultValue);
-      return <TabsContext.Provider value={{ value, setValue }}>{children}</TabsContext.Provider>;
-    },
-    TabsList: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
-    TabsTrigger: ({
-      children,
-      value,
-    }: React.PropsWithChildren<{ value: string }>) => {
-      const ctx = ReactModule.useContext(TabsContext);
-      return (
-        <button type="button" aria-pressed={ctx.value === value} onClick={() => ctx.setValue(value)}>
-          {children}
-        </button>
-      );
-    },
-    TabsContent: ({
-      children,
-      value,
-    }: React.PropsWithChildren<{ value: string }>) => {
-      const ctx = ReactModule.useContext(TabsContext);
-      return ctx.value === value ? <div>{children}</div> : null;
-    },
-  };
-});
-
-vi.mock("@/components/ui/tooltip", () => ({
-  TooltipProvider: ({ children }: React.PropsWithChildren) => <>{children}</>,
-}));
-
-vi.mock("@/components/ui/skeleton", () => ({
-  Skeleton: () => <div>Loading skeleton</div>,
-}));
-
-vi.mock("lucide-react", () => ({
-  ExternalLink: () => <span>external-link</span>,
+vi.mock("lucide-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("lucide-react")>()),
   RefreshCw: () => <span>refresh-icon</span>,
 }));
 
@@ -206,126 +134,118 @@ describe("AccessManagementPage", () => {
   beforeEach(() => {
     pageState.adminToken = "admin-token";
     pageState.invalidateQueries.mockReset();
-    pageState.policiesQuery.refetch.mockReset();
-    pageState.probeQuery = {
-      data: "token-required",
-      isLoading: false,
-      isSuccess: true,
-      isError: false,
-      isFetching: false,
-      error: null,
-    };
+    pageState.probeQuery = { data: "token-required", isLoading: false, isSuccess: true, isError: false, isFetching: false, error: null };
     pageState.policiesQuery = {
       data: [{ id: 1, name: "policy-a" }],
       isLoading: false,
+      isSuccess: true,
       isFetching: false,
       isError: false,
       error: null,
       refetch: vi.fn(),
     };
     pageState.tagsQuery = {
-      data: [
-        {
-          agent_id: "agent-pending",
-          proposed_tags: ["alpha"],
-          approved_tags: [],
-          lifecycle_status: "pending_approval",
-          registered_at: "2026-04-01T00:00:00Z",
-        },
-      ],
-      isLoading: false,
-      isFetching: false,
-      isError: false,
-      error: null,
-    };
-  });
-
-  it("shows the disabled-server guidance when admin routes are unavailable", () => {
-    pageState.probeQuery = {
-      data: "unavailable",
+      data: [pending, ready],
       isLoading: false,
       isSuccess: true,
-      isError: false,
       isFetching: false,
+      isError: false,
       error: null,
+      refetch: vi.fn(),
     };
-
-    render(<AccessManagementPage />);
-
-    expect(
-      screen.getByText("Authorization APIs are not enabled on this server"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("AGENTFIELD_AUTHORIZATION_ENABLED=true")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /knowledge base: tag-based authorization/i })).toHaveAttribute(
-      "href",
-      "/api/v1/agentic/kb/articles/identity/tag-authorization",
-    );
-    expect(screen.getByText("Rules can mutate: false")).toBeInTheDocument();
   });
 
-  it("renders both tabs and invalidates queries from refresh actions", () => {
+  it("puts the waiting agent first and lists the rest as approved", () => {
     render(<AccessManagementPage />);
 
-    expect(screen.getByText("Access management")).toBeInTheDocument();
-    expect(screen.getByText("Rules count: 1")).toBeInTheDocument();
-    expect(screen.getByText("1")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Access management" })).toBeTruthy();
+    expect(screen.getByText("Pending: agent-pending")).toBeTruthy();
+    expect(screen.getByText("Rules known: true")).toBeTruthy();
+    expect(screen.getByText("Rules count: 1")).toBeTruthy();
+    expect(screen.getByText("Agent list: Approved agent nodes")).toBeTruthy();
+    expect(screen.getByText("Agents: agent-ready")).toBeTruthy();
+    expect(screen.getByText(/2 agent nodes/)).toBeTruthy();
+    expect(screen.getByText(/1 rule\b/)).toBeTruthy();
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: /refresh-icon refresh/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Save token" }));
-    fireEvent.click(screen.getByRole("button", { name: "Refresh policies" }));
+  it("titles the list plainly when nothing waits", () => {
+    pageState.tagsQuery.data = [ready];
+    render(<AccessManagementPage />);
 
-    fireEvent.click(screen.getByRole("button", { name: /agent tags/i }));
-    expect(screen.getByText("Agents count: 1")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
+    expect(screen.getByText("Pending: none")).toBeTruthy();
+    expect(screen.getByText("Agent list: Agent nodes")).toBeTruthy();
+  });
 
-    expect(pageState.invalidateQueries).toHaveBeenCalledTimes(3);
-    expect(pageState.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: ["access-management"],
-    });
+  it("refreshes every access query from the header and after a change", () => {
+    render(<AccessManagementPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rules changed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry rules" }));
+
+    expect(pageState.invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(pageState.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["access-management"] });
     expect(pageState.policiesQuery.refetch).toHaveBeenCalledTimes(1);
   });
 
-  it("hides the admin token card when the server enforces no token", () => {
+  it("asks for the admin token in a dialog, with the reason, when the server needs one", () => {
+    pageState.adminToken = null;
+    render(<AccessManagementPage />);
+
+    expect(screen.getByText("Rules need token: true")).toBeTruthy();
+    expect(screen.getByText("Pending can admin: false")).toBeTruthy();
+    expect(screen.getByText("Rules note: Add the admin token to see who could call it once approved.")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve without token" }));
+    expect(screen.getByText("Approving needs the admin token.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save token" }));
+    expect(pageState.invalidateQueries).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the token dialog from the header control", () => {
+    pageState.adminToken = null;
+    render(<AccessManagementPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Admin Token" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByText("no reason")).toBeTruthy();
+  });
+
+  it("shows no token control when the server enforces none and none is saved", () => {
     pageState.probeQuery.data = "open";
     pageState.adminToken = null;
-
     render(<AccessManagementPage />);
 
-    expect(screen.queryByRole("button", { name: "Save token" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Browser admin token")).not.toBeInTheDocument();
-    expect(screen.getByText("Rules can mutate: true")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /admin token/i })).toBeNull();
+    expect(screen.getByText("Rules can admin: true")).toBeTruthy();
   });
 
-  it("offers cleanup when a token is stored but the server enforces none", () => {
-    pageState.probeQuery.data = "open";
-    pageState.adminToken = "stale-token";
-
+  it("says why approval effects are missing when rules fail to load", () => {
+    pageState.policiesQuery = { ...pageState.policiesQuery, data: undefined, isSuccess: false, isError: true, error: new Error("boom") };
     render(<AccessManagementPage />);
 
-    expect(screen.getByText(/doesn't enforce an admin token/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save token" })).toBeInTheDocument();
+    expect(screen.getByText("Rules error: boom")).toBeTruthy();
+    expect(screen.getByText("Rules note: Rules didn't load, so what approving changes can't be shown.")).toBeTruthy();
   });
 
-  it("prompts for the admin token and gates mutations when the server enforces one", () => {
-    pageState.probeQuery.data = "token-required";
-    pageState.adminToken = null;
-
+  it("explains how to turn access control on when the server has it off", () => {
+    pageState.probeQuery.data = "unavailable";
     render(<AccessManagementPage />);
 
-    expect(screen.getByRole("button", { name: "Save token" })).toBeInTheDocument();
-    expect(screen.getByText("Rules can mutate: false")).toBeInTheDocument();
+    expect(screen.getByText("Access control is off on this server")).toBeTruthy();
+    expect(screen.getByText("AGENTFIELD_AUTHORIZATION_ENABLED=true")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "tag-based authorization" }).getAttribute("href")).toBe(
+      "/api/v1/agentic/kb/articles/identity/tag-authorization",
+    );
+    expect(screen.queryByText(/Pending:/)).toBeNull();
   });
 
-  it("surfaces an API key problem instead of claiming routes are available", () => {
+  it("names an API key problem instead of showing access data", () => {
     pageState.probeQuery.data = "unauthorized";
-    pageState.adminToken = null;
-
     render(<AccessManagementPage />);
 
-    expect(screen.getByText("Your API key was rejected")).toBeInTheDocument();
-    expect(screen.getByText("Rules can mutate: false")).toBeInTheDocument();
-    expect(
-      screen.queryByText("Authorization APIs are not enabled on this server"),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("Your API key was rejected")).toBeTruthy();
+    expect(screen.queryByText(/Rules count/)).toBeNull();
   });
 });

@@ -25,7 +25,7 @@ export function HintIcon({
           <Info className="size-3.5" strokeWidth={2.25} aria-hidden />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="top" className="max-w-[min(280px,calc(100vw-2rem))] text-xs leading-snug">
+      <TooltipContent side="top" className="max-w-[min(280px,calc(100vw-2rem))] text-meta leading-snug">
         {children}
       </TooltipContent>
     </Tooltip>

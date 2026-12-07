@@ -14,29 +14,28 @@ import {
 } from "lucide-react"
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded-md border border-transparent px-2 py-0.5 text-xs font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+  "inline-flex items-center gap-1.5 rounded-md border border-transparent px-2 py-0.5 text-meta font-medium transition-colors duration-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
   {
     variants: {
       variant: {
         default:
-          "bg-muted text-foreground border border-border hover:bg-muted shadow-sm",
+          "bg-field text-ink-2",
         secondary:
-          "bg-muted text-muted-foreground border border-border/50 hover:bg-muted shadow-sm",
+          "bg-field text-muted-foreground",
         destructive:
           cn(
             statusTone.error.bg,
             statusTone.error.fg,
             statusTone.error.border,
-            "shadow-sm"
           ),
         outline:
-          "text-foreground border border-border bg-transparent hover:bg-accent shadow-sm",
+          "text-ink-2 border border-border bg-transparent",
         metadata:
-          "rounded-md bg-muted/40 text-muted-foreground border border-border/60 px-1.5 py-0.5 text-micro font-medium font-mono",
+          "rounded-md bg-field text-muted-foreground px-1.5 py-0.5 text-meta font-normal font-mono",
         count:
-          "rounded-full bg-muted text-foreground border border-border px-2 py-0.5 text-micro font-semibold uppercase tracking-wide",
+          "rounded-full bg-field text-foreground px-2 py-0.5 text-meta font-medium",
         pill:
-          "rounded-full bg-muted/30 text-foreground border border-border/40 px-2.5 py-0.5 text-micro-plus",
+          "rounded-full bg-field text-ink-2 px-2.5 py-0.5 text-meta",
 
         // Tooltip variant – -style chip optimized for dark tooltip backgrounds
         tooltip:
@@ -59,9 +58,9 @@ const badgeVariants = cva(
           cn(getStatusBadgeClasses("neutral" satisfies StatusTone), "font-mono tracking-tight"),
       },
       size: {
-        sm: "px-1.5 py-0 text-micro",
-        md: "px-2 py-0.5 text-xs",
-        lg: "px-3 py-1 text-sm",
+        sm: "px-1.5 py-0 text-meta",
+        md: "px-2 py-0.5 text-meta",
+        lg: "px-2.5 py-1 text-body",
       },
     },
     defaultVariants: {

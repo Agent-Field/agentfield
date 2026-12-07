@@ -9,7 +9,7 @@ export const typographyVariants = cva("", {
       section: "text-base font-semibold",
       body: "text-sm",
       secondary: "text-sm text-muted-foreground",
-      tertiary: "text-xs font-medium text-muted-foreground uppercase tracking-wider",
+      tertiary: "text-xs font-medium text-muted-foreground",
       disabled: "text-sm text-muted-foreground text-muted-foreground opacity-50",
     }
   },

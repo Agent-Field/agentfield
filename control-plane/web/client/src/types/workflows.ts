@@ -69,6 +69,8 @@ export interface RunLineageMetadata {
   restarted_execution_id?: string;
   reuse?: string;
   scope?: string;
+  /** Set on a source run once it is restarted. */
+  restarted_as?: { run_id?: string; execution_id?: string; at?: string };
 }
 
 export interface GoldenRunMetadata {
@@ -196,6 +198,8 @@ export interface WorkflowDAGLightweightNode {
   duration_ms?: number;
   workflow_depth: number;
   external?: WorkflowDAGExternal;
+  /** The agent node version that served this call (executions.agent_version); null when it was not recorded. */
+  agent_version?: string | null;
 }
 
 export interface ExecutionReuseMetadata {

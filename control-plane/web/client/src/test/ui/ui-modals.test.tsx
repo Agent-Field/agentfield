@@ -127,10 +127,6 @@ vi.mock("@/components/ui/label", () => ({
   ),
 }));
 
-vi.mock("@/components/authorization/PolicyContextPanel", () => ({
-  PolicyContextPanel: ({ tags }: { tags: string[] }) => <div>{`policy:${tags.join(",")}`}</div>,
-}));
-
 vi.mock("@/components/ui/UnifiedJsonViewer", () => ({
   UnifiedJsonViewer: ({ data }: { data: unknown }) => <div>{`formatted:${JSON.stringify(data)}`}</div>,
 }));
@@ -408,16 +404,16 @@ describe("ui modals and empty states", () => {
       />,
     );
 
-    expect(screen.getByText("Approve Tags")).toBeInTheDocument();
-    expect(screen.getByText("policy:finance,ops")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Approve agent-1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Approve 2 of 2 Tags/ })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /ops/i }));
-    expect(screen.getByText("policy:finance")).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: /ops/i }));
+    expect(screen.getByRole("checkbox", { name: /ops/i }).getAttribute("aria-checked")).toBe("false");
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
 
-    await user.click(screen.getByRole("button", { name: /Approve 1 tag/i }));
+    await user.click(screen.getByRole("button", { name: /Approve 1 of 2 Tags/ }));
     expect(onApprove).toHaveBeenCalledWith("agent-1", ["finance"]);
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
@@ -439,10 +435,10 @@ describe("ui modals and empty states", () => {
       />,
     );
 
-    expect(screen.getByRole("heading", { name: "Approve Agent" })).toBeInTheDocument();
-    expect(screen.queryByText(/Policy Impact/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Approve agent-2" })).toBeInTheDocument();
+    expect(screen.queryByText(/Once approved/i)).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Approve Agent" }));
+    await user.click(screen.getByRole("button", { name: "Approve" }));
     expect(onApprove).toHaveBeenCalledWith("agent-2", []);
   });
 

@@ -43,7 +43,6 @@ import {
   PaginationNext,
   PaginationPrevious,
 } from "@/components/ui/pagination";
-import { Sparkline } from "@/components/ui/Sparkline";
 import { TextInput } from "@/components/ui/TextInput";
 import { TrendMetricCard } from "@/components/ui/TrendMetricCard";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -283,7 +282,7 @@ describe("ui small zero coverage", () => {
     expect(screen.getByText("Delete run")).toBeInTheDocument();
     expect(screen.getByText("Permanent action.")).toBeInTheDocument();
     expect(screen.getByText("Confirm").className).toContain("bg-destructive");
-    expect(screen.getByText("Cancel").className).toContain("border");
+    expect(screen.getByText("Cancel").className).toContain("bg-field");
 
     await user.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => {
@@ -457,32 +456,6 @@ describe("ui small zero coverage", () => {
     expect(screen.getByRole("combobox").className).toContain("stacked-select");
   });
 
-  it("renders sparkline fallback and svg paths", () => {
-    const { rerender, container } = render(<Sparkline data={[5]} width={80} height={24} />);
-
-    expect(screen.getByText("—")).toBeInTheDocument();
-
-    rerender(
-      <Sparkline
-        data={[2, 4, 3, 8]}
-        width={80}
-        height={24}
-        color="rgb(1 2 3)"
-        showArea={false}
-        className="sparkline-chart"
-      />,
-    );
-
-    const svg = container.querySelector("svg");
-    const paths = container.querySelectorAll("path");
-
-    expect(svg).toHaveAttribute("viewBox", "0 0 80 24");
-    expect(svg?.className.baseVal).toContain("sparkline-chart");
-    expect(svg).toHaveStyle({ color: "rgb(1 2 3)" });
-    expect(paths).toHaveLength(1);
-    expect(paths[0]?.getAttribute("d")).toContain("M");
-  });
-
   it("renders trend metric card states including loading, subtitle, trend, and sparkline", () => {
     const TrendIcon = forwardRef<SVGSVGElement, { className?: string }>(({ className }, ref) => (
       <svg ref={ref} data-testid="trend-icon" className={className} />
@@ -511,7 +484,7 @@ describe("ui small zero coverage", () => {
     expect(screen.getByText("10.2k")).toBeInTheDocument();
     expect(screen.getByText("↑ +20.0% vs prev")).toBeInTheDocument();
     expect(screen.getByTestId("trend-icon")).toBeInTheDocument();
-    expect(container.querySelector("svg")).toBeTruthy();
+    expect(container.querySelector(".af-spark")).toBeTruthy();
 
     rerender(
       <TrendMetricCard

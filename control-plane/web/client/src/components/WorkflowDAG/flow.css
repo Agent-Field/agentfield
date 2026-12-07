@@ -1,0 +1,14 @@
+/* The run graph and fleet map: a live call's edge runs a slow dash; reduced motion keeps it still. */
+@keyframes af-flow-dash {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+.af-flow-live {
+  stroke-dasharray: 6 4;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .af-flow-live {
+    animation: af-flow-dash 1.4s linear infinite;
+  }
+}

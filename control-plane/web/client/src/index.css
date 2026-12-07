@@ -5,139 +5,301 @@
 /* ReactFlow styles */
 @import "@xyflow/react/dist/style.css";
 
+/* The kit's component rules (page header, rows, marks, pills, cards); they read only the tokens below. */
+@import "./styles/kit.css";
+
+/* Geist and Geist Mono (OFL-1.1; GEIST-LICENSE.txt), the WorkAF faces. */
+@font-face {
+  font-family: "Geist Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("./assets/fonts/geist-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Geist Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("./assets/fonts/geist-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("./assets/fonts/geist-mono-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("./assets/fonts/geist-mono-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/*
+ * THE THEME. The only source of every colour, type, space, radius, elevation and motion value in the control plane.
+ * Ported from the WorkAF desktop language (codeaf-desk design/ux3, apps/desktop/src/theme: color.css "THE LANGUAGE",
+ * layout.css, scales.css, glyphs.css, motion.css). Two levels: a cool lilac-grey GROUND (sidebar, frame) and one CARD
+ * on it (the page, 12px, hairline). Rows and buttons 8px, chips and the primary pill fully round. One hover (ink at
+ * 5.5%), one pressed (8.5%). The primary is ink in light and near-white in dark: the UI is monochrome, and colour is
+ * kept for state.
+ *
+ * Colours are HSL triplets so Tailwind's opacity modifiers work (bg-status-error/10).
+ *
+ * STATUS (WorkAF F5, one meaning per colour; each also has its own glyph shape in kit/StatusMark, never colour alone):
+ *   ok / success  done: a check            failed: --status-error, a cross
+ *   warning/gold  needs you, timed out     info: running now
+ *   neutral       cancelled, idle, queued (a ring)
+ * Two steps each: --status-* is ink for text and glyphs (4.5:1 on the card), --status-*-fill is for chart marks.
+ * Succeeded volume in a chart is a muted green (owner, 2026-12-04: status colour, not grey), with failures stacked
+ * on top across a 2px gap. Checked with the dataviz validator against error, warning and info fills, all pairs:
+ * colour-blind ΔE ≥ 9.3 light, ≥ 8.5 dark; normal-vision ΔE ≥ 16.9.
+ */
 @layer base {
   :root {
+    --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    /* Type (WorkAF layout.css): three weights only, 400 · 500 · 600. */
+    --font-body: 400 13.5px/20px var(--font-sans);
+    --font-meta: 400 12px/16px var(--font-sans);
+    --font-section: 500 12px/16px var(--font-sans);
+    --font-control: 500 13.5px/20px var(--font-sans);
+    --font-row-title: 500 13.5px/20px var(--font-sans);
+    --font-sheet-heading: 600 15px/20px var(--font-sans);
+    --font-page-title: 600 22px/28px var(--font-sans);
+    --font-figure: 600 28px/32px var(--font-sans);
+    --track-title: -0.01em;
+    /* Shape (scales.css ladder: 4 · 6 · 8 · 12 · 16 · pill). */
     --radius: 0.5rem;
+    --radius-panel: 0.75rem;
+    --radius-big: 1rem;
+    /* Rows (24 · 28 · 32 · 40 · 48). A list row is 40, the hit area; a dense row 32. */
+    --row-h: 2.5rem;
+    --row-dense-h: 2rem;
+    /* Elevation (0–3). */
+    --shadow-xs: 0 1px 2px hsl(0 0% 0% / 0.05), 0 0 0 0.5px hsl(0 0% 0% / 0.07);
+    --elev-2: 0 0 0 0.5px hsl(0 0% 0% / 0.07), 0 1px 3px hsl(0 0% 0% / 0.05), 0 12px 32px -8px hsl(0 0% 0% / 0.14);
+    /* Motion (motion.css): one ease, short fills. */
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    --dur-fast: 120ms;
+    --dur-fill: 150ms;
+    --dur-enter: 180ms;
+    --command-list-max-height: 18.75rem;
 
-    /* Figma / shadcn create kit alignment (see docs/FIGMA_SHADCN_AUDIT.md) */
-    --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.1);
-    --command-list-max-height: 18.75rem; /* 300px */
-
-    /*
-     * Theme knobs (change these to re-tint the whole app).
-     * --shell-*  = neutral slate chrome (backgrounds, borders, sidebar gray).
-     * --brand-*  = product accent (logo, focus rings, sidebar primary in dark).
-     */
-    --shell-h: 222.2;
-    --shell-s: 14%;
-    --brand-h: 224.3;
-    --brand-s: 76.3%;
-    --brand-l: 48%;
-
-    --background: 0 0% 100%;
-    --foreground: var(--shell-h) 47.4% 11.2%;
-    --card: 0 0% 100%;
-    --card-foreground: var(--shell-h) 47.4% 11.2%;
-    --popover: 0 0% 100%;
-    --popover-foreground: var(--shell-h) 47.4% 11.2%;
-    --primary: var(--shell-h) 47.4% 11.2%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: var(--shell-h) 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96.1%;
-    --accent-foreground: var(--shell-h) 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: var(--shell-h) 47.4% 11.2%;
-    --chart-1: 12 76% 61%;
-    --chart-2: 173 58% 39%;
-    --chart-3: 197 37% 24%;
-    --chart-4: 43 74% 66%;
-    --chart-5: 27 87% 67%;
-    --sidebar-background: 0 0% 98%;
-    --sidebar-foreground: var(--shell-h) 35% 26%;
-    --sidebar-primary: var(--shell-h) 47.4% 11.2%;
-    --sidebar-primary-foreground: 0 0% 98%;
-    --sidebar-accent: var(--shell-h) 40% 96.1%;
-    --sidebar-accent-foreground: var(--shell-h) 47.4% 11.2%;
-    --sidebar-border: var(--shell-h) 32% 91%;
-    --sidebar-ring: var(--brand-h) var(--brand-s) var(--brand-l);
-    --sidebar-logo: var(--brand-h) var(--brand-s) var(--brand-l);
-    --sidebar-logo-foreground: 0 0% 100%;
-    /* shadcn sidebar menu button hover/active (see ui/sidebar.tsx) */
-    --sidebar-hover: hsl(var(--sidebar-accent));
+    --background: 240 14.3% 98.6%;
+    --foreground: 240 5.9% 13.3%;
+    --card: 240 14.3% 98.6%;
+    --card-foreground: 240 5.9% 13.3%;
+    --popover: 240 14.3% 98.6%;
+    --popover-foreground: 240 5.9% 13.3%;
+    --primary: 240 5.9% 13.3%;
+    --primary-foreground: 240 14.3% 98.6%;
+    --secondary: 240 7.7% 94.9%;
+    --secondary-foreground: 240 5.9% 13.3%;
+    --muted: 240 7.7% 94.9%;
+    --muted-foreground: 252 5.1% 38.8%;
+    --accent: 270 6.2% 93.7%;
+    --accent-foreground: 240 5.9% 13.3%;
+    --destructive: 4 57.6% 48.0%;
+    --destructive-foreground: 240 14.3% 98.6%;
+    --border: 240 2.2% 91.2%;
+    --input: 252 12.2% 92.0%;
+    --ring: 247 4.6% 61.8%;
+    --chart-1: 215 72.8% 46.1%;
+    --chart-2: 319 96.4% 32.9%;
+    --chart-3: 183 100.0% 29.6%;
+    --chart-4: 258 63.3% 55.1%;
+    --chart-5: 202 97.2% 28.0%;
+    --chart-6: 294 55.5% 55.1%;
+    --line-1: 215 72.8% 46.1%;
+    --line-2: 319 96.4% 32.9%;
+    --line-3: 183 100.0% 29.6%;
+    --line-4: 258 63.3% 55.1%;
+    --line-5: 202 97.2% 28.0%;
+    --line-6: 247 4.6% 61.8%;
+    --sidebar-background: 249 15.6% 91.2%;
+    --sidebar-foreground: 240 5.9% 13.3%;
+    --sidebar-primary: 240 5.9% 13.3%;
+    --sidebar-primary-foreground: 240 14.3% 98.6%;
+    --sidebar-accent: 270 12.5% 96.9%;
+    --sidebar-accent-foreground: 240 5.9% 13.3%;
+    --sidebar-border: 249 8.9% 84.5%;
+    --sidebar-ring: 247 4.6% 61.8%;
+    --sidebar-logo: 240 5.9% 13.3%;
+    --sidebar-hover: hsl(248 10.1% 86.8%);
     --sidebar-active-bg: hsl(var(--sidebar-accent));
+    --sidebar-logo-foreground: 240 14.3% 98.6%;
+    --status-success: 154 45.3% 33.7%;
+    --status-warning: 39 76.9% 30.6%;
+    --status-error: 4 57.6% 48.0%;
+    --status-info: 204 47.0% 42.9%;
+    --status-neutral: 252 5.1% 38.8%;
+    --status-success-fill: 152 38% 46%;
+    --status-warning-fill: 41 96.0% 39.6%;
+    --status-error-fill: 4 57.6% 48.0%;
+    --status-info-fill: 212 64.9% 43.5%;
+    --status-neutral-fill: 248 3.3% 47.8%;
+    --ground: 249 15.6% 91.2%;
+    --panel: 240 14.3% 98.6%;
+    --well: 240 10.0% 96.1%;
+    --rule: 240 2.2% 91.2%;
+    --field: 240 7.7% 94.9%;
+    --press: 240 2.2% 91.2%;
+    --line-strong: 270 2.9% 86.3%;
+    --ink-2: 248 6.2% 25.5%;
+    --faint: 247 4.6% 61.8%;
+    --tip-foreground: 240 14.3% 98.6%;
+    --tip: 250 6.7% 17.6%;
+    --gold: 38 70.0% 40.6%;
+    --gold-ink: 39 76.9% 30.6%;
+    --ok: 154 45.3% 33.7%;
 
-    /* Status colors (domain-specific extension) */
-    --status-success: 142 76% 36%;
-    --status-warning: 38 92% 50%;
-    --status-error: 0 84.2% 60.2%;
-    --status-info: 199 89% 48%;
+    --code-json-punctuation: 248 4.9% 38.9%;
+    --code-json-key: 215 73% 46%;
+    --code-json-string: 154 45% 34%;
+    --code-json-number: 32 90% 36%;
+    --code-json-boolean: 262 63% 55%;
+    --code-json-null: 4 58% 48%;
 
-    /* JSON / code preview syntax (shared: runs hover preview, step detail, modals) */
-    --code-json-punctuation: 215 16% 47%;
-    --code-json-key: 221 83% 53%;
-    --code-json-string: 142 76% 30%;
-    --code-json-number: 32 95% 40%;
-    --code-json-boolean: 271 81% 48%;
-    --code-json-null: 0 72% 48%;
+    /* Agent-node identity (WorkAF F10 avatars, theme/identityColours.ts): twelve ring hues, a tile fill and its mark ink.
+     * A node takes one hue from its name (kit/identity.ts) and keeps it on every screen. */
+    --id-20-fill: 10 100.0% 91.0%;
+    --id-20-ink: 8 51.6% 30.0%;
+    --id-40-fill: 27 96.7% 88.2%;
+    --id-40-ink: 31 100.0% 21.4%;
+    --id-65-fill: 52 53.7% 83.9%;
+    --id-65-ink: 51 100.0% 16.7%;
+    --id-95-fill: 76 46.8% 84.5%;
+    --id-95-ink: 71 100.0% 15.5%;
+    --id-125-fill: 129 50.8% 87.3%;
+    --id-125-ink: 141 67.0% 20.2%;
+    --id-150-fill: 167 61.0% 84.9%;
+    --id-150-ink: 170 100.0% 17.3%;
+    --id-170-fill: 184 66.2% 84.9%;
+    --id-170-ink: 185 100.0% 18.2%;
+    --id-200-fill: 190 77.8% 85.9%;
+    --id-200-ink: 190 100.0% 19.8%;
+    --id-240-fill: 203 100.0% 89.0%;
+    --id-240-ink: 201 100.0% 23.3%;
+    --id-265-fill: 231 100.0% 93.3%;
+    --id-265-ink: 239 33.3% 36.5%;
+    --id-285-fill: 260 100.0% 93.5%;
+    --id-285-ink: 263 34.5% 34.1%;
+    --id-330-fill: 308 72.7% 91.4%;
+    --id-330-ink: 305 34.7% 29.4%;
   }
 
   .dark {
-    /*
-     * Dark shell: one neutral family (--shell-h / --shell-s) for gutter + inset + cards.
-     * Inset main (--background) sits slightly above gutter (--sidebar-background) in lightness.
-     * Brand blue is only --brand-* (logo, sidebar-primary, rings) — not mixed into grays.
-     */
-    --shell-h: 222.2;
-    --shell-s: 14%;
-    --brand-h: 224.3;
-    --brand-s: 76.3%;
-    --brand-l: 48%;
+    --shadow-xs: 0 0 0 1px hsl(0 0% 100% / 0.08);
+    --elev-2: 0 0 0 1px hsl(0 0% 100% / 0.09), 0 12px 32px -8px hsl(0 0% 0% / 0.55);
 
-    --sidebar-background: var(--shell-h) var(--shell-s) 5.4%;
-    --background: var(--shell-h) var(--shell-s) 8.6%;
-    --foreground: var(--shell-h) 8% 96%;
-    --card: var(--shell-h) var(--shell-s) 8.6%;
-    --card-foreground: var(--shell-h) 8% 96%;
-    --popover: var(--shell-h) var(--shell-s) 8.6%;
-    --popover-foreground: var(--shell-h) 8% 96%;
-    --primary: var(--shell-h) 8% 96%;
-    --primary-foreground: var(--shell-h) var(--shell-s) 8.6%;
-    --secondary: var(--shell-h) var(--shell-s) 14%;
-    --secondary-foreground: var(--shell-h) 8% 96%;
-    --muted: var(--shell-h) var(--shell-s) 14%;
-    --muted-foreground: var(--shell-h) 10% 64%;
-    --accent: var(--shell-h) var(--shell-s) 14%;
-    --accent-foreground: var(--shell-h) 8% 96%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 210 40% 98%;
-    --border: var(--shell-h) var(--shell-s) 18%;
-    --input: var(--shell-h) var(--shell-s) 18%;
-    --ring: var(--brand-h) var(--brand-s) var(--brand-l);
-    --chart-1: 220 70% 50%;
-    --chart-2: 160 60% 45%;
-    --chart-3: 30 80% 55%;
-    --chart-4: 280 65% 60%;
-    --chart-5: 340 75% 55%;
-    --sidebar-foreground: var(--shell-h) 6% 94%;
-    --sidebar-primary: var(--brand-h) var(--brand-s) var(--brand-l);
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: var(--shell-h) var(--shell-s) 12%;
-    --sidebar-accent-foreground: var(--shell-h) 6% 94%;
-    --sidebar-border: var(--shell-h) var(--shell-s) 16%;
-    --sidebar-ring: var(--brand-h) var(--brand-s) var(--brand-l);
-    --sidebar-logo: var(--brand-h) var(--brand-s) var(--brand-l);
-    --sidebar-logo-foreground: 0 0% 100%;
-    --sidebar-hover: hsl(var(--sidebar-accent));
+    --background: 240 4.2% 18.8%;
+    --foreground: 240 7.1% 94.5%;
+    --card: 240 4.2% 18.8%;
+    --card-foreground: 240 7.1% 94.5%;
+    --popover: 240 3.6% 21.6%;
+    --popover-foreground: 240 7.1% 94.5%;
+    --primary: 240 7.1% 94.5%;
+    --primary-foreground: 240 5.0% 15.7%;
+    --secondary: 240 3.9% 20.0%;
+    --secondary-foreground: 240 7.1% 94.5%;
+    --muted: 240 3.9% 20.0%;
+    --muted-foreground: 252 3.4% 71.2%;
+    --accent: 240 3.5% 22.4%;
+    --accent-foreground: 240 7.1% 94.5%;
+    --destructive: 6 78.7% 66.9%;
+    --destructive-foreground: 240 4.2% 18.8%;
+    --border: 240 3.2% 24.7%;
+    --input: 240 3.4% 22.7%;
+    --ring: 250 2.4% 51.0%;
+    --chart-1: 213 93.0% 66.3%;
+    --chart-2: 328 100.0% 69.4%;
+    --chart-3: 169 50.6% 46.1%;
+    --chart-4: 252 100.0% 76.7%;
+    --chart-5: 197 100.0% 59.4%;
+    --chart-6: 292 85.5% 70.2%;
+    --line-1: 213 93.0% 66.3%;
+    --line-2: 328 100.0% 69.4%;
+    --line-3: 169 50.6% 46.1%;
+    --line-4: 252 100.0% 76.7%;
+    --line-5: 197 100.0% 59.4%;
+    --line-6: 250 2.4% 51.0%;
+    --sidebar-background: 240 5.0% 15.7%;
+    --sidebar-foreground: 240 7.1% 94.5%;
+    --sidebar-primary: 240 7.1% 94.5%;
+    --sidebar-primary-foreground: 240 4.2% 18.8%;
+    --sidebar-accent: 240 3.2% 24.3%;
+    --sidebar-accent-foreground: 240 7.1% 94.5%;
+    --sidebar-border: 255 3.6% 21.6%;
+    --sidebar-ring: 250 2.4% 51.0%;
+    --sidebar-logo: 240 7.1% 94.5%;
+    --sidebar-hover: hsl(248 4.0% 19.2%);
     --sidebar-active-bg: hsl(var(--sidebar-accent));
+    --sidebar-logo-foreground: 240 4.2% 18.8%;
+    --status-success: 152 37.3% 54.3%;
+    --status-warning: 39 63.8% 56.7%;
+    --status-error: 6 78.7% 66.9%;
+    --status-info: 204 61.6% 66.3%;
+    --status-neutral: 252 3.4% 71.2%;
+    --status-success-fill: 152 34% 50%;
+    --status-warning-fill: 42 63.7% 51.4%;
+    --status-error-fill: 357 67.4% 55.5%;
+    --status-info-fill: 215 74.9% 57.8%;
+    --status-neutral-fill: 250 3.0% 39.6%;
+    --ground: 240 5.0% 15.7%;
+    --panel: 240 4.2% 18.8%;
+    --well: 240 4.4% 17.6%;
+    --rule: 240 3.2% 24.7%;
+    --field: 240 3.9% 20.0%;
+    --press: 240 3.2% 24.3%;
+    --line-strong: 240 2.8% 28.2%;
+    --ink-2: 240 3.6% 83.7%;
+    --faint: 250 2.4% 51.0%;
+    --tip-foreground: 240 9.6% 96.5%;
+    --tip: 240 2.6% 29.8%;
+    --gold: 39 63.8% 56.7%;
+    --gold-ink: 39 63.8% 56.7%;
+    --ok: 152 37.3% 54.3%;
 
-    /* Status colors dark mode */
-    --status-success: 142 72% 29%;
-    --status-warning: 32 95% 44%;
-    --status-error: 0 62.8% 30.6%;
-    --status-info: 199 84% 55%;
+    --code-json-punctuation: 248 3.5% 71.3%;
+    --code-json-key: 214 92% 66%;
+    --code-json-string: 152 37% 54%;
+    --code-json-number: 39 64% 57%;
+    --code-json-boolean: 255 100% 77%;
+    --code-json-null: 6 79% 67%;
 
-    --code-json-punctuation: 215 20% 65%;
-    --code-json-key: 199 89% 48%;
-    --code-json-string: 142 69% 58%;
-    --code-json-number: 38 92% 55%;
-    --code-json-boolean: 263 70% 75%;
-    --code-json-null: 0 91% 71%;
+    /* Agent-node identity (WorkAF F10 avatars, theme/identityColours.ts): twelve ring hues, a tile fill and its mark ink.
+     * A node takes one hue from its name (kit/identity.ts) and keeps it on every screen. */
+    --id-20-fill: 0 26.4% 25.3%;
+    --id-20-ink: 1 100.0% 87.9%;
+    --id-40-fill: 30 60.4% 21.8%;
+    --id-40-ink: 29 100.0% 82.5%;
+    --id-65-fill: 30 44.8% 20.7%;
+    --id-65-ink: 29 80.3% 80.3%;
+    --id-95-fill: 48 43.9% 18.2%;
+    --id-95-ink: 47 53.7% 75.8%;
+    --id-125-fill: 138 35.7% 22.5%;
+    --id-125-ink: 132 61.3% 81.8%;
+    --id-150-fill: 133 26.1% 20.5%;
+    --id-150-ink: 131 43.9% 79.6%;
+    --id-170-fill: 183 61.3% 18.2%;
+    --id-170-ink: 183 63.8% 79.4%;
+    --id-200-fill: 183 56.9% 17.2%;
+    --id-200-ink: 183 59.9% 75.9%;
+    --id-240-fill: 204 43.4% 22.4%;
+    --id-240-ink: 205 98.1% 83.3%;
+    --id-265-fill: 221 30.0% 25.6%;
+    --id-265-ink: 219 100.0% 87.2%;
+    --id-285-fill: 242 20.9% 27.1%;
+    --id-285-ink: 240 100.0% 90.5%;
+    --id-330-fill: 303 33.3% 23.5%;
+    --id-330-ink: 309 74.0% 84.9%;
   }
 
   * {
@@ -150,8 +312,8 @@
 
   body {
     @apply bg-background text-foreground;
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    font: var(--font-body);
+    letter-spacing: -0.003em;
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

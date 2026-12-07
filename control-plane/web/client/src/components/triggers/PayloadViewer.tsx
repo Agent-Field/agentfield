@@ -77,7 +77,7 @@ export function PayloadViewer({ event }: PayloadViewerProps) {
                   key={key}
                   className="flex items-start justify-between gap-3 p-2 rounded-md border border-border/50 bg-muted/20"
                 >
-                  <span className="text-xs font-mono font-semibold text-muted-foreground uppercase tracking-wide">
+                  <span className="text-xs font-mono font-semibold text-muted-foreground">
                     {key}
                   </span>
                   <span className="text-xs font-mono text-foreground break-all text-right max-w-xs">

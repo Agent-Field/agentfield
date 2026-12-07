@@ -96,10 +96,14 @@ export function PolicyFormDialog({
   }, [editPolicy, open]);
 
   const handleSave = async () => {
+    // The button is aria-disabled, which still takes clicks: an unnamed rule or a second click must not save.
+    if (saving || !form.name.trim()) return;
     try {
       setSaving(true);
       await onSave(form, editPolicy?.id);
       onOpenChange(false);
+    } catch {
+      /* the caller's toast says what failed; the dialog stays open with what was typed */
     } finally {
       setSaving(false);
     }
@@ -212,7 +216,7 @@ export function PolicyFormDialog({
                   onChange={onFunctionsChange}
                   placeholder="e.g. get_report, list_*"
                 />
-                <p className="text-xs text-muted-foreground mt-1">
+                <p className="text-meta text-muted-foreground mt-1">
                   Supports wildcards (*). Leave empty for all functions.
                 </p>
               </div>
@@ -230,7 +234,7 @@ export function PolicyFormDialog({
                   }
                   placeholder="0"
                 />
-                <p className="text-xs text-muted-foreground mt-1">
+                <p className="text-meta text-muted-foreground mt-1">
                   Higher priority policies are evaluated first.
                 </p>
               </div>
@@ -242,7 +246,7 @@ export function PolicyFormDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={handleSave} disabled={saving || !form.name.trim()}>
+          <Button onClick={handleSave} aria-disabled={(saving || !form.name.trim()) || undefined} title={!form.name.trim() ? "Name the rule first" : undefined}>
             {saving
               ? "Saving..."
               : editPolicy

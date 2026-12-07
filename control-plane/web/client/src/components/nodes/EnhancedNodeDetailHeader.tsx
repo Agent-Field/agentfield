@@ -84,7 +84,7 @@ export function EnhancedNodeDetailHeader({
             />
             <span
               className={cn(
-                "text-xs font-medium uppercase tracking-wide flex-shrink-0",
+                "text-xs font-medium flex-shrink-0",
                 statusPresentation.theme.textClass
               )}
             >

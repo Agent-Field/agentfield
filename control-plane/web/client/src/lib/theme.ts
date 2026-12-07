@@ -6,7 +6,7 @@ const STATUS_TONES = {
     bg: "bg-status-success/10",
     solidBg: "bg-status-success",
     solidFg: "text-primary-foreground",
-    border: "border border-status-success/30",
+    border: "border border-transparent",
     dot: "status-dot status-dot-success",
   },
   warning: {
@@ -16,7 +16,7 @@ const STATUS_TONES = {
     bg: "bg-status-warning/10",
     solidBg: "bg-status-warning",
     solidFg: "text-primary-foreground",
-    border: "border border-status-warning/30",
+    border: "border border-transparent",
     dot: "status-dot status-dot-pending",
   },
   error: {
@@ -26,7 +26,7 @@ const STATUS_TONES = {
     bg: "bg-status-error/10",
     solidBg: "bg-status-error",
     solidFg: "text-primary-foreground",
-    border: "border border-status-error/30",
+    border: "border border-transparent",
     dot: "status-dot status-dot-failed",
   },
   info: {
@@ -36,18 +36,18 @@ const STATUS_TONES = {
     bg: "bg-status-info/10",
     solidBg: "bg-status-info",
     solidFg: "text-primary-foreground",
-    border: "border border-status-info/30",
+    border: "border border-transparent",
     dot: "status-dot status-dot-running",
   },
   neutral: {
     accent: "text-muted-foreground",
     fg: "text-muted-foreground",
     mutedFg: "text-muted-foreground",
-    bg: "bg-muted",
+    bg: "bg-field",
     solidBg: "bg-muted",
     solidFg: "text-foreground",
-    border: "border border-border",
-    dot: "status-dot bg-gray-400",
+    border: "border border-transparent",
+    dot: "status-dot bg-status-neutral-fill",
   },
 } as const;
 
@@ -60,8 +60,8 @@ export function getStatusTone(tone: StatusTone) {
 export function getStatusBadgeClasses(tone: StatusTone) {
   const status = getStatusTone(tone);
   return [
-    "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium",
-    "shadow-sm transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+    "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-meta font-medium",
+    "transition-colors duration-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
     status.bg,
     status.fg,
     status.border,

@@ -52,3 +52,19 @@ export function formatNumber(num: number, decimals: number = 1): string {
 export function formatNumberWithCommas(num: number): string {
   return num.toLocaleString();
 }
+
+/** A count in a narrow column: "999", "1.4k", "12k". A missing value is "—". */
+export function formatCount(n: number | null | undefined): string {
+  if (n === null || n === undefined) return "—";
+  if (n < 1000) return String(n);
+  if (n < 10_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+
+/** A success rate as text; one decimal only when it is between 99 and 100, where the difference matters. */
+export function formatRate(r: number | null | undefined): string {
+  if (r === null || r === undefined) return "—";
+  const pct = r * 100;
+  if (pct >= 99 && pct < 100) return `${pct.toFixed(1)}%`;
+  return `${Math.round(pct)}%`;
+}

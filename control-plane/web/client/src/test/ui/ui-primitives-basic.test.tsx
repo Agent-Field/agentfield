@@ -189,7 +189,7 @@ describe("ui primitive components", () => {
     await user.click(screen.getByRole("tab", { name: "One" }));
     expect(screen.getByText("First panel")).toBeVisible();
     expect(screen.getByText("Example table")).toBeInTheDocument();
-    expect(screen.getByText("Row one").closest("tr")?.className).toContain("data-[state=selected]:bg-muted");
+    expect(screen.getByText("Row one").closest("tr")?.className).toContain("data-[state=selected]:bg-press");
   });
 
   it("toggles switch state and shows tooltip, popover, and select content", async () => {

@@ -86,7 +86,7 @@ export function EventRow({
 
         {/* Source + Event Type */}
         <div className="flex-shrink-0 flex flex-col gap-0.5 min-w-0">
-          <span className="text-xs text-muted-foreground font-mono uppercase tracking-wide">
+          <span className="text-xs text-muted-foreground font-mono">
             {event.source_name}
           </span>
           <span className="text-sm font-medium truncate">

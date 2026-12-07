@@ -1063,11 +1063,11 @@ function NodeLogProxyTab() {
           <AlertTitle className="text-sm">Environment overrides</AlertTitle>
           <AlertDescription className="text-xs">
             Some fields are locked by{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
+            <code className="rounded bg-muted px-1 py-0.5 text-nano">
               AGENTFIELD_NODE_LOG_PROXY_*
             </code>{" "}
             or{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
+            <code className="rounded bg-muted px-1 py-0.5 text-nano">
               AGENTFIELD_NODE_LOG_MAX_TAIL_LINES
             </code>
             . Unset them to edit from the UI.
@@ -1098,7 +1098,7 @@ function NodeLogProxyTab() {
           </CardTitle>
           <CardDescription className="text-muted-foreground text-xs">
             Limits for the UI&apos;s{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
+            <code className="rounded bg-muted px-1 py-0.5 text-nano">
               GET /nodes/:id/logs
             </code>{" "}
             proxy to agent NDJSON logs (tail size, connect and stream timeouts).
@@ -1118,7 +1118,7 @@ function NodeLogProxyTab() {
               placeholder="e.g. 10s"
             />
             {locks.connect_timeout ? (
-              <Badge variant="secondary" className="w-fit text-[10px]">
+              <Badge variant="secondary" className="w-fit text-nano">
                 env locked
               </Badge>
             ) : null}
@@ -1135,7 +1135,7 @@ function NodeLogProxyTab() {
               className="font-mono text-sm h-9"
             />
             {locks.stream_idle_timeout ? (
-              <Badge variant="secondary" className="w-fit text-[10px]">
+              <Badge variant="secondary" className="w-fit text-nano">
                 env locked
               </Badge>
             ) : null}
@@ -1152,7 +1152,7 @@ function NodeLogProxyTab() {
               className="font-mono text-sm h-9"
             />
             {locks.max_stream_duration ? (
-              <Badge variant="secondary" className="w-fit text-[10px]">
+              <Badge variant="secondary" className="w-fit text-nano">
                 env locked
               </Badge>
             ) : null}
@@ -1171,7 +1171,7 @@ function NodeLogProxyTab() {
               className="font-mono text-sm h-9"
             />
             {locks.max_tail_lines ? (
-              <Badge variant="secondary" className="w-fit text-[10px]">
+              <Badge variant="secondary" className="w-fit text-nano">
                 env locked
               </Badge>
             ) : null}

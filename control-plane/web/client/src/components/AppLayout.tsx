@@ -4,7 +4,6 @@ import {
   SidebarInset,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import { Separator } from "@/components/ui/separator";
 import {
   Breadcrumb,
   BreadcrumbList,
@@ -22,6 +21,7 @@ import { SSESyncProvider } from "@/hooks/useSSEQuerySync";
 const routeNames: Record<string, string> = {
   "/dashboard": "Dashboard",
   "/runs": "Runs",
+  "/logs": "Logs",
   "/agents": "Agent nodes",
   "/playground": "Playground",
   "/verify": "Provenance",
@@ -145,10 +145,9 @@ function AppLayoutShell() {
         >
           Skip to main content
         </a>
-        <header className="sticky top-0 z-30 flex h-16 min-w-0 shrink-0 items-center gap-2 overflow-hidden border-b border-border/60 bg-background/85 px-4 backdrop-blur transition-[width,height] ease-linear group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12">
+        <header className="sticky top-0 z-30 flex h-12 min-w-0 shrink-0 items-center gap-2 overflow-hidden bg-background px-4 text-body">
           <SidebarTrigger className="-ml-1 shrink-0" />
-          <Separator orientation="vertical" className="mr-2 h-4 shrink-0" />
-          <div className="min-w-0 flex-1 overflow-hidden pr-1">
+                    <div className="min-w-0 flex-1 overflow-hidden pr-1">
             {header.mode === "hidden" ? (
               <div className="min-h-5" aria-hidden="true" />
             ) : (
@@ -194,18 +193,16 @@ function AppLayoutShell() {
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <HealthStrip />
-            <Separator orientation="vertical" className="hidden h-4 sm:block" />
-            <kbd className="hidden md:inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border bg-muted px-1.5 text-micro font-mono text-muted-foreground">
+            <kbd className="hidden h-6 shrink-0 items-center rounded-md bg-field px-1.5 font-sans text-meta text-muted-foreground md:inline-flex">
               ⌘K
             </kbd>
-            <Separator orientation="vertical" className="hidden h-4 sm:block" />
             <NotificationBell />
           </div>
         </header>
         <CommandPalette />
         <div
           id="main-content"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 pb-8 pt-2 sm:px-8"
         >
           <Outlet />
         </div>

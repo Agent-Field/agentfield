@@ -74,7 +74,7 @@ export function RevokeDialog({ agent, onRevoke, onOpenChange }: RevokeDialogProp
               className="mt-1.5"
             />
           </div>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-body text-muted-foreground">
             This will revoke the agent's tag VC and set its status to pending.
           </p>
         </div>
@@ -82,7 +82,7 @@ export function RevokeDialog({ agent, onRevoke, onOpenChange }: RevokeDialogProp
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button variant="destructive" onClick={handleRevoke} disabled={loading}>
+          <Button variant="destructive" onClick={handleRevoke} aria-disabled={(loading) || undefined}>
             {loading ? "Revoking..." : "Revoke Tags"}
           </Button>
         </DialogFooter>

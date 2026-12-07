@@ -53,7 +53,7 @@ export function VCChainCard({ event }: VCChainCardProps) {
           <div className="flex flex-col items-start gap-3">
             {/* Trigger event VC */}
             <div className="w-full flex flex-col gap-1.5">
-              <span className="text-xs font-mono font-semibold text-muted-foreground uppercase tracking-wide">
+              <span className="text-xs font-mono font-semibold text-muted-foreground">
                 Trigger Event VC
               </span>
               <CopyIdentifierChip
@@ -72,7 +72,7 @@ export function VCChainCard({ event }: VCChainCardProps) {
 
             {/* Execution VC (placeholder) */}
             <div className="w-full flex flex-col gap-1.5">
-              <span className="text-xs font-mono font-semibold text-muted-foreground uppercase tracking-wide">
+              <span className="text-xs font-mono font-semibold text-muted-foreground">
                 Execution VC
               </span>
               <span className="text-xs text-muted-foreground/70">

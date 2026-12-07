@@ -70,7 +70,7 @@ describe("AdminTokenPrompt", () => {
 
     const input = screen.getByPlaceholderText("Same value as on the server");
     await user.type(input, "  admin-secret  ");
-    await user.click(screen.getByRole("button", { name: "Save in browser" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(authState.setAdminToken).toHaveBeenCalledWith("admin-secret");
     expect(onTokenSet).toHaveBeenCalledTimes(1);

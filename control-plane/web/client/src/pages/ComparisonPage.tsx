@@ -2,7 +2,6 @@ import { Fragment, useState } from "react";
 import { useSearchParams, useNavigate } from 'react-router';
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useRunDAG, useStepDetail } from "@/hooks/queries";
-import { formatDuration } from "@/components/RunTrace";
 import { normalizeExecutionStatus } from "@/utils/status";
 import { cn } from "@/lib/utils";
 import {
@@ -40,6 +39,7 @@ import {
   extractReasonerInputLayers,
   formatOutputUsageHint,
 } from "@/utils/reasonerCompareExtract";
+import { formatDuration } from "@/utils/duration";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -336,7 +336,7 @@ function CompareStepPanel({
 
           {hasEx && (layers.prose.length > 0 || layers.meta.length > 0) ? (
             <div className="rounded-lg border border-border/80 bg-muted/25 p-3">
-              <p className="mb-2 text-micro font-medium uppercase tracking-wide text-muted-foreground">
+              <p className="mb-2 text-micro font-medium text-muted-foreground">
                 Reasoner context
               </p>
               {layers.meta.length > 0 ? (
@@ -574,13 +574,13 @@ function RunSummaryCard({
       <CardContent className="pb-4 pt-0">
         <div className="grid grid-cols-3 gap-3 text-center">
           <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-medium text-muted-foreground">
               Steps
             </p>
             <p className="text-sm font-semibold tabular-nums">{stepCount}</p>
           </div>
           <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-medium text-muted-foreground">
               Failures
             </p>
             <p
@@ -593,7 +593,7 @@ function RunSummaryCard({
             </p>
           </div>
           <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <p className="text-xs font-medium text-muted-foreground">
               Duration
             </p>
             <div className="flex flex-wrap items-center justify-center gap-1">

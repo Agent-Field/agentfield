@@ -194,7 +194,7 @@ export function NotificationBell({ className }: NotificationBellProps) {
             {hasUnread ? (
               <Badge
                 variant="secondary"
-                className="h-5 px-1.5 text-[10px] font-medium leading-none"
+                className="h-5 px-1.5 text-nano font-medium leading-none"
               >
                 {unreadCount} new
               </Badge>
@@ -333,7 +333,7 @@ function NotificationRow({
         {notification.title}
       </span>
       <span
-        className="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+        className="shrink-0 text-nano tabular-nums text-muted-foreground"
         title={absolute}
       >
         {relative}
@@ -436,7 +436,7 @@ function RunSection({
         <Link
           to={`/runs/${runId}`}
           onClick={onNavigate}
-          className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground hover:text-foreground"
+          className="min-w-0 flex-1 truncate font-mono text-nano text-muted-foreground hover:text-foreground"
           title={runLabel ? `${runLabel} · ${runId}` : runId}
         >
           {headerLabel}
@@ -447,7 +447,7 @@ function RunSection({
             aria-label={`${unread} unread`}
           />
         ) : null}
-        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+        <span className="shrink-0 text-nano tabular-nums text-muted-foreground">
           {latestRelative}
         </span>
       </div>
@@ -490,7 +490,7 @@ function RunSection({
                 {latest.title}
               </span>
               {hasMultiple ? (
-                <span className="shrink-0 text-[10px] text-muted-foreground/70">
+                <span className="shrink-0 text-nano text-muted-foreground/70">
                   · {entries.length} events
                 </span>
               ) : null}
@@ -540,7 +540,7 @@ function NotificationEmptyState() {
       <p className="text-xs font-medium text-muted-foreground">
         No notifications yet
       </p>
-      <p className="text-[11px] text-muted-foreground/70">
+      <p className="text-nano text-muted-foreground/70">
         You&rsquo;ll see run events, errors, and actions here.
       </p>
     </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { authHeaders } from "@/services/api";
 import { useNavigate, useSearchParams } from 'react-router';
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -40,7 +41,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { CopyIdentifierChip } from "@/components/ui/copy-identifier-chip";
-import { Sparkline } from "@/components/ui/Sparkline";
+import { Sparkline, sparkLabel } from "@/components/kit/Sparkline";
 import { formatCompactRelativeTime } from "@/utils/dateFormat";
 import {
   ArrowRight,
@@ -96,7 +97,7 @@ const serverUrl =
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    headers: { "Content-Type": "application/json", ...authHeaders(), ...(init?.headers || {}) },
   });
   if (!res.ok) {
     const text = await res.text();
@@ -183,13 +184,7 @@ function TriggerActivityCell({ trigger }: { trigger: Trigger }) {
           <span className="text-xs text-muted-foreground">{lastFired}</span>
         ) : null
       )}
-      <Sparkline
-        data={buckets}
-        width={48}
-        height={14}
-        showArea
-        className="text-muted-foreground/60"
-      />
+      <Sparkline data={buckets} height={14} label={sparkLabel(buckets, "dispatches", "last 24 hours", "hour")} />
     </div>
   );
 }
@@ -610,22 +605,22 @@ export function TriggersPage() {
           <Table className="text-xs">
             <TableHeader>
               <TableRow>
-                <TableHead className="h-8 w-40 px-3 text-micro-plus font-medium uppercase tracking-wider text-muted-foreground/85">
+                <TableHead className="h-8 w-40 px-3 text-micro-plus font-medium text-muted-foreground/85">
                   Source
                 </TableHead>
-                <TableHead className="h-8 px-3 text-micro-plus font-medium uppercase tracking-wider text-muted-foreground/85">
+                <TableHead className="h-8 px-3 text-micro-plus font-medium text-muted-foreground/85">
                   Target
                 </TableHead>
-                <TableHead className="h-8 w-44 px-3 text-micro-plus font-medium uppercase tracking-wider text-muted-foreground/85">
+                <TableHead className="h-8 w-44 px-3 text-micro-plus font-medium text-muted-foreground/85">
                   Events
                 </TableHead>
-                <TableHead className="h-8 w-40 px-3 text-micro-plus font-medium uppercase tracking-wider text-muted-foreground/85">
+                <TableHead className="h-8 w-40 px-3 text-micro-plus font-medium text-muted-foreground/85">
                   Last 24h
                 </TableHead>
-                <TableHead className="h-8 w-20 px-3 text-micro-plus font-medium uppercase tracking-wider text-muted-foreground/85">
+                <TableHead className="h-8 w-20 px-3 text-micro-plus font-medium text-muted-foreground/85">
                   Owner
                 </TableHead>
-                <TableHead className="h-8 w-20 px-3 text-micro-plus font-medium uppercase tracking-wider text-muted-foreground/85">
+                <TableHead className="h-8 w-20 px-3 text-micro-plus font-medium text-muted-foreground/85">
                   Enabled
                 </TableHead>
                 <TableHead className="h-8 w-10 px-2" aria-label="Actions" />

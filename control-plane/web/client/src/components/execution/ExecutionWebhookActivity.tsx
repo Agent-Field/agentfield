@@ -115,7 +115,7 @@ export function ExecutionWebhookActivity({ execution, onRetry, isRetrying, retry
                     <Badge
                       variant="outline"
                       className={cn(
-                        "text-sm text-muted-foreground uppercase tracking-wide",
+                        "text-sm text-muted-foreground",
                         tone === "success" && "border-emerald-500/40 text-emerald-500",
                         tone === "danger" && "border-destructive/40 text-destructive",
                       )}

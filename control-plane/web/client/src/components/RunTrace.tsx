@@ -6,6 +6,7 @@ import { getStatusTheme, normalizeExecutionStatus } from "@/utils/status";
 import { StatusDot } from "@/components/ui/status-pill";
 import { GitBranch, Network } from "@/components/ui/icon-bridge";
 import type { WorkflowDAGLightweightNode } from "@/types/workflows";
+import { formatDuration } from "@/utils/duration";
 
 // ─── Tree node type (runtime-constructed) ────────────────────────────────────
 
@@ -57,25 +58,6 @@ export function buildTraceTree(
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-export function formatDuration(ms: number | null | undefined): string {
-  if (ms == null) return "—";
-  if (ms < 1000) return `${ms}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 3_600_000) {
-    const min = Math.floor(ms / 60_000);
-    const sec = Math.round((ms % 60_000) / 1000);
-    return `${min}m ${sec}s`;
-  }
-  if (ms < 86_400_000) {
-    const hr = Math.floor(ms / 3_600_000);
-    const min = Math.round((ms % 3_600_000) / 60_000);
-    return `${hr}h ${min}m`;
-  }
-  const days = Math.floor(ms / 86_400_000);
-  const hr = Math.round((ms % 86_400_000) / 3_600_000);
-  return `${days}d ${hr}h`;
-}
 
 function formatRelativeStart(ms: number): string {
   if (ms < 0) return "+0:00";
@@ -277,7 +259,7 @@ function TraceRow({
 
         {external && (
           <span
-            className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-nano font-medium uppercase tracking-wide text-sky-700 dark:text-sky-300"
+            className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-nano font-medium text-sky-700 dark:text-sky-300"
             title={externalLabel}
           >
             <Network className="size-2.5" />

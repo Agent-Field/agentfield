@@ -48,7 +48,7 @@ function SortableHeaderCell({
           type="button"
           onClick={() => onSortChange(field)}
           className={cn(
-            "flex w-full min-w-0 items-center gap-1 whitespace-nowrap overflow-hidden text-xs font-medium uppercase tracking-wide transition-colors",
+            "flex w-full min-w-0 items-center gap-1 whitespace-nowrap overflow-hidden text-meta font-medium transition-colors",
             "text-muted-foreground hover:text-foreground foundation-transition",
             align === "right"
               ? "justify-end text-right"
@@ -95,7 +95,7 @@ function StaticHeaderCell({
   return (
     <div
       className={cn(
-        "text-xs font-medium uppercase tracking-wider text-muted-foreground/80 truncate whitespace-nowrap min-w-0",
+        "text-meta font-medium text-muted-foreground truncate whitespace-nowrap min-w-0",
         align === "right"
           ? "text-right"
           : align === "center"

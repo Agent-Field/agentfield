@@ -69,7 +69,7 @@ export function RedesignedErrorPanel({ execution }: RedesignedErrorPanelProps) {
           <div className="space-y-3">
             {errorData.type && (
               <div>
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                <span className="text-xs font-medium text-muted-foreground">
                   Error Type
                 </span>
                 <p className="text-sm text-foreground mt-1 font-mono">
@@ -80,7 +80,7 @@ export function RedesignedErrorPanel({ execution }: RedesignedErrorPanelProps) {
 
             {errorData.code && (
               <div>
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                <span className="text-xs font-medium text-muted-foreground">
                   Error Code
                 </span>
                 <p className="text-sm text-foreground mt-1 font-mono">
@@ -91,7 +91,7 @@ export function RedesignedErrorPanel({ execution }: RedesignedErrorPanelProps) {
 
             {errorData.stack && (
               <div>
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                <span className="text-xs font-medium text-muted-foreground">
                   Stack Trace
                 </span>
                 <pre className="text-xs font-mono text-muted-foreground mt-2 p-3 bg-muted/50 rounded-md overflow-x-auto whitespace-pre-wrap">
@@ -102,7 +102,7 @@ export function RedesignedErrorPanel({ execution }: RedesignedErrorPanelProps) {
 
             {errorData.context && (
               <div>
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                <span className="text-xs font-medium text-muted-foreground">
                   Context
                 </span>
                 <JsonHighlightedPre
@@ -117,7 +117,7 @@ export function RedesignedErrorPanel({ execution }: RedesignedErrorPanelProps) {
         {/* Raw Error Message (if not structured) */}
         {!isStructuredError && execution.error_message.length > 200 && (
           <div>
-            <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+            <span className="text-xs font-medium text-muted-foreground">
               Full Error Message
             </span>
             <pre className="text-xs font-mono text-muted-foreground mt-2 p-3 bg-muted/50 rounded-md overflow-x-auto whitespace-pre-wrap max-h-60 overflow-y-auto">
@@ -128,7 +128,7 @@ export function RedesignedErrorPanel({ execution }: RedesignedErrorPanelProps) {
 
         {/* Debugging Tips */}
         <div className="border-t border-border/50 pt-4">
-          <h5 className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">
+          <h5 className="text-xs font-medium text-muted-foreground mb-2">
             Debugging Tips
           </h5>
           <ul className="text-sm text-muted-foreground space-y-1">

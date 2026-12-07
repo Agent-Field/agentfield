@@ -138,22 +138,22 @@ function ReasonerTable({
         <table className="w-full">
           <thead className="bg-muted border-b border-border">
             <tr>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Name
               </th>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Node
               </th>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Status
               </th>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Performance
               </th>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Updated
               </th>
-              <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">
                 Actions
               </th>
             </tr>
@@ -253,22 +253,22 @@ function ReasonerTableSkeleton() {
         <table className="w-full">
           <thead className="bg-muted border-b border-border">
             <tr>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Name
               </th>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Node
               </th>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Status
               </th>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Performance
               </th>
-              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-left py-2 px-3 text-xs font-medium text-muted-foreground">
                 Updated
               </th>
-              <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              <th className="text-right py-2 px-3 text-xs font-medium text-muted-foreground">
                 Actions
               </th>
             </tr>

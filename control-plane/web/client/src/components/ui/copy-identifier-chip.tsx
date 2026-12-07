@@ -50,7 +50,7 @@ export function CopyIdentifierChip({
     if (!noValueMessage) return null;
     return (
       <span
-        className="text-micro text-muted-foreground/70"
+        className="text-meta text-faint"
         title={noValueTitle}
       >
         {noValueMessage}
@@ -66,19 +66,19 @@ export function CopyIdentifierChip({
   return (
     <div
       className={cn(
-        "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border border-border/50 bg-muted/30 pl-2 pr-0.5",
+        "group/id inline-flex h-6 max-w-full items-center gap-1 rounded-md pl-1.5 pr-0.5 transition-colors duration-fill ease-lang hover:bg-accent",
         !label && "pl-1.5",
         className
       )}
       title={titleText}
     >
       {label ? (
-        <span className="shrink-0 select-none text-micro font-semibold uppercase tracking-wider text-muted-foreground/75">
+        <span className="shrink-0 select-none text-meta text-muted-foreground">
           {label}
         </span>
       ) : null}
       <span
-        className="min-w-0 truncate font-mono text-xs font-medium tabular-nums leading-none text-foreground/90"
+        className="min-w-0 truncate font-mono text-meta leading-none text-ink-2"
         title={value}
       >
         {idDisplay}
@@ -90,7 +90,7 @@ export function CopyIdentifierChip({
         variant="ghost"
         size="icon"
         title={value}
-        className="h-6 w-6 shrink-0 rounded-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground [&_svg]:size-3.5"
+        className="size-5 shrink-0 rounded-md text-faint hover:bg-press hover:text-foreground group-hover/id:text-muted-foreground [&_svg]:size-3"
       />
     </div>
   );

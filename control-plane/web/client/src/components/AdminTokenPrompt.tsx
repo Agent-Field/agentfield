@@ -1,30 +1,29 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { useAuth } from "../contexts/AuthContext";
-import { HintIcon } from "@/components/authorization/HintIcon";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { TooltipProvider } from "@/components/ui/tooltip";
 
 /**
- * Inline prompt shown on admin pages for managing the admin token.
- * Shows a form when no token is set, or a compact status bar with
- * change/clear actions when a token is active. Callers decide when to
- * render it — only when the server actually enforces an admin token
- * (or one is already stored and should be clearable).
+ * The admin token form. With no token saved: a password field and Save. With one saved: a quiet line saying so,
+ * and Change and Clear. Callers place it (the Access page puts it in a dialog, and in the Rules section when rules
+ * cannot load without it).
  */
-export function AdminTokenPrompt({ onTokenSet }: { onTokenSet?: () => void }) {
+export function AdminTokenPrompt({ onTokenSet, autoFocus }: { onTokenSet?: () => void; autoFocus?: boolean }) {
   const { adminToken, setAdminToken } = useAuth();
   const [inputToken, setInputToken] = useState("");
   const [editing, setEditing] = useState(false);
+  const [hint, setHint] = useState<string | null>(null);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!inputToken.trim()) return;
+    if (!inputToken.trim()) {
+      setHint("Paste the token first.");
+      return;
+    }
     setAdminToken(inputToken.trim());
     setInputToken("");
     setEditing(false);
+    setHint(null);
     onTokenSet?.();
   };
 
@@ -34,63 +33,65 @@ export function AdminTokenPrompt({ onTokenSet }: { onTokenSet?: () => void }) {
     setEditing(false);
   };
 
-  // Token is set — show compact status with change/clear actions
   if (adminToken && !editing) {
     return (
-      <TooltipProvider delayDuration={200}>
-      <div className="flex items-center gap-3 text-sm text-muted-foreground px-1 py-1.5">
-        <span className="inline-flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-green-500" />
+      <div className="flex flex-wrap items-center gap-2 text-body text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="size-1.5 rounded-full bg-ok" />
           Admin token saved in this browser
-          <HintIcon label="About the admin token">
-            Matches server <code className="font-mono">admin_token</code> or env. Not Settings.
-          </HintIcon>
         </span>
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => setEditing(true)}>
-          Change
-        </Button>
-        <Button variant="ghost" size="sm" className="h-6 px-2 text-xs text-muted-foreground" onClick={handleClear}>
-          Clear
-        </Button>
+        <span className="ml-auto flex items-center gap-1">
+          <button type="button" className="af-btn" data-size="sm" onClick={() => setEditing(true)}>
+            Change
+          </button>
+          <button type="button" className="af-btn" data-size="sm" onClick={handleClear}>
+            Clear
+          </button>
+        </span>
       </div>
-      </TooltipProvider>
     );
   }
 
-  // No token or editing — show the input form
   return (
-    <TooltipProvider delayDuration={200}>
-    <Alert className="border-amber-500/30 bg-amber-500/5">
-      <AlertDescription className="space-y-3">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <span className="inline-flex items-center gap-1 text-sm font-medium text-amber-700 dark:text-amber-500 shrink-0">
-            Admin token
-            <HintIcon label="About the admin token">
-              Must match server <code className="font-mono">admin_token</code> or{" "}
-              <code className="font-mono">AGENTFIELD_AUTHORIZATION_ADMIN_TOKEN</code>. This browser only.
-            </HintIcon>
-          </span>
-          <form onSubmit={handleSubmit} className="flex flex-1 flex-wrap items-center gap-2">
-            <Input
-              type="password"
-              value={inputToken}
-              onChange={(e) => setInputToken(e.target.value)}
-              placeholder="Same value as on the server"
-              className="h-8 max-w-xs"
-              autoFocus={editing}
-            />
-            <Button type="submit" size="sm" className="h-8" disabled={!inputToken.trim()}>
-              Save in browser
-            </Button>
-            {editing && (
-              <Button type="button" variant="ghost" size="sm" className="h-8" onClick={() => setEditing(false)}>
-                Cancel
-              </Button>
-            )}
-          </form>
-        </div>
-      </AlertDescription>
-    </Alert>
-    </TooltipProvider>
+    <form onSubmit={handleSubmit} className="flex flex-col gap-1.5">
+      <label htmlFor="admin-token" className="af-label">
+        Admin token
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          id="admin-token"
+          type="password"
+          autoComplete="off"
+          value={inputToken}
+          onChange={(e) => {
+            setInputToken(e.target.value);
+            if (hint) setHint(null);
+          }}
+          placeholder="Same value as on the server"
+          className="h-8 min-w-0 flex-1"
+          autoFocus={autoFocus || editing}
+          aria-describedby={hint ? "admin-token-hint" : undefined}
+        />
+        {editing && (
+          <button type="button" className="af-btn" data-size="sm" onClick={() => setEditing(false)}>
+            Cancel
+          </button>
+        )}
+        <button
+          type="submit"
+          className="af-btn"
+          data-variant="primary"
+          data-size="sm"
+          aria-disabled={!inputToken.trim() || undefined}
+        >
+          Save
+        </button>
+      </div>
+      {hint ? (
+        <p id="admin-token-hint" role="status" className="m-0 text-meta text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
+    </form>
   );
 }

@@ -189,7 +189,7 @@ export const HoverDetailPanel = memo(({ node, position, visible }: HoverDetailPa
               showTooltip={false}
             />
             {external && (
-              <div className="mt-2 inline-flex max-w-full items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-nano font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-300">
+              <div className="mt-2 inline-flex max-w-full items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-nano font-semibold text-sky-700 dark:text-sky-300">
                 <Network className="size-2.5 shrink-0" />
                 <span className="truncate">
                   {external.provider ? `External · ${external.provider}` : "External capability"}

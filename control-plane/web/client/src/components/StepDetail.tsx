@@ -1,3 +1,4 @@
+import { authHeaders } from "@/services/api";
 import { useState, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from 'react-router';
@@ -33,12 +34,13 @@ import {
 } from "@/components/ui/tooltip";
 import { Copy, Check, ShieldAlert, RefreshCw, Terminal, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { normalizeExecutionStatus } from "@/utils/status";
 import { retryExecutionWebhook } from "@/services/executionsApi";
-import { formatDuration } from "./RunTrace";
 import { JsonHighlightedPre } from "@/components/ui/json-syntax-highlight";
 import { StepProvenanceCard } from "@/components/StepProvenanceCard";
 import { getExecutionErrorCategoryMeta } from "@/utils/executionErrorCategory";
 import type { WorkflowDAGExternal } from "@/types/workflows";
+import { formatDuration } from "@/utils/duration";
 
 // ─── cURL snippet: copy + minimal info (hover) ────────────────────────────────
 
@@ -249,7 +251,7 @@ export function StepDetail({ executionId }: { executionId: string }) {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-API-Key": localStorage.getItem("agentfield_api_key") ?? "",
+            ...authHeaders(),
           },
           body: JSON.stringify({
             requestId: execution.approval_request_id,
@@ -451,7 +453,7 @@ export function StepDetail({ executionId }: { executionId: string }) {
                 {external.provider && (
                   <Badge
                     variant="outline"
-                    className="h-5 max-w-[12rem] truncate border-sky-500/30 bg-sky-500/10 px-1.5 text-micro uppercase tracking-wide text-sky-700 dark:text-sky-300"
+                    className="h-5 max-w-[12rem] truncate border-sky-500/30 bg-sky-500/10 px-1.5 text-micro text-sky-700 dark:text-sky-300"
                     title={external.provider}
                   >
                     {external.provider}
@@ -506,8 +508,20 @@ export function StepDetail({ executionId }: { executionId: string }) {
 
         {/* Error above input so failures are visible before scrolling past payload */}
         {hasError ? (
-          <div className="rounded-md bg-destructive/10 border border-destructive/20 p-3">
-            <p className="text-xs font-medium text-destructive">Error</p>
+          <div
+            className={cn(
+              "rounded-panel p-3",
+              normalizeExecutionStatus(execution.status) === "timeout" ? "bg-status-warning/[0.08]" : "bg-status-error/[0.07]",
+            )}
+          >
+            <p
+              className={cn(
+                "text-meta font-medium",
+                normalizeExecutionStatus(execution.status) === "timeout" ? "text-status-warning" : "text-status-error",
+              )}
+            >
+              {normalizeExecutionStatus(execution.status) === "timeout" ? "Timed out" : "Error"}
+            </p>
             {errorCategoryMeta ? (
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Badge

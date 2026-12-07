@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { statusGlyph } from "@/components/kit/StatusMark";
 import {
   getLifecycleLabel,
   getLifecycleTheme,
@@ -19,13 +20,13 @@ const DOT_SIZE: Record<StatusSize, string> = {
 };
 
 const ICON_SIZE: Record<StatusSize, string> = {
-  sm: "size-3",
+  sm: "size-3.5",
   md: "size-3.5",
   lg: "size-4",
 };
 
 const TEXT_SIZE: Record<StatusSize, string> = {
-  sm: "text-[11px]",
+  sm: "text-nano",
   md: "text-xs",
   lg: "text-sm",
 };
@@ -105,22 +106,17 @@ export function StatusIcon({
   size = "sm",
   className,
 }: StatusIconProps) {
+  // One glyph set for every surface: the kit's StatusMark decides shape and ink.
   const normalized = normalizeExecutionStatus(status);
-  const theme = getStatusTheme(normalized);
-  const Icon = theme.icon;
-  const isLive = theme.motion === "live";
+  // The raw value, so a display status (succeeded_with_blocks) keeps its own glyph.
+  const { icon: Icon, ink, strokeWidth, spins } = statusGlyph(status);
 
   return (
     <Icon
       aria-hidden
       data-status={normalized}
-      className={cn(
-        ICON_SIZE[size],
-        theme.iconClass,
-        isLive && "motion-safe:animate-spin",
-        className,
-      )}
-      style={isLive ? { animationDuration: "2.5s" } : undefined}
+      strokeWidth={strokeWidth}
+      className={cn(ICON_SIZE[size], ink, spins && "motion-safe:animate-spin [animation-duration:1.6s]", className)}
     />
   );
 }

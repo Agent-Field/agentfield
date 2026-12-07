@@ -91,6 +91,32 @@ function statusVariant(
   return "secondary";
 }
 
+/**
+ * A stored run's input is the whole execute request body, so it arrives as
+ * `{"input": {...}}`. The box holds what goes INSIDE `input`; sending the
+ * envelope again would hand the reasoner `input.input` and every required
+ * field would be missing. Strings are parsed first so a pasted body is
+ * unwrapped too.
+ */
+function stripInputEnvelope(value: unknown): unknown {
+  let v = value;
+  if (typeof v === "string") {
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return value;
+    }
+  }
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    const keys = Object.keys(v as Record<string, unknown>);
+    const inner = (v as Record<string, unknown>).input;
+    if (keys.length === 1 && keys[0] === "input" && inner && typeof inner === "object" && !Array.isArray(inner)) {
+      return inner;
+    }
+  }
+  return v;
+}
+
 function buildCurlCommand(
   target: string,
   input: string,
@@ -162,9 +188,10 @@ export function PlaygroundPage() {
   const [input, setInput] = useState(() => {
     if (replayInput != null) {
       try {
-        return typeof replayInput === "string"
-          ? replayInput
-          : JSON.stringify(replayInput, null, 2);
+        const unwrapped = stripInputEnvelope(replayInput);
+        return typeof unwrapped === "string"
+          ? unwrapped
+          : JSON.stringify(unwrapped, null, 2);
       } catch {
         return "{}";
       }
@@ -376,12 +403,15 @@ export function PlaygroundPage() {
 
     try {
       const data = await reasonersApi.executeReasoner(selectedId, {
-        input: parsed as Record<string, unknown>,
+        input: stripInputEnvelope(parsed) as Record<string, unknown>,
       });
       setResult(data.result ?? data);
+      // "View run" opens /runs/:runId, which is keyed by the run, not by the
+      // execution; an execution id there is a 404.
       const runId =
-        (data as any).execution_id ??
         (data as any).run_id ??
+        (data as any).workflow_id ??
+        (data as any).execution_id ??
         null;
       setLastRunId(runId);
       setResultStatus((data as any).status ?? "succeeded");
@@ -493,7 +523,7 @@ export function PlaygroundPage() {
   function handleLoadInput(run: RecentRun) {
     if (run.input_data !== undefined && run.input_data !== null) {
       try {
-        setInput(JSON.stringify(run.input_data, null, 2));
+        setInput(JSON.stringify(stripInputEnvelope(run.input_data), null, 2));
         setInputError(null);
       } catch {
         // ignore
@@ -539,7 +569,7 @@ export function PlaygroundPage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Card className="flex flex-col">
             <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              <CardTitle className="text-sm font-semibold text-muted-foreground">
                 Session
               </CardTitle>
             </CardHeader>
@@ -641,7 +671,7 @@ export function PlaygroundPage() {
 
           <Card className="flex flex-col">
             <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              <CardTitle className="text-sm font-semibold text-muted-foreground">
                 Tool Call
               </CardTitle>
             </CardHeader>
@@ -772,7 +802,7 @@ export function PlaygroundPage() {
           <CardHeader className="pb-3">
             <label
               htmlFor="playground-input"
-              className="text-sm font-semibold uppercase tracking-wider text-muted-foreground leading-none"
+              className="text-sm font-semibold text-muted-foreground leading-none"
             >
               Input
             </label>
@@ -820,7 +850,7 @@ export function PlaygroundPage() {
                     <div className="mt-2 space-y-2">
                       {selectedReasoner.input_schema && (
                         <div>
-                          <p className="text-micro font-medium text-muted-foreground uppercase tracking-wider mb-1">
+                          <p className="text-micro font-medium text-muted-foreground mb-1">
                             Input Schema
                           </p>
                           <JsonHighlightedPre
@@ -831,7 +861,7 @@ export function PlaygroundPage() {
                       )}
                       {selectedReasoner.output_schema && (
                         <div>
-                          <p className="text-micro font-medium text-muted-foreground uppercase tracking-wider mb-1">
+                          <p className="text-micro font-medium text-muted-foreground mb-1">
                             Output Schema
                           </p>
                           <JsonHighlightedPre
@@ -913,7 +943,7 @@ export function PlaygroundPage() {
         <Card className="flex flex-col">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
-              <CardTitle className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              <CardTitle className="text-sm font-semibold text-muted-foreground">
                 Result
               </CardTitle>
               {normalizedResultStatus && !executing && (
@@ -988,7 +1018,7 @@ export function PlaygroundPage() {
         <>
           <Separator />
           <div className="space-y-3">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+            <h2 className="text-sm font-semibold text-muted-foreground">
               Recent Runs of this Reasoner
             </h2>
 

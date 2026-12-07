@@ -217,6 +217,9 @@ function transformExecutionDetailsResponse(raw: any): WorkflowExecution {
     target_did: raw.target_did ?? undefined,
     input_hash: raw.input_hash ?? undefined,
     output_hash: raw.output_hash ?? undefined,
+    cost: typeof raw.cost === "number" ? raw.cost : undefined,
+    total_tokens: typeof raw.total_tokens === "number" ? raw.total_tokens : undefined,
+    instance_id: raw.instance_id || undefined,
   };
 }
 

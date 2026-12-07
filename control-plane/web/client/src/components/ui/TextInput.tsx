@@ -58,10 +58,10 @@ export const TextInput = React.forwardRef<HTMLInputElement, TextInputProps>(
           ref={forwardedRef}
           aria-describedby={describedBy}
           className={cn(
-            "h-9 rounded-md border border-border bg-muted px-3 text-sm text-foreground shadow-sm transition-colors",
-            "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0",
-            "disabled:cursor-not-allowed disabled:opacity-60",
-            errorText && "border-status-error focus-visible:ring-status-error",
+            "h-9 rounded-lg border-0 bg-field px-3 text-body text-foreground transition-colors duration-fill",
+            "focus-visible:outline-none focus:bg-card focus:shadow-[0_0_0_1px_hsl(var(--line-strong))]",
+            "disabled:cursor-default disabled:text-faint",
+            errorText && "border border-status-error",
             className
           )}
           {...props}

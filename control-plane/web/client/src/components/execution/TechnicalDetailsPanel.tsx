@@ -18,7 +18,7 @@ function DetailItem({ label, value }: DetailItemProps) {
 
   return (
     <div className="space-y-1">
-      <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+      <div className="text-xs font-medium text-muted-foreground">
         {label}
       </div>
       <div className={`text-sm break-all ${isId ? 'font-mono' : ''} text-foreground`}>

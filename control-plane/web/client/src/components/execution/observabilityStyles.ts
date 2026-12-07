@@ -13,19 +13,19 @@ export const observabilityStyles = {
     "mb-3 flex flex-col gap-2 border-b border-border/60 pb-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between",
   summaryFilters: "flex flex-wrap items-center gap-2",
   summaryStats: "flex flex-wrap items-center gap-2",
-  helperText: "text-[11px] text-muted-foreground",
+  helperText: "text-nano text-muted-foreground",
   scrollArea: "pr-3",
   structuredList: "overflow-hidden rounded-xl border border-border/70 bg-background/95",
   structuredRow: "border-b border-border/60 last:border-b-0",
   structuredRowInner: "px-3 py-2",
   structuredTimestamp:
-    "min-w-[5.5rem] pt-0.5 font-mono text-[11px] text-muted-foreground",
+    "min-w-[5.5rem] pt-0.5 font-mono text-nano text-muted-foreground",
   structuredMessageRow: "flex min-w-0 flex-wrap items-center gap-2",
   structuredMessage: "min-w-0 flex-1 truncate text-sm text-foreground",
   structuredMeta:
-    "mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground",
+    "mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-nano text-muted-foreground",
   detailTrigger:
-    "group inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground",
+    "group inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-nano text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground",
   detailPanel: "mt-2 overflow-hidden rounded-lg border border-border/60 bg-muted/10",
   emptyState:
     "flex min-h-[16rem] items-center justify-center rounded-lg border border-dashed border-border/70 bg-background/80 px-6 text-center text-sm text-muted-foreground",
@@ -35,7 +35,7 @@ export const observabilityStyles = {
   processActions: "flex w-full min-w-0 flex-col gap-2 lg:w-auto lg:shrink-0 lg:max-w-full",
   processContent: "space-y-3 px-4 pb-4 pt-0 sm:px-6 sm:pb-5",
   processScroll: "h-[min(420px,50vh)] w-full rounded-md border border-border/80 bg-muted/20",
-  processScrollInner: "p-1.5 text-[10px] leading-tight sm:text-[11px]",
+  processScrollInner: "p-1.5 text-nano leading-tight",
   processRow:
     "grid grid-cols-1 items-start gap-x-2 gap-y-1 border-b border-border/30 py-1 last:border-b-0 sm:grid-cols-[9rem_min-content_minmax(0,1fr)] sm:gap-y-0 sm:py-0.5",
   processStructuredRow:

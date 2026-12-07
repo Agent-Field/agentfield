@@ -17,25 +17,25 @@ interface MetricCardProps {
 
 const sizeConfig = {
   sm: {
-    container: "h-20",
+    container: "min-h-20",
     padding: "p-3",
-    labelText: "text-xs font-medium text-muted-foreground uppercase tracking-wider tracking-wider",
+    labelText: "text-xs font-medium text-muted-foreground tracking-wider",
     valueText: "text-base font-semibold leading-none",
     deltaText: "text-sm text-muted-foreground mt-1",
     icon: "h-3 w-3"
   },
   md: {
-    container: "h-24",
+    container: "min-h-24",
     padding: "p-4",
-    labelText: "text-xs font-medium text-muted-foreground uppercase tracking-wider tracking-wider",
+    labelText: "text-xs font-medium text-muted-foreground tracking-wider",
     valueText: "text-xl font-semibold leading-none",
     deltaText: "text-sm text-muted-foreground mt-1",
     icon: "h-3.5 w-3.5"
   },
   lg: {
-    container: "h-32",
+    container: "min-h-32",
     padding: "p-6",
-    labelText: "text-xs font-medium text-muted-foreground uppercase tracking-wider tracking-wide",
+    labelText: "text-xs font-medium text-muted-foreground tracking-wide",
     valueText: "text-2xl font-semibold tracking-tight leading-none",
     deltaText: "text-sm text-muted-foreground mt-2",
     icon: "h-4 w-4"

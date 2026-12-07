@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { RunTrace, buildTraceTree, formatDuration, type TraceTreeNode } from "@/components/RunTrace";
+import { RunTrace, buildTraceTree, type TraceTreeNode } from "@/components/RunTrace";
 import type { WorkflowDAGLightweightNode } from "@/types/workflows";
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -57,15 +57,6 @@ describe("RunTrace helpers", () => {
 
     expect(tree?.execution_id).toBe("exec-root");
     expect(tree?.children.map((child) => child.execution_id)).toEqual(["exec-child", "exec-orphan"]);
-  });
-
-  it("formats durations across milliseconds, seconds, minutes, hours, and days", () => {
-    expect(formatDuration(undefined)).toBe("—");
-    expect(formatDuration(450)).toBe("450ms");
-    expect(formatDuration(1500)).toBe("1.5s");
-    expect(formatDuration(61000)).toBe("1m 1s");
-    expect(formatDuration(3_780_000)).toBe("1h 3m");
-    expect(formatDuration(93_600_000)).toBe("1d 2h");
   });
 });
 
@@ -140,7 +131,7 @@ describe("RunTrace", () => {
     );
     expect(screen.getByText("+0:01")).toBeInTheDocument();
     expect(screen.getByText("+1:02:03")).toBeInTheDocument();
-    expect(screen.getByText("10m 0s")).toBeInTheDocument();
+    expect(screen.getByText("10m")).toBeInTheDocument();
     expect(screen.getByText("2.0s")).toBeInTheDocument();
     expect(screen.getByText("3.0s")).toBeInTheDocument();
     expect(screen.getByText("—")).toBeInTheDocument();

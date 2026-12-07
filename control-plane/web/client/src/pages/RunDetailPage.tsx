@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useParams, useNavigate, Link } from 'react-router';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router';
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useRunDAG,
@@ -12,7 +12,6 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Activity,
   BadgeCheck,
@@ -75,21 +74,21 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { statusTone } from "@/lib/theme";
-import {
-  RunTrace,
-  buildTraceTree,
-  formatDuration,
-} from "@/components/RunTrace";
 import { SourceIcon } from "@/components/triggers/SourceIcon";
-import { ArrowUpRight, RadioTower } from "@/components/ui/icon-bridge";
-import { StepDetail } from "@/components/StepDetail";
-import { WorkflowDAGViewer } from "@/components/WorkflowDAG";
-import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { ExecutionObservabilityPanel } from "@/components/execution";
+import { StatusChip } from "@/components/kit/StatusChip";
+import { NodeAvatar } from "@/components/kit/NodeAvatar";
+import { IconCount } from "@/components/kit/Kit";
+import { CalendarClock, ListTree, Timer } from "lucide-react";
+import { ArrowUpRight } from "@/components/ui/icon-bridge";
 import { normalizeExecutionStatus, isTerminalStatus } from "@/utils/status";
 import { safeExternalUrl } from "@/utils/safeExternalUrl";
-import { StatusPill } from "@/components/ui/status-pill";
 import { VCChainVerifiabilityWarning } from "@/components/vc/VCChainVerifiabilityWarning";
+import { RunCallsView } from "@/components/runDetail/RunCallsView";
+import { CallDetail, type CallActions } from "@/components/runDetail/CallDetail";
+import { RunCauseLine, causeShowsError, showRunError } from "@/components/runDetail/RunCauseLine";
+import { BlockedChip } from "@/components/runDetail/CallDetail";
+import { buildTrace, findCause, indexRefusals, type CallNode, type Refusal } from "@/components/runDetail/traceModel";
+import { fetchRunAccessDecisions } from "@/services/runLogApi";
 import type {
   TriggerInfo,
   WebhookFailurePreview,
@@ -97,7 +96,6 @@ import type {
   WorkflowDAGLightweightNode,
   WorkflowDAGLightweightResponse,
 } from "@/types/workflows";
-import type { WorkflowExecution } from "@/types/executions";
 import {
   retryExecutionWebhook,
   getExecutionDetails,
@@ -106,15 +104,12 @@ import {
   downloadWorkflowShareFile,
   downloadWorkflowVCAuditFile,
   getWorkflowVCChain,
+  getWorkflowVCChainSummary,
 } from "@/services/vcApi";
+import { formatDuration } from "@/utils/duration";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function computeMaxDuration(timeline: WorkflowDAGLightweightNode[]): number {
-  if (!timeline || timeline.length === 0) return 1;
-  const max = Math.max(...timeline.map((n) => n.duration_ms ?? 0));
-  return Math.max(max, 1);
-}
 
 /** Compact display for long session/actor strings in the meta row. */
 function truncateEnd(s: string, max: number): string {
@@ -202,70 +197,6 @@ function deriveRunParticipants(dag: WorkflowDAGLightweightResponse): {
   return { ids: [...reasoners].sort(), source: "reasoner" };
 }
 
-function RunContextNodesCard({
-  participantIds,
-  source,
-}: {
-  participantIds: string[];
-  source: "api_agent" | "timeline_agent" | "reasoner";
-}) {
-  const hasIds = participantIds.length > 0;
-  const heading = source === "reasoner" ? "Reasoners" : "Nodes";
-  const hint =
-    source === "reasoner"
-      ? "These are distinct reasoner IDs from the run timeline. Stored executions had no agent_node_id, so the graph labels steps by reasoner — same data as the graph."
-      : source === "timeline_agent"
-        ? "Distinct agent node IDs taken from the run timeline (execution records had no agent_node_id in the roll-up field)."
-        : "Distinct agent node IDs for this run from the server. Select a step for that step's payload and detail.";
-  return (
-    <Card
-      className={cn(
-        "min-w-0 border-border/80 shadow-none",
-        !hasIds && "border-dashed border-border/50 bg-muted/15",
-      )}
-    >
-      <CardContent className="p-3">
-        <div className="mb-2 flex items-center gap-0.5">
-          <p className="text-micro font-medium uppercase tracking-wide text-muted-foreground">
-            {heading}
-          </p>
-          <RunContextHint label={`About ${heading.toLowerCase()} on this run`}>
-            {hint}
-          </RunContextHint>
-        </div>
-        {hasIds ? (
-          <div className="flex flex-wrap gap-1.5">
-            {participantIds.map((id) => (
-              <Badge
-                key={id}
-                variant="secondary"
-                className="max-w-full truncate font-mono text-micro font-normal"
-                title={id}
-              >
-                {id}
-              </Badge>
-            ))}
-          </div>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            No agent or reasoner identifiers on this run.
-          </p>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-/**
- * Run-level webhook roll-up.
- *
- * One card, two sections:
- *   - Inbound: did a webhook (or schedule) trigger this run?
- *   - Outbound: did this run register HTTP callbacks, and did any fail?
- *
- * Operators care about both directions — separating them into two cards
- * created visual noise when one side was always empty for a given run.
- */
 function RunContextWebhooksCard({
   trigger,
   summary,
@@ -337,7 +268,7 @@ function RunContextWebhooksCard({
         <div
           className={cn("flex items-center gap-0.5", empty ? "mb-0.5" : "mb-2")}
         >
-          <p className="text-micro font-medium uppercase tracking-wide text-muted-foreground">
+          <p className="text-micro font-medium text-muted-foreground">
             Webhooks
           </p>
           <RunContextHint label="About run-level webhook summary">
@@ -350,7 +281,7 @@ function RunContextWebhooksCard({
 
         {/* INBOUND */}
         <div className="mb-2">
-          <p className="mb-1 text-micro uppercase tracking-wider text-muted-foreground/75">
+          <p className="mb-1 text-micro text-muted-foreground/75">
             Inbound
           </p>
           {trigger ? (
@@ -396,7 +327,7 @@ function RunContextWebhooksCard({
             outboundEmpty && "border-dashed",
           )}
         >
-          <p className="mb-1 text-micro uppercase tracking-wider text-muted-foreground/75">
+          <p className="mb-1 text-micro text-muted-foreground/75">
             Outbound
           </p>
           {outboundEmpty ? (
@@ -423,7 +354,7 @@ function RunContextWebhooksCard({
         {failures.length > 0 ? (
           <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-micro font-medium uppercase tracking-wide text-muted-foreground">
+              <p className="text-micro font-medium text-muted-foreground">
                 Failed deliveries
               </p>
               {failures.length > 1 ? (
@@ -432,7 +363,7 @@ function RunContextWebhooksCard({
                   variant="outline"
                   size="sm"
                   className="h-6 gap-1 px-2 text-micro"
-                  disabled={retryAllBusy}
+                  aria-disabled={(retryAllBusy) || undefined}
                   onClick={() => void runRetryAll()}
                 >
                   {retryAllBusy ? (
@@ -485,7 +416,7 @@ function RunContextWebhooksCard({
                         variant="secondary"
                         size="sm"
                         className="h-6 gap-1 px-2 text-micro"
-                        disabled={busy}
+                        aria-disabled={(busy) || undefined}
                         onClick={() => void runRetry(f.execution_id)}
                       >
                         {busy ? (
@@ -526,6 +457,7 @@ function RunContextWebhooksCard({
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 
+
 export function RunDetailPage() {
   const { runId } = useParams<{ runId: string }>();
   const navigate = useNavigate();
@@ -550,10 +482,26 @@ export function RunDetailPage() {
   >(null);
 
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"trace" | "graph">("trace");
-  const [surfaceTab, setSurfaceTab] = useState<"execution" | "logs">(
-    "execution",
-  );
+  const searchRef = useRef<HTMLInputElement>(null);
+  const model = useMemo(() => buildTrace(dag?.timeline), [dag?.timeline]);
+  const cause = useMemo(() => (model ? findCause(model) : null), [model]);
+  const errorAboveId = cause && causeShowsError(cause) ? cause.node.id : null;
+
+  // Calls the access layer refused or held never become executions; their access-policy decisions name the run and
+  // the call that made them. Read by run, never guessed from error text.
+  const { data: decisionPage } = useQuery({
+    queryKey: ["run-policy-decisions", dag?.root_workflow_id],
+    queryFn: () => fetchRunAccessDecisions(dag!.root_workflow_id),
+    enabled: Boolean(dag?.root_workflow_id),
+    retry: false,
+    staleTime: 30_000,
+  });
+  const refusals = useMemo(() => (model ? indexRefusals(model, decisionPage?.items) : null), [model, decisionPage]);
+  const blocked = useMemo(() => {
+    const all: Refusal[] = [];
+    for (const list of refusals?.values() ?? []) all.push(...list);
+    return all.sort((a, b) => a.at - b.at);
+  }, [refusals]);
 
   const participants = useMemo(() => {
     if (!dag) {
@@ -564,31 +512,62 @@ export function RunDetailPage() {
 
   const workflowIdForVc = dag?.root_workflow_id || runId || "";
   const { data: vcChain } = useQuery({
-    queryKey: ["workflow-vc-chain", workflowIdForVc],
-    queryFn: () => getWorkflowVCChain(workflowIdForVc),
+    queryKey: ["workflow-vc-chain-summary", workflowIdForVc],
+    queryFn: () => getWorkflowVCChainSummary(workflowIdForVc),
     enabled: Boolean(workflowIdForVc),
     retry: false,
     staleTime: 60_000,
   });
 
-  // Auto-select root step (first in timeline)
+  // `?step=<execution_id>` arrives from links to one call (a log line, a failure group) and is
+  // kept in the URL as the person moves, so a link to a call is a copy of the address bar. It preselects once,
+  // when the run has it; with none, the call where the run went wrong is selected, else the run's first call.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedStepId = searchParams.get("step");
+  const appliedStepRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (dag?.timeline && dag.timeline.length > 0 && !selectedStepId) {
-      const root =
-        dag.timeline.find((n) => n.workflow_depth === 0) ?? dag.timeline[0];
-      setSelectedStepId(root.execution_id);
+    if (!model) return;
+    if (requestedStepId && appliedStepRef.current !== requestedStepId && model.byId.has(requestedStepId)) {
+      appliedStepRef.current = requestedStepId;
+      setSelectedStepId(requestedStepId);
+      return;
     }
-  }, [dag, selectedStepId]);
+    if (!selectedStepId || !model.byId.has(selectedStepId)) {
+      setSelectedStepId(cause?.node.id ?? model.root.id);
+    }
+  }, [model, cause, selectedStepId, requestedStepId]);
 
-  const traceTree = useMemo(() => {
-    if (!dag?.timeline) return null;
-    return buildTraceTree(dag.timeline);
-  }, [dag]);
-
-  const maxDuration = useMemo(
-    () => computeMaxDuration(dag?.timeline ?? []),
-    [dag],
+  const selectStep = useCallback(
+    (id: string) => {
+      setSelectedStepId(id);
+      appliedStepRef.current = id;
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("step", id);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
   );
+
+  // "/" finds a call and "E" steps to the cause from anywhere on the page, unless the person is typing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "/" && searchRef.current) {
+        e.preventDefault();
+        searchRef.current.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const isSingleStep = (dag?.total_nodes ?? 0) <= 1;
   const shortId = runId ? runId.substring(0, 12) : "—";
@@ -845,63 +824,6 @@ export function RunDetailPage() {
 
   const rootNode =
     dag.timeline.find((n) => n.workflow_depth === 0) ?? dag.timeline[0];
-  const rootExecution: WorkflowExecution = {
-    id: 0,
-    workflow_id: workflowIdForVc,
-    execution_id: rootNode?.execution_id ?? runId ?? "",
-    agentfield_request_id: "",
-    session_id: dag.session_id ?? undefined,
-    actor_id: dag.actor_id ?? undefined,
-    agent_node_id: rootNode?.agent_node_id ?? participants.ids[0] ?? "",
-    parent_workflow_id: undefined,
-    root_workflow_id: dag.root_workflow_id ?? runId ?? undefined,
-    workflow_depth: rootNode?.workflow_depth ?? 0,
-    reasoner_id: rootNode?.reasoner_id ?? "",
-    input_data: null,
-    output_data: null,
-    input_size: 0,
-    output_size: 0,
-    workflow_name: dag.workflow_name ?? undefined,
-    workflow_tags: [],
-    status: normalizeExecutionStatus(dag.workflow_status),
-    started_at: rootNode?.started_at ?? dag.timeline[0]?.started_at ?? "",
-    completed_at: rootNode?.completed_at ?? undefined,
-    duration_ms: rootNode?.duration_ms ?? undefined,
-    error_message: undefined,
-    retry_count: 0,
-    created_at: rootNode?.started_at ?? dag.timeline[0]?.started_at ?? "",
-    updated_at:
-      rootNode?.completed_at ??
-      rootNode?.started_at ??
-      dag.timeline[0]?.started_at ??
-      "",
-    notes: [],
-    webhook_registered: false,
-    webhook_events: [],
-  };
-  const selectedNode =
-    dag.timeline.find((node) => node.execution_id === selectedStepId) ??
-    rootNode;
-  const selectedExecution: WorkflowExecution = {
-    ...rootExecution,
-    execution_id: selectedNode?.execution_id ?? rootExecution.execution_id,
-    agent_node_id: selectedNode?.agent_node_id ?? rootExecution.agent_node_id,
-    workflow_depth:
-      selectedNode?.workflow_depth ?? rootExecution.workflow_depth,
-    reasoner_id: selectedNode?.reasoner_id ?? rootExecution.reasoner_id,
-    status: normalizeExecutionStatus(
-      selectedNode?.status ?? dag.workflow_status,
-    ),
-    started_at: selectedNode?.started_at ?? rootExecution.started_at,
-    completed_at: selectedNode?.completed_at ?? rootExecution.completed_at,
-    duration_ms: selectedNode?.duration_ms ?? rootExecution.duration_ms,
-    created_at: selectedNode?.started_at ?? rootExecution.created_at,
-    updated_at:
-      selectedNode?.completed_at ??
-      selectedNode?.started_at ??
-      rootExecution.updated_at,
-  };
-
   const workflowId = dag.root_workflow_id || runId || "";
 
   const serverWorkflowIssuerDid =
@@ -911,76 +833,48 @@ export function RunDetailPage() {
 
   const runTitle = dag.run_metadata?.display_name?.trim() || dag.workflow_name?.trim() || rootNode?.reasoner_id || "Run";
   const runTitleDisplay = truncateEnd(runTitle, RUN_DETAIL_TITLE_MAX_CHARS);
+  const runStatus = normalizeExecutionStatus(dag.workflow_status);
 
-  const metaParts: string[] = [];
-  if (dag.workflow_name?.trim() && rootNode?.reasoner_id) {
-    metaParts.push(rootNode.reasoner_id);
-  }
-  metaParts.push(
-    `${dag.total_nodes} ${dag.total_nodes === 1 ? "step" : "steps"}`,
-  );
-  if (rootNode?.duration_ms != null) {
-    metaParts.push(formatDuration(rootNode.duration_ms));
-  }
-  if (dag.max_depth > 0) {
-    metaParts.push(`Depth ${dag.max_depth}`);
-  }
+  // The meta line: the run's status, then its size and time, each said once. Depth is drawn by the call tree's
+  // indentation and is not repeated here.
+  const callCount = model?.size ?? dag.total_nodes;
+  const rootReasonerNote =
+    dag.workflow_name?.trim() && rootNode?.reasoner_id && rootNode.reasoner_id !== runTitle ? rootNode.reasoner_id : null;
+  const startedLabel = model
+    ? new Date(model.startMs).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+    : null;
 
   const sessionTrim = dag.session_id?.trim();
   const actorTrim = dag.actor_id?.trim();
 
+  const callActions: CallActions = {
+    onReplay: (node: CallNode, input: unknown) =>
+      navigate(`/playground/${node.step.agent_node_id}.${node.step.reasoner_id}`, { state: { replayInput: input } }),
+    onRestartFrom: (node: CallNode) => void handleRestartWorkflowFromNode({ execution_id: node.id, reasoner_id: node.step.reasoner_id }),
+    onRerunOnly: (node: CallNode) => void handleRerunNodeOnly({ execution_id: node.id, reasoner_id: node.step.reasoner_id }),
+    onFork: (node: CallNode) => {
+      setForkExecutionId(node.id);
+      setForkDialogOpen(true);
+    },
+  };
+
   return (
     <div className="flex min-w-0 flex-col h-[calc(100vh-8rem)] max-w-full overflow-hidden">
-      {/* ─── Header ─────────────────────────────────────────────────────── */}
-      <div className="mb-3 flex min-w-0 flex-shrink-0 flex-col gap-2 border-b border-border/50 pb-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-        <div className="min-w-0 flex-1 space-y-1.5">
+      {/* ─── Header: what ran, how it ended, and where it went wrong ─────── */}
+      <header className="mb-3 flex min-w-0 flex-shrink-0 flex-col gap-1.5 pt-4">
+        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
             <h1
-              className="min-w-0 text-base font-semibold leading-snug tracking-tight text-foreground sm:text-lg"
+              className="af-title min-w-0"
               title={runTitle !== runTitleDisplay ? runTitle : undefined}
             >
               {runTitleDisplay}
             </h1>
-            {runId ? (
-              <CopyIdentifierChip
-                label="Run"
-                value={runId}
-                tooltip="Copy run ID"
-                idTailVisible={6}
-              />
-            ) : null}
-            <CopyIdentifierChip
-              label="Identity"
-              value={serverWorkflowIssuerDid}
-              tooltip="Copy workflow issuer DID"
-              noValueMessage="No issuer DID"
-              noValueTitle="Verifiable credentials disabled or issuer DID not yet issued"
-              idTailVisible={8}
-            />
-            {(() => {
-              const rootNodeForBadge =
-                dag.timeline.find((n) => n.workflow_depth === 0) ??
-                dag.timeline[0];
-              const effective = normalizeExecutionStatus(
-                rootNodeForBadge?.status ?? dag.workflow_status,
-              );
-              return (
-                <StatusPill
-                  status={effective}
-                  size="md"
-                  className="shrink-0 shadow-xs"
-                />
-              );
-            })()}
             {golden ? (
               <Badge
                 variant="metadata"
                 size="sm"
-                className={cn(
-                  "shrink-0 gap-1",
-                  statusTone.warning.fg,
-                  statusTone.warning.border,
-                )}
+                className="af-chip shrink-0 gap-1 text-gold-ink"
                 title={golden.name || "Golden run"}
                 showIcon={false}
               >
@@ -994,106 +888,47 @@ export function RunDetailPage() {
             {lineage?.source_run_id ? (
               <Link
                 to={`/runs/${encodeURIComponent(lineage.source_run_id)}`}
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 text-micro font-medium transition-colors",
-                  "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
-                  statusTone.info.border,
-                )}
+                className="af-chip shrink-0"
                 title={`Source run ${lineage.source_run_id}`}
               >
-                <GitBranch
-                  className={cn("size-3", statusTone.info.accent)}
-                  aria-hidden
-                />
+                <GitBranch aria-hidden />
                 {lineage.kind === "fork" ? "Forked" : "Restarted"}
               </Link>
             ) : null}
+            {lineage?.restarted_as?.run_id ? (
+              <Link
+                to={`/runs/${encodeURIComponent(lineage.restarted_as.run_id)}`}
+                className="af-chip shrink-0"
+                title={`Restarted as ${lineage.restarted_as.run_id}`}
+              >
+                <RotateCcw aria-hidden />
+                Restarted as
+              </Link>
+            ) : null}
             {dag.run_metadata?.labels?.slice(0, 3).map((label) => (
-              <Badge key={label} variant="metadata" size="sm" showIcon={false}>{label}</Badge>
+              <span key={label} className="af-chip">{label}</span>
             ))}
             {(dag.run_metadata?.labels?.length ?? 0) > 3 ? (
-              <Badge variant="metadata" size="sm" showIcon={false}>+{(dag.run_metadata?.labels?.length ?? 0) - 3}</Badge>
+              <span className="af-chip">+{(dag.run_metadata?.labels?.length ?? 0) - 3}</span>
             ) : null}
             {dag.run_metadata?.links?.map((link) => {
               const href = safeExternalUrl(link.url);
               return href ? (
-                <a key={link.url} href={href} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center rounded-md border px-1.5 py-0 text-micro font-medium">
+                <a key={link.url} href={href} target="_blank" rel="noopener noreferrer" className="af-chip shrink-0 hover:bg-press">
                   {link.label || link.url}
                 </a>
               ) : null;
             })}
           </div>
 
-          {sessionTrim ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
-                <RadioTower className="size-3.5" aria-hidden />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <Badge variant="outline" size="sm" showIcon={false}>
-                    Session ingress
-                  </Badge>
-                  <span className="font-mono text-micro-plus text-foreground" title={sessionTrim}>
-                    {truncateEnd(sessionTrim, 42)}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-micro-plus text-muted-foreground">
-                  Realtime session parent · child workflow trace
-                </p>
-              </div>
-            </div>
-          ) : null}
-
-          <VCChainVerifiabilityWarning chain={vcChain} />
-
-          <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1">
-            <p className="m-0 min-w-0 flex-1 text-xs leading-snug text-muted-foreground">
-              <span>{metaParts.join(" · ")}</span>
-              {sessionTrim ? (
-                <>
-                  {" · "}
-                  <span
-                    className="font-mono text-micro-plus text-muted-foreground/90"
-                    title={sessionTrim}
-                  >
-                    Session {truncateEnd(sessionTrim, 28)}
-                  </span>
-                </>
-              ) : null}
-              {actorTrim ? (
-                <>
-                  {" · "}
-                  <span
-                    className="font-mono text-micro-plus text-muted-foreground/90"
-                    title={actorTrim}
-                  >
-                    Actor {truncateEnd(actorTrim, 24)}
-                  </span>
-                </>
-              ) : null}
-            </p>
-
-            {workflowId && workflowId !== runId ? (
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:shrink-0">
-                <CopyIdentifierChip
-                  label="Flow"
-                  value={workflowId}
-                  tooltip="Copy workflow ID"
-                />
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0 sm:pt-0.5 sm:justify-end">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0 sm:justify-end">
           {actionRootExecutionId && isTerminalStatus(dag.workflow_status) ? (
             <>
               <Button
-                variant="outline"
+                variant={["failed", "timeout"].includes(normalizeExecutionStatus(dag.workflow_status)) ? "default" : "outline"}
                 size="sm"
-                className="h-8 gap-1.5"
-                disabled={lifecycleBusy !== null}
+                className="gap-1.5"
+                aria-disabled={(lifecycleBusy !== null) || undefined}
                 onClick={() => void handleRestartFromRoot()}
               >
                 {lifecycleBusy === "restart" ? (
@@ -1106,10 +941,10 @@ export function RunDetailPage() {
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="icon"
                     className="size-8"
-                    disabled={lifecycleBusy !== null}
+                    aria-disabled={(lifecycleBusy !== null) || undefined}
                     aria-label="More restart actions"
                   >
                     <ChevronDown className="size-3.5" aria-hidden />
@@ -1173,14 +1008,13 @@ export function RunDetailPage() {
 
           {/* Replay */}
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             className="h-8 text-xs"
             onClick={async () => {
               const agentNodeId = rootNode?.agent_node_id;
               const reasonerId = rootNode?.reasoner_id;
-              const execId =
-                rootNode?.execution_id ?? selectedExecution.execution_id;
+              const execId = rootNode?.execution_id;
               const target =
                 agentNodeId && reasonerId
                   ? `${agentNodeId}.${reasonerId}`
@@ -1203,51 +1037,51 @@ export function RunDetailPage() {
             Replay
           </Button>
 
-          {/* Share run — download the self-contained offline HTML artifact */}
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 gap-1.5 px-3 shadow-sm"
-            disabled={(dag?.total_nodes ?? 0) === 0}
-            aria-label="Share this run: download a self-contained offline HTML file"
-            onClick={() => {
-              void downloadWorkflowShareFile(workflowId).catch((e) =>
-                console.error(e),
-              );
-            }}
-          >
-            <Share2
-              className="size-3.5 shrink-0 text-muted-foreground"
-              aria-hidden
-            />
-            <span className="text-xs font-medium">Share</span>
-          </Button>
 
-          {/* Export run provenance (VC chain + audit bundle) */}
+          {/* Export: the run as an offline page, or its provenance for an audit. */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
-                className="h-8 gap-1.5 px-3 shadow-sm"
-                aria-label="Export provenance: verifiable credential chain or audit JSON for this run"
+                className="h-8 gap-1.5 px-3"
+                aria-label="Share or export this run"
               >
-                <BadgeCheck
+                <Share2
                   className="size-3.5 shrink-0 text-muted-foreground"
                   aria-hidden
                 />
-                <span className="text-xs font-medium">Export provenance</span>
+                <span className="text-xs font-medium">Share</span>
                 <ChevronDown
                   className="size-3.5 shrink-0 opacity-60"
                   aria-hidden
                 />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                Provenance for this run
-              </DropdownMenuLabel>
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuItem
+                className="flex cursor-pointer flex-col items-start gap-0.5 py-2"
+                aria-disabled={((dag?.total_nodes ?? 0) === 0) || undefined}
+                onClick={() => {
+                  if ((dag?.total_nodes ?? 0) === 0) return;
+                  void downloadWorkflowShareFile(workflowId).catch((e) =>
+                    console.error(e),
+                  );
+                }}
+              >
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  <Share2 className="size-4 shrink-0" />
+                  Download as an offline page
+                </span>
+                <span className="pl-6 text-xs text-muted-foreground">
+                  {(dag?.total_nodes ?? 0) === 0 ? "Nothing to share until the run has a call" : "One HTML file anyone can open"}
+                </span>
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
+              <DropdownMenuLabel className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+                <BadgeCheck className="size-3.5" aria-hidden />
+                Provenance
+              </DropdownMenuLabel>
               <DropdownMenuItem
                 className="flex cursor-pointer flex-col items-start gap-0.5 py-2"
                 onClick={() => {
@@ -1411,10 +1245,10 @@ export function RunDetailPage() {
               <>
                 {showPause ? (
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
-                    className="h-8 gap-1.5 text-xs"
-                    disabled={busy}
+                    className="gap-1.5"
+                    aria-disabled={(busy) || undefined}
                     onClick={handlePause}
                   >
                     {lifecycleBusy === "pause" ? (
@@ -1427,10 +1261,10 @@ export function RunDetailPage() {
                 ) : null}
                 {showResume ? (
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
-                    className="h-8 gap-1.5 text-xs"
-                    disabled={busy}
+                    className="gap-1.5"
+                    aria-disabled={(busy) || undefined}
                     onClick={handleResume}
                   >
                     {lifecycleBusy === "resume" ? (
@@ -1445,8 +1279,8 @@ export function RunDetailPage() {
                   <Button
                     variant="destructive"
                     size="sm"
-                    className="h-8 gap-1.5 text-xs"
-                    disabled={busy}
+                    className="gap-1.5"
+                    aria-disabled={(busy) || undefined}
                     onClick={() => setCancelDialogOpen(true)}
                   >
                     {lifecycleBusy === "cancel" ? (
@@ -1526,7 +1360,87 @@ export function RunDetailPage() {
             );
           })()}
         </div>
-      </div>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1">
+          <div className="af-meta min-w-0 flex-1 gap-x-3">
+            {/* Status, size and time as glyphs and chips, each said once (owner, 2026-12-04: no run-on line). */}
+            <StatusChip status={runStatus} blocked={blocked.length} />
+            {/* The run's status is what its root reported; calls the access layer stopped are said beside it. */}
+            {blocked.length ? (
+              <button
+                type="button"
+                className="rounded-full focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                onClick={() => selectStep(blocked[0].callerId)}
+                title="Show the first blocked call"
+              >
+                <BlockedChip refusals={blocked} />
+              </button>
+            ) : null}
+            {rootReasonerNote ? <span translate="no">{rootReasonerNote}</span> : null}
+            <IconCount icon={ListTree} count={callCount} noun="call" className="text-meta" />
+            {model && model.agents.length > 0 ? (
+              <span className="inline-flex items-center gap-1.5" title={model.agents.join(", ")}>
+                <span className="flex -space-x-1" aria-hidden>
+                  {model.agents.slice(0, 5).map((a) => (
+                    <NodeAvatar key={a} id={a} size="xs" className="rounded-[6px] ring-2 ring-background" />
+                  ))}
+                </span>
+                <span className="af-figure">
+                  {model.agents.length === 1 ? model.agents[0] : `${model.agents.length} agent nodes`}
+                </span>
+              </span>
+            ) : null}
+            {model ? (
+              <span className="inline-flex items-center gap-1" title="Run duration">
+                <Timer aria-hidden className="size-3.5" />
+                <span className="af-figure">{formatDuration(model.endMs - model.startMs)}</span>
+              </span>
+            ) : null}
+            {startedLabel ? (
+              <span className="inline-flex items-center gap-1" title="Started">
+                <CalendarClock aria-hidden className="size-3.5" />
+                <span className="af-figure">{startedLabel}</span>
+              </span>
+            ) : null}
+            {sessionTrim ? (
+              <>
+                <span className="af-sep" aria-hidden>·</span>
+                <span className="font-mono text-meta" title={`Session ${sessionTrim}`}>
+                  Session {truncateEnd(sessionTrim, 20)}
+                </span>
+              </>
+            ) : null}
+            {actorTrim ? (
+              <>
+                <span className="af-sep" aria-hidden>·</span>
+                <span className="font-mono text-meta" title={actorTrim}>
+                  Actor {truncateEnd(actorTrim, 20)}
+                </span>
+              </>
+            ) : null}
+          </div>
+          <div className="-ml-1.5 flex min-w-0 flex-wrap items-center gap-x-1 sm:shrink-0">
+            {runId ? (
+              <CopyIdentifierChip label="Run" value={runId} tooltip="Copy run ID" idTailVisible={6} />
+            ) : null}
+            {workflowId && workflowId !== runId ? (
+              <CopyIdentifierChip label="Flow" value={workflowId} tooltip="Copy workflow ID" />
+            ) : null}
+            <CopyIdentifierChip
+              label="Identity"
+              value={serverWorkflowIssuerDid}
+              tooltip="Copy workflow issuer DID"
+              noValueMessage="No issuer DID"
+              noValueTitle="Verifiable credentials disabled or issuer DID not yet issued"
+              idTailVisible={8}
+            />
+          </div>
+        </div>
+
+        {cause ? <RunCauseLine cause={cause} onJump={selectStep} /> : null}
+        <VCChainVerifiabilityWarning chain={vcChain} />
+      </header>
 
       <Dialog
         open={forkDialogOpen}
@@ -1594,13 +1508,13 @@ export function RunDetailPage() {
                 setForkDialogOpen(false);
                 setForkExecutionId(null);
               }}
-              disabled={lifecycleBusy === "fork"}
+              aria-disabled={(lifecycleBusy === "fork") || undefined}
             >
               Cancel
             </Button>
             <Button
               onClick={() => void handleStartFork()}
-              disabled={lifecycleBusy === "fork"}
+              aria-disabled={(lifecycleBusy === "fork") || undefined}
             >
               {lifecycleBusy === "fork" ? (
                 <Activity
@@ -1655,18 +1569,17 @@ export function RunDetailPage() {
         );
       })()}
 
-      {/* Nodes + webhooks — run-level strip with empty states */}
+      {/* Nodes + webhooks — run-level strip with empty states. In the redesign the
+          agent nodes are named on the call tree itself, and webhooks show only when
+          the run has any. */}
+      {dag.trigger || (dag.webhook_summary?.steps_with_webhook ?? 0) || (dag.webhook_failures?.length ?? 0) ? (
       <TooltipProvider delayDuration={280}>
         <div className="mb-3 grid min-w-0 shrink-0 gap-3 sm:grid-cols-2">
-          <RunContextNodesCard
-            participantIds={participants.ids}
-            source={participants.source}
-          />
           <RunContextWebhooksCard
             trigger={dag.trigger}
             summary={dag.webhook_summary ?? ZERO_WEBHOOK_SUMMARY}
             failures={dag.webhook_failures ?? []}
-            onSelectStep={setSelectedStepId}
+            onSelectStep={selectStep}
             onRefetchDag={() => {
               void queryClient.invalidateQueries({
                 queryKey: ["run-dag", runId],
@@ -1676,161 +1589,45 @@ export function RunDetailPage() {
           />
         </div>
       </TooltipProvider>
+      ) : null}
 
-      <Tabs
-        value={surfaceTab}
-        onValueChange={(value) => setSurfaceTab(value as "execution" | "logs")}
-        className="flex min-h-0 flex-1 flex-col"
-      >
-        <div className="mb-3 flex min-w-0 shrink-0 items-center justify-between gap-3 border-b border-border/50 pb-3">
-          <TabsList className="h-9" aria-label="Run detail surface">
-            <TabsTrigger value="execution" className="px-4 text-sm">
-              Execution
-            </TabsTrigger>
-            <TabsTrigger value="logs" className="px-4 text-sm">
-              Logs
-            </TabsTrigger>
-          </TabsList>
-        </div>
-
-        <TabsContent
-          value="logs"
-          className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
-        >
-          {selectedExecution.execution_id ? (
-            <ExecutionObservabilityPanel
-              execution={selectedExecution}
-              relatedNodeIds={participants.ids}
-            />
-          ) : (
-            <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              <CardContent className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-                Execution logs are unavailable for this run.
-              </CardContent>
-            </Card>
-          )}
-        </TabsContent>
-
-        <TabsContent
-          value="execution"
-          className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
-        >
-          {isSingleStep ? (
-            <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col p-0">
-                {selectedStepId ? (
-                  <StepDetail executionId={selectedStepId} />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                    No step selected
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:items-stretch">
-              <Card
-                data-testid="run-detail-steps-card"
-                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:w-[420px] lg:max-w-[520px] lg:flex-none lg:shrink-0 lg:basis-[420px]"
-              >
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    Steps
-                  </span>
-                  <Tabs
-                    value={viewMode}
-                    onValueChange={(v) => setViewMode(v as "trace" | "graph")}
-                  >
-                    <TabsList className="h-8" aria-label="Trace or graph view">
-                      <TabsTrigger value="trace" className="h-7 px-3 text-xs">
-                        Trace
-                      </TabsTrigger>
-                      <TabsTrigger value="graph" className="h-7 px-3 text-xs">
-                        Graph
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                </div>
-                <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col p-0">
-                  {viewMode === "graph" ? (
-                    <div
-                      className="flex h-full min-h-[min(45vh,22rem)] min-w-0 flex-1 flex-col"
-                      style={{
-                        minHeight: "max(280px, min(45vh, 22rem))",
-                        width: "100%",
-                        flex: "1 1 0%",
-                      }}
-                    >
-                      <ErrorBoundary>
-                        <WorkflowDAGViewer
-                          key={runId}
-                          className="h-full min-h-0 flex-1"
-                          workflowId={dag.root_workflow_id || runId || ""}
-                          dagData={dag}
-                          selectedNodeIds={
-                            selectedStepId ? [selectedStepId] : undefined
-                          }
-                          onExecutionClick={(execution) =>
-                            setSelectedStepId(execution.execution_id)
-                          }
-                          onRestartWorkflowFromNode={
-                            handleRestartWorkflowFromNode
-                          }
-                          onRerunNodeOnly={handleRerunNodeOnly}
-                          onForkFromNode={(execution) => {
-                            setForkExecutionId(execution.execution_id);
-                            setForkDialogOpen(true);
-                          }}
-                        />
-                      </ErrorBoundary>
-                    </div>
-                  ) : (
-                    <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
-                      {traceTree ? (
-                        <RunTrace
-                          node={traceTree}
-                          maxDuration={maxDuration}
-                          selectedId={selectedStepId}
-                          onSelect={setSelectedStepId}
-                          rootStatus={
-                            dag.timeline.find((n) => n.workflow_depth === 0)
-                              ?.status ?? dag.workflow_status
-                          }
-                          runStartedAt={
-                            dag.timeline.find((n) => n.workflow_depth === 0)
-                              ?.started_at ??
-                            dag.timeline[0]?.started_at ??
-                            ""
-                          }
-                        />
-                      ) : (
-                        <p className="p-4 text-xs text-muted-foreground">
-                          No steps to display
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-
-              <Card
-                data-testid="run-detail-step-detail-card"
-                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:min-w-0 lg:basis-0"
-              >
-                <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col p-0">
-                  {selectedStepId ? (
-                    <StepDetail executionId={selectedStepId} />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                      Select a step to view details
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            </div>
-          )}
-        </TabsContent>
-      </Tabs>
+      {!model ? (
+        <p className="p-4 text-body text-muted-foreground">This run has no calls yet.</p>
+      ) : isSingleStep ? (
+        <section aria-label="The run's one call" className="af-rail flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden !p-0">
+          <CallDetail
+            model={model}
+            node={model.root}
+            relatedNodeIds={participants.ids}
+            onSelect={selectStep}
+            actions={callActions}
+            refusals={refusals?.get(model.root.id) ?? null}
+            errorAbove={model.root.id === errorAboveId}
+            onShowError={showRunError}
+          />
+        </section>
+      ) : (
+        <RunCallsView
+          dag={dag}
+          model={model}
+          selectedId={selectedStepId}
+          onSelect={selectStep}
+          relatedNodeIds={participants.ids}
+          actions={callActions}
+          searchRef={searchRef}
+          refusals={refusals}
+          errorAboveId={errorAboveId}
+          onShowError={showRunError}
+          graphActions={{
+            onRestartWorkflowFromNode: (n) => void handleRestartWorkflowFromNode(n),
+            onRerunNodeOnly: (n) => void handleRerunNodeOnly(n),
+            onForkFromNode: (id) => {
+              setForkExecutionId(id);
+              setForkDialogOpen(true);
+            },
+          }}
+        />
+      )}
     </div>
   );
 }

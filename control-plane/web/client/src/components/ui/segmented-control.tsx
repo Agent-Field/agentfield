@@ -62,11 +62,11 @@ export function SegmentedControl({
                 optionClassName
               )}
             >
-              {Icon && <Icon className="h-4 w-4" />}
+              {Icon && <Icon className="h-4 w-4 shrink-0" />}
               {hideLabel ? (
                 <span className="sr-only">{option.label}</span>
               ) : (
-                <span>{option.label}</span>
+                <span className="min-w-0 truncate">{option.label}</span>
               )}
             </AnimatedTabsTrigger>
           );

@@ -4,7 +4,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { PolicyContextPanel } from "@/components/authorization/PolicyContextPanel";
 import { RevokeDialog } from "@/components/authorization/RevokeDialog";
 
 vi.mock("@/components/ui/badge", () => ({
@@ -73,43 +72,6 @@ vi.mock("@/lib/theme", () => ({
 describe("authorization zero-coverage components", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-  });
-
-  it("renders policy context empty states and matched policies", () => {
-    const policies = [
-      {
-        id: "p-1",
-        name: "Allow alpha to beta",
-        action: "allow",
-        caller_tags: ["alpha"],
-        target_tags: ["beta"],
-        allow_functions: ["read"],
-        deny_functions: [],
-      },
-      {
-        id: "p-2",
-        name: "Deny beta to gamma",
-        action: "deny",
-        caller_tags: ["beta"],
-        target_tags: ["gamma"],
-        allow_functions: [],
-        deny_functions: ["write"],
-      },
-    ];
-
-    const { rerender } = render(<PolicyContextPanel tags={[]} policies={policies as never} />);
-    expect(screen.getByText("Select at least one tag to see policy impact.")).toBeInTheDocument();
-
-    rerender(<PolicyContextPanel tags={["delta"]} policies={policies as never} />);
-    expect(screen.getByText("No existing policies reference these tags.")).toBeInTheDocument();
-
-    rerender(<PolicyContextPanel tags={["alpha", "gamma"]} policies={policies as never} />);
-    expect(screen.getByText("As Caller")).toBeInTheDocument();
-    expect(screen.getByText("As Target")).toBeInTheDocument();
-    expect(screen.getByText("Allow alpha to beta")).toBeInTheDocument();
-    expect(screen.getByText("Deny beta to gamma")).toBeInTheDocument();
-    expect(screen.getByText(/Functions: read/)).toBeInTheDocument();
-    expect(screen.getByText(/Functions: !write/)).toBeInTheDocument();
   });
 
   it("renders revoke dialog and revokes tags with a reason", async () => {

@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   PREVIEW_JSON_MAX,
   formatAbsoluteStarted,
-  formatDuration,
   formatPreviewJson,
   formatRelativeStarted,
   getPaginationPages,
@@ -29,14 +28,6 @@ describe("runsPageUtils", () => {
     expect(formatRelativeStarted(started, started+75_000, false)).toBe("1 minute ago");
     expect(formatRelativeStarted(started, started+3_600_000, false)).toBe("1 hour ago");
     expect(formatRelativeStarted(started, started+8*24*60*60*1000, false)).toBe("last week");
-
-    expect(formatDuration(undefined)).toBe("—");
-    expect(formatDuration(undefined, true)).toBe("—");
-    expect(formatDuration(950, true)).toBe("950ms");
-    expect(formatDuration(1_500, true)).toBe("1.5s");
-    expect(formatDuration(125_000, true)).toBe("2m 5s");
-    expect(formatDuration(3 * 60 * 60 * 1000, true)).toBe("3h");
-    expect(formatDuration((26 * 60 * 60 * 1000), true)).toBe("1d 2h");
 
     expect(hasMeaningfulPayload(null)).toBe(false);
     expect(hasMeaningfulPayload(undefined)).toBe(false);
