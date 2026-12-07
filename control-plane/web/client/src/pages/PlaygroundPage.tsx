@@ -91,6 +91,38 @@ function statusVariant(
   return "secondary";
 }
 
+/**
+ * A stored run's input is the whole execute request body, so it arrives as
+ * `{"input": {...}}`. The box holds what goes INSIDE `input`; sending the
+ * envelope again would hand the reasoner `input.input` and every required
+ * field would be missing. Strings are parsed first so a pasted body is
+ * unwrapped too.
+ *
+ * This runs only to seed the box from a run opened from the run page (its
+ * stored input is the execute request), where the user sees the result before
+ * running it. It never rewrites what the user typed or what the reasoner
+ * history served: a reasoner may legitimately take a single object field named
+ * `input`, and Execute and the copied cURL send the box exactly as it reads.
+ */
+function stripInputEnvelope(value: unknown): unknown {
+  let v = value;
+  if (typeof v === "string") {
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return value;
+    }
+  }
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    const keys = Object.keys(v as Record<string, unknown>);
+    const inner = (v as Record<string, unknown>).input;
+    if (keys.length === 1 && keys[0] === "input" && inner && typeof inner === "object" && !Array.isArray(inner)) {
+      return inner;
+    }
+  }
+  return v;
+}
+
 function buildCurlCommand(
   target: string,
   input: string,
@@ -162,9 +194,10 @@ export function PlaygroundPage() {
   const [input, setInput] = useState(() => {
     if (replayInput != null) {
       try {
-        return typeof replayInput === "string"
-          ? replayInput
-          : JSON.stringify(replayInput, null, 2);
+        const unwrapped = stripInputEnvelope(replayInput);
+        return typeof unwrapped === "string"
+          ? unwrapped
+          : JSON.stringify(unwrapped, null, 2);
       } catch {
         return "{}";
       }
@@ -379,9 +412,12 @@ export function PlaygroundPage() {
         input: parsed as Record<string, unknown>,
       });
       setResult(data.result ?? data);
+      // "View run" opens /runs/:runId, which is keyed by the run, not by the
+      // execution; an execution id there is a 404.
       const runId =
-        (data as any).execution_id ??
         (data as any).run_id ??
+        (data as any).workflow_id ??
+        (data as any).execution_id ??
         null;
       setLastRunId(runId);
       setResultStatus((data as any).status ?? "succeeded");
@@ -493,6 +529,8 @@ export function PlaygroundPage() {
   function handleLoadInput(run: RecentRun) {
     if (run.input_data !== undefined && run.input_data !== null) {
       try {
+        // The reasoner history API already serves the decoded input, not the
+        // execute request, so it is loaded as it is.
         setInput(JSON.stringify(run.input_data, null, 2));
         setInputError(null);
       } catch {

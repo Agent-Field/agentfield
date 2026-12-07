@@ -608,6 +608,7 @@ func (ls *LocalStorage) createSchema(ctx context.Context) error {
 		if err := ls.ensurePostgresIndexes(ctx); err != nil {
 			return err
 		}
+		ls.ensureRunActivityIndex(ctx)
 		if err := ls.runPostgresMigrations(ctx); err != nil {
 			return fmt.Errorf("failed to run postgres migrations: %w", err)
 		}
@@ -638,6 +639,10 @@ func (ls *LocalStorage) createSchema(ctx context.Context) error {
 		return fmt.Errorf("failed to run migrations: %w", err)
 	}
 
+	if err := ls.normalizeExecutionVCTimestamps(ctx); err != nil {
+		return fmt.Errorf("failed to normalize execution VC timestamps: %w", err)
+	}
+
 	if err := ls.setupWorkflowExecutionFTS(); err != nil {
 		if strings.Contains(err.Error(), "no such module: fts5") {
 			ls.ftsEnabled = false
@@ -652,6 +657,7 @@ func (ls *LocalStorage) createSchema(ctx context.Context) error {
 	if err := ls.ensureSQLiteIndexes(); err != nil {
 		return err
 	}
+	ls.ensureRunActivityIndex(ctx)
 
 	if ls.vectorConfig.isEnabled() {
 		if err := ls.ensureVectorSchema(ctx); err != nil {
@@ -828,6 +834,48 @@ func (ls *LocalStorage) ensurePostgresIndexes(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// runActivityIndexStatement orders executions by the activity expression the
+// runs list sorts by, so an unfiltered "latest activity" page is read from the
+// newest end of one index instead of grouping the whole table. The expression
+// must stay byte-for-byte the one recentRunIDsByActivity orders by, or the
+// planner will not use it. The doubled parentheses are what PostgreSQL needs
+// for an expression column; SQLite accepts them too.
+const runActivityIndexStatement = "CREATE INDEX IF NOT EXISTS idx_executions_run_activity ON executions ((COALESCE(updated_at, started_at)), run_id)"
+
+// postgresRunActivityIndexStatement builds the same index CONCURRENTLY. An
+// ordinary build holds a lock that blocks every write to executions until it
+// finishes, and the first start after an upgrade builds it over the whole
+// table while other replicas are still recording executions.
+const postgresRunActivityIndexStatement = "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_executions_run_activity ON executions ((COALESCE(updated_at, started_at)), run_id)"
+
+// postgresInvalidRunActivityIndexQuery finds an index an interrupted
+// concurrent build left behind: IF NOT EXISTS skips it, and the planner never
+// uses an invalid index, so it has to be dropped by hand.
+const postgresInvalidRunActivityIndexQuery = `SELECT EXISTS (
+	SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+	WHERE c.relname = 'idx_executions_run_activity' AND i.indrelid = 'executions'::regclass
+	AND NOT i.indisvalid)`
+
+// ensureRunActivityIndex creates the runs-list activity index. A failure is
+// logged, not fatal: the list returns the same page without it, only slower.
+func (ls *LocalStorage) ensureRunActivityIndex(ctx context.Context) {
+	statement := runActivityIndexStatement
+	if ls.mode == "postgres" {
+		statement = postgresRunActivityIndexStatement
+	}
+	if _, err := ls.db.ExecContext(ctx, statement); err != nil {
+		logger.Logger.Warn().Err(err).Msg("failed to create executions run activity index; the runs list will be slower")
+		return
+	}
+	if ls.mode != "postgres" {
+		return
+	}
+	var invalid bool
+	if err := ls.db.QueryRowContext(ctx, postgresInvalidRunActivityIndexQuery).Scan(&invalid); err == nil && invalid {
+		logger.Logger.Warn().Msg("executions run activity index is invalid (an earlier build was interrupted); run `DROP INDEX CONCURRENTLY idx_executions_run_activity` and restart to rebuild it")
+	}
 }
 
 func (ls *LocalStorage) setupWorkflowExecutionFTS() error {

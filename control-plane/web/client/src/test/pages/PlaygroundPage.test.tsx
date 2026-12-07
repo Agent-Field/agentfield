@@ -267,4 +267,73 @@ describe("PlaygroundPage", () => {
       expect(screen.getByRole("textbox")).toHaveValue('{\n  "prompt": "from history"\n}');
     });
   });
+
+  // Contract: the box seeded from a run opened on the run page unwraps that
+  // run's stored execute-request envelope, where the user can see it; the
+  // reasoner history is loaded as served (it is already the decoded input),
+  // and Execute sends the editor text exactly as it reads, so a reasoner whose
+  // own input has a single object field named `input` still receives it.
+  it("unwraps a replayed request envelope only, and sends the editor text as typed", async () => {
+    state.getAllReasoners.mockResolvedValue({
+      reasoners: [buildReasoner()],
+      total: 1,
+      online_count: 1,
+      offline_count: 0,
+      nodes_count: 1,
+    });
+    state.getReasonerDetails.mockResolvedValue(buildReasoner());
+    state.getExecutionHistory.mockResolvedValue({
+      executions: [
+        {
+          execution_id: "exec-stored",
+          duration_ms: 50,
+          status: "succeeded",
+          input: { input: { customer_id: "from history" } },
+          output: { answer: "cached" },
+          started_at: "2026-04-08T00:00:00Z",
+        },
+      ],
+    });
+    state.executeReasoner.mockResolvedValue({
+      run_id: "run-1",
+      execution_id: "exec-1",
+      status: "succeeded",
+      result: { answer: "ok" },
+    });
+
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: "/playground/node-1.reasoner-1",
+            state: { replayInput: { input: { prompt: "replayed" } } },
+          },
+        ]}
+      >
+        <Routes>
+          <Route path="/playground/:reasonerId" element={<PlaygroundPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    // The replayed request envelope is unwrapped into the box.
+    await waitFor(() => {
+      expect(screen.getByRole("textbox")).toHaveValue('{\n  "prompt": "replayed"\n}');
+    });
+
+    // History is already the decoded input: a field named `input` is the reasoner's own.
+    fireEvent.click(await screen.findByRole("button", { name: /load input/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("textbox")).toHaveValue(
+        '{\n  "input": {\n    "customer_id": "from history"\n  }\n}'
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /execute/i }));
+    await waitFor(() => {
+      expect(state.executeReasoner).toHaveBeenCalledWith("node-1.reasoner-1", {
+        input: { input: { customer_id: "from history" } },
+      });
+    });
+  });
 });

@@ -1,7 +1,7 @@
 // @ts-nocheck
 import React from "react";
 import { act, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -10,7 +10,12 @@ import {
   useSSE,
   useUnifiedStatusSSE,
 } from "@/hooks/useSSE";
-import { SSESyncProvider, useSSESync } from "@/hooks/useSSEQuerySync";
+import {
+  LIVE_REFRESH_INTERVAL_MS,
+  MAX_LIVE_REFRESH_DEFERRALS,
+  SSESyncProvider,
+  useSSESync,
+} from "@/hooks/useSSEQuerySync";
 
 const apiState = vi.hoisted(() => ({
   getGlobalApiKey: vi.fn(),
@@ -234,12 +239,16 @@ describe("SSE hooks", () => {
     expect(result.current.execConnected).toBe(true);
     expect(result.current.anyConnected).toBe(true);
     expect(result.current.reconnecting).toBe(true);
-    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["runs"] });
-    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["dashboard-summary"] });
-    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["run-dag", "run-1"] });
-    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["step-detail", "exec-1"] });
-    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["agents"] });
-    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["reasoners"] });
+    // Events in one burst are flushed together within the refresh interval.
+    act(() => {
+      vi.advanceTimersByTime(LIVE_REFRESH_INTERVAL_MS);
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["runs"] }, { cancelRefetch: false });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["dashboard-summary"] }, { cancelRefetch: false });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["run-dag", "run-1"] }, { cancelRefetch: false });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["step-detail", "exec-1"] }, { cancelRefetch: false });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["agents"] }, { cancelRefetch: false });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["reasoners"] }, { cancelRefetch: false });
 
     await act(async () => {
       result.current.refreshAllLiveQueries();
@@ -271,5 +280,136 @@ describe("SSE hooks", () => {
     renderHook(() => useSSESync(), { wrapper });
 
     expect(invalidateQueries).not.toHaveBeenCalled();
+  });
+  it("useSSESync coalesces a burst of execution events into one refresh per interval", async () => {
+    const queryClient = new QueryClient();
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    const exec = (n: number) => ({
+      latestEvent: {
+        type: "execution_updated",
+        data: { run_id: "run-1", execution_id: `exec-${n}`, type: "execution_updated", n },
+      },
+      connected: true,
+      reconnecting: false,
+    });
+    const quiet = { latestEvent: null, connected: false, reconnecting: false };
+    let n = 0;
+    sseSyncState.responses = [exec(n), quiet, quiet];
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <SSESyncProvider>{children}</SSESyncProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = renderHook(() => useSSESync(), { wrapper });
+    const runsCalls = () =>
+      invalidateQueries.mock.calls.filter(([f]) => JSON.stringify((f as { queryKey: unknown }).queryKey) === '["runs"]').length;
+    // The first event after a quiet spell refreshes at once.
+    expect(runsCalls()).toBe(1);
+    // Twenty more events inside the interval: nothing until it elapses.
+    for (let i = 0; i < 20; i++) {
+      n += 1;
+      sseSyncState.callIndex = 0;
+      sseSyncState.responses = [exec(n), quiet, quiet];
+      rerender();
+    }
+    expect(runsCalls()).toBe(1);
+    await act(async () => {
+      vi.advanceTimersByTime(LIVE_REFRESH_INTERVAL_MS);
+    });
+    expect(runsCalls()).toBe(2);
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["step-detail", "exec-20"] }, { cancelRefetch: false });
+  });
+
+  // Contract: an event that arrives while an on-screen query is mid-fetch is
+  // not lost. The fetch in flight may predate the event, so the key is held
+  // back and refreshed once that fetch has settled (or after a bounded number
+  // of looks, so a query that is always fetching cannot starve it); other keys
+  // are not delayed, and a request left running by an unmounted query does not
+  // hold anything back.
+  const mountWithExecutionEvent = (queryClient: QueryClient) => {
+    const quiet = { latestEvent: null, connected: false, reconnecting: false };
+    sseSyncState.responses = [
+      {
+        latestEvent: {
+          type: "execution_updated",
+          data: { run_id: "run-1", execution_id: "exec-1", type: "execution_updated" },
+        },
+        connected: true,
+        reconnecting: false,
+      },
+      quiet,
+      quiet,
+    ];
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <SSESyncProvider>{children}</SSESyncProvider>
+      </QueryClientProvider>
+    );
+    renderHook(() => useSSESync(), { wrapper });
+  };
+  const runsCallsOf = (invalidateQueries: { mock: { calls: unknown[][] } }) =>
+    invalidateQueries.mock.calls.filter(
+      ([f]) => JSON.stringify((f as { queryKey: unknown }).queryKey) === '["runs"]',
+    ).length;
+
+  it("useSSESync holds a key back while its on-screen query is mid-fetch and refreshes it afterwards", async () => {
+    const queryClient = new QueryClient();
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    let finish!: () => void;
+    const inFlight = new Promise<string>((resolve) => {
+      finish = () => resolve("before the event");
+    });
+    const observer = new QueryObserver(queryClient, { queryKey: ["runs"], queryFn: () => inFlight });
+    const unsubscribe = observer.subscribe(() => {});
+
+    mountWithExecutionEvent(queryClient);
+
+    expect(runsCallsOf(invalidateQueries)).toBe(0);
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["dashboard-summary"] }, { cancelRefetch: false });
+
+    // Still fetching at the next look: still held back.
+    await act(async () => {
+      vi.advanceTimersByTime(LIVE_REFRESH_INTERVAL_MS);
+    });
+    expect(runsCallsOf(invalidateQueries)).toBe(0);
+
+    await act(async () => {
+      finish();
+      await inFlight;
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(LIVE_REFRESH_INTERVAL_MS);
+    });
+    expect(runsCallsOf(invalidateQueries)).toBe(1);
+    unsubscribe();
+  });
+
+  it("useSSESync refreshes a key anyway after a bounded number of deferrals", async () => {
+    const queryClient = new QueryClient();
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    const never = new Promise<string>(() => {});
+    const observer = new QueryObserver(queryClient, { queryKey: ["runs"], queryFn: () => never });
+    const unsubscribe = observer.subscribe(() => {});
+
+    mountWithExecutionEvent(queryClient);
+    for (let i = 0; i < MAX_LIVE_REFRESH_DEFERRALS; i++) {
+      expect(runsCallsOf(invalidateQueries)).toBe(0);
+      await act(async () => {
+        vi.advanceTimersByTime(LIVE_REFRESH_INTERVAL_MS);
+      });
+    }
+    expect(runsCallsOf(invalidateQueries)).toBe(1);
+    unsubscribe();
+  });
+
+  it("useSSESync is not held back by a request no mounted query is watching", async () => {
+    const queryClient = new QueryClient();
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    const never = new Promise<string>(() => {});
+    void queryClient.fetchQuery({ queryKey: ["runs"], queryFn: () => never });
+
+    mountWithExecutionEvent(queryClient);
+
+    expect(runsCallsOf(invalidateQueries)).toBe(1);
   });
 });
