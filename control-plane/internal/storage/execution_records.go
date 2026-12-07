@@ -598,6 +598,15 @@ func (ls *LocalStorage) QueryRunSummaries(ctx context.Context, filter types.Exec
 	if offset < 0 {
 		offset = 0
 	}
+	// Offset comes from the caller's page number and is not clamped like
+	// limit. A page past the last run holds no rows, and answering it here
+	// keeps the offset out of every allocation below: the activity-index scan
+	// sizes its buffers from offset+limit, so a request for page 400000000
+	// would otherwise ask the allocator for terabytes (a fatal runtime error
+	// that no recover() catches) instead of returning an empty page.
+	if offset >= totalRuns {
+		return []*RunSummaryAggregation{}, totalRuns, nil
+	}
 
 	orderColumn := mapRunSummarySortColumn(filter.SortBy)
 	orderDirection := "DESC"
@@ -1043,6 +1052,11 @@ func (ls *LocalStorage) runSummaryPageRunIDs(
 // usually found in the first few hundred rows.
 const runActivityScanMinRows = 512
 
+// runActivityScanMaxHint caps the capacity hint recentRunIDsByActivity gives
+// its result slice and seen-set. A page is small, so growth by append costs
+// nothing measurable, and the hint must not depend on the request's offset.
+const runActivityScanMaxHint = 1024
+
 // recentRunIDsByActivity returns the run_ids of runs offset..offset+limit
 // ordered by latest activity, newest first, run_id descending on ties — the
 // same order the grouped page query produces for an unfiltered list.
@@ -1086,8 +1100,20 @@ func scanDistinctRecentRunIDs(ctx context.Context, db *sqlDatabase, need, window
 	}
 	defer rows.Close()
 
-	runIDs := make([]string, 0, need)
-	seen := make(map[string]struct{}, need)
+	// need is offset+limit, so it follows the request's page number. The
+	// buffers grow as distinct runs are found; the hint is capped so a deep
+	// page never pre-allocates more than a small constant (the early return
+	// in QueryRunSummaries keeps need within the table's run count, this keeps
+	// a direct caller with a huge offset safe too).
+	hint := need
+	if hint > runActivityScanMaxHint {
+		hint = runActivityScanMaxHint
+	}
+	if hint < 0 {
+		hint = 0
+	}
+	runIDs := make([]string, 0, hint)
+	seen := make(map[string]struct{}, hint)
 	rowsRead := 0
 	for rows.Next() {
 		rowsRead++

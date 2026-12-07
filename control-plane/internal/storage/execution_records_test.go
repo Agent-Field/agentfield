@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -620,6 +621,80 @@ func TestQueryRunSummariesClampsLimit(t *testing.T) {
 	require.Equal(t, 1, total)
 	require.Len(t, results, 1)
 	require.Equal(t, "run-clamp", results[0].RunID)
+}
+
+// Contract: a page past the last run is an empty page with the true total,
+// whatever the offset is, and answering it never sizes an allocation from the
+// offset. The runs API derives offset from an unbounded page number
+// ((page-1)*page_size), and an offset of 80 billion used to be a fatal
+// "runtime: out of memory" in the activity-index page path, which no
+// recover() catches, so one request took the control plane down.
+func TestQueryRunSummariesOffsetPastLastRunIsAnEmptyPage(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+
+	base := time.Date(2024, 3, 1, 8, 0, 0, 0, time.UTC)
+	statuses := []types.ExecutionStatus{
+		types.ExecutionStatusSucceeded,
+		types.ExecutionStatusFailed,
+		types.ExecutionStatusRunning,
+	}
+	for i, status := range statuses {
+		at := base.Add(time.Duration(i) * time.Minute)
+		require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+			ExecutionID: fmt.Sprintf("exec-past-%d", i),
+			RunID:       fmt.Sprintf("run-past-%d", i),
+			AgentNodeID: "agent-x",
+			ReasonerID:  "review",
+			NodeID:      "node-x",
+			Status:      string(status),
+			StartedAt:   at,
+			CreatedAt:   at,
+			UpdatedAt:   at,
+		}))
+	}
+
+	succeeded := string(types.ExecutionStatusSucceeded)
+	filters := map[string]struct {
+		filter types.ExecutionFilter
+		total  int
+	}{
+		// Unfiltered newest-first: the activity-index path.
+		"newest-first": {types.ExecutionFilter{SortBy: "updated_at", SortDescending: true}, 3},
+		"default":      {types.ExecutionFilter{}, 3},
+		// Other orders and filtered lists take the grouped page query.
+		"oldest-first": {types.ExecutionFilter{SortBy: "updated_at"}, 3},
+		"by-status":    {types.ExecutionFilter{Status: &succeeded}, 1},
+		"active-only":  {types.ExecutionFilter{ActiveOnly: true}, 1},
+	}
+	offsets := []int{3, 4, 1000, math.MaxInt32, 80_000_000_000, math.MaxInt - 100, math.MaxInt}
+
+	for name, tc := range filters {
+		for _, offset := range offsets {
+			f := tc.filter
+			f.Limit = 200
+			f.Offset = offset
+			results, total, err := ls.QueryRunSummaries(ctx, f)
+			require.NoError(t, err, "%s offset %d", name, offset)
+			require.Equal(t, tc.total, total, "%s offset %d", name, offset)
+			require.Empty(t, results, "%s offset %d", name, offset)
+		}
+	}
+
+	// The last run is still reachable at the largest in-range offset, and one
+	// past it is empty.
+	last, total, err := ls.QueryRunSummaries(ctx, types.ExecutionFilter{
+		SortBy: "updated_at", SortDescending: true, Limit: 200, Offset: 2,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+	require.Len(t, last, 1)
+	require.Equal(t, "run-past-0", last[0].RunID)
+
+	// The page scan is safe on its own too, for a caller that skips
+	// QueryRunSummaries' bound.
+	ids, err := ls.recentRunIDsByActivity(ctx, 80_000_000_000, 200)
+	require.NoError(t, err)
+	require.Empty(t, ids)
 }
 
 func pointerTime(t time.Time) *time.Time {
