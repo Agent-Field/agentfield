@@ -2923,10 +2923,14 @@ class OpenRouterProvider(MediaProvider):
                             event = json_mod.loads(data_str)
                         except json_mod.JSONDecodeError:
                             continue
+                        if not isinstance(event, dict):
+                            # Valid JSON that is not an event object (``null``,
+                            # a number, ...) carries no audio; skip it.
+                            continue
 
                         # OpenRouter reports mid-stream failures as an
                         # in-band ``{"error": {...}}`` event on an HTTP 200.
-                        if isinstance(event, dict) and event.get("error"):
+                        if event.get("error"):
                             err = event["error"]
                             msg = (
                                 err.get("message")
