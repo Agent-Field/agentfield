@@ -692,7 +692,7 @@ func TestQueryRunSummariesOffsetPastLastRunIsAnEmptyPage(t *testing.T) {
 
 	// The page scan is safe on its own too, for a caller that skips
 	// QueryRunSummaries' bound.
-	ids, err := ls.recentRunIDsByActivity(ctx, 80_000_000_000, 200, 3)
+	ids, err := ls.recentRunIDsByActivity(ctx, 80_000_000_000, 200)
 	require.NoError(t, err)
 	require.Empty(t, ids)
 }

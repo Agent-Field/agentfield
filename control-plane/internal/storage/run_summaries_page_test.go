@@ -363,8 +363,8 @@ func TestRecentRunIDsByActivityWidensPastBusyRuns(t *testing.T) {
 
 	for _, pg := range []struct{ limit, offset int }{{1, 0}, {3, 2}, {25, 0}, {10, 30}, {5, 36}, {5, 37}, {5, 100}} {
 		f := types.ExecutionFilter{SortBy: "updated_at", SortDescending: true, Limit: pg.limit, Offset: pg.offset}
-		want, runs := referenceRunSummaries(t, ls, ctx, f)
-		got, err := ls.recentRunIDsByActivity(ctx, pg.offset, pg.limit, runs)
+		want, _ := referenceRunSummaries(t, ls, ctx, f)
+		got, err := ls.recentRunIDsByActivity(ctx, pg.offset, pg.limit)
 		require.NoError(t, err)
 		wantIDs := make([]string, 0, len(want))
 		for _, w := range want {
@@ -385,8 +385,9 @@ func TestRecentRunIDsByActivityWidensPastBusyRuns(t *testing.T) {
 
 // Contract: a newest-first page is the grouped query's page even when the
 // newest run alone has more executions than the first scan window, so the
-// walk must widen past it to reach the older run; and a page asking for more
-// runs than exist returns every run, in order, with the true total.
+// walk must widen past it to reach the older run ({1, 1} needs both runs and
+// the table has two); and a page asking for more runs than exist ({20, 0},
+// {200, 1}) returns every run, in order, with the true total.
 func TestRunSummariesPageReachesPastARunWithManyExecutions(t *testing.T) {
 	ls, ctx := setupLocalStorage(t)
 

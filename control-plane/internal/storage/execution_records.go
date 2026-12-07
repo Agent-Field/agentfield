@@ -621,8 +621,13 @@ func (ls *LocalStorage) QueryRunSummaries(ctx context.Context, filter types.Exec
 	// request, which is most of what a polled Runs page paid for.
 	var pageRunIDs []string
 	var err error
-	if runSummaryFilterIsEmpty(filter) && orderColumn == "latest_activity" && orderDirection == "DESC" {
-		pageRunIDs, err = ls.recentRunIDsByActivity(ctx, offset, limit, totalRuns)
+	// The activity walk stops once it has found offset+limit runs. A page that
+	// asks for more runs than exist (a short list, or its last page) would read
+	// the whole table through the walk's widening windows, so it takes the
+	// grouped query instead, which aggregates in the database and returns only
+	// the few run_ids there are.
+	if runSummaryFilterIsEmpty(filter) && orderColumn == "latest_activity" && orderDirection == "DESC" && offset+limit <= totalRuns {
+		pageRunIDs, err = ls.recentRunIDsByActivity(ctx, offset, limit)
 	} else {
 		pageRunIDs, err = ls.runSummaryPageRunIDs(ctx, whereClause, havingClause, args, orderColumn, orderDirection, limit, offset)
 	}
@@ -1067,19 +1072,8 @@ const runActivityScanMaxHint = 1024
 // is complete instead of grouping every execution in the table. The window is
 // bounded with LIMIT and widened when it holds too few distinct runs, so no
 // driver ever has to drain an unbounded result after the early stop.
-//
-// runs is how many distinct runs the table holds. A page cannot hold more runs
-// than exist, so the walk stops once it has found them all instead of reading
-// to the end of a table whose few runs have very many executions, and an
-// offset past the last run is an empty page without touching the table.
-func (ls *LocalStorage) recentRunIDsByActivity(ctx context.Context, offset, limit, runs int) ([]string, error) {
-	if offset >= runs {
-		return nil, nil
-	}
+func (ls *LocalStorage) recentRunIDsByActivity(ctx context.Context, offset, limit int) ([]string, error) {
 	need := offset + limit
-	if need > runs || need < 0 {
-		need = runs
-	}
 	window := need * 16
 	if window < runActivityScanMinRows {
 		window = runActivityScanMinRows
