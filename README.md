@@ -1,10 +1,9 @@
 <div align="center">
 
-# AgentField — The AI Backend
-
-### **Build agents like APIs. Run ten thousand of them like microservices.**
-
-*One request fans out to thousands of agents. The control plane queues, retries, and traces every branch.*
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.png">
+  <img src="assets/readme/hero-light.png" alt="AgentField: digital AI workers your company owns, served as APIs. A Python worker becomes POST /api/v1/execute/claims-review.evaluate_claim; a second reasoner hands a bug to Claude Code through app.harness; calls arrive from four systems, one fans out to three sub-calls, and a low-confidence claim waits for a person to approve. Every call is signed." width="100%">
+</picture>
 
 [![Stars](https://img.shields.io/github/stars/Agent-Field/agentfield?style=flat&logo=github&logoColor=e8e5dc&color=0c0b09&labelColor=8b7355)](https://github.com/Agent-Field/agentfield/stargazers)
 [![License](https://img.shields.io/badge/license-Apache%202.0-0c0b09.svg?style=flat&labelColor=8b7355)](LICENSE)
@@ -19,29 +18,33 @@
 
 </div>
 
-<div align="center">
-<a href="https://agentfield.ai/docs/build/intelligence/harness?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-harness-banner">
-<img src="assets/harness-banner.png" alt="Now includes Harness Orchestration — multi-turn coding agents with CodeAF, Claude Code, Codex, Gemini CLI, and OpenCode" width="100%" />
-</a>
-</div>
-
-AgentField is an open-source control plane that lets you build AI agents callable by any service in your stack - frontends, backends, other agents, cron jobs - just like any other API. You write agent logic in Python, Go, or TypeScript. AgentField turns it into production infrastructure: routing, coordination, memory, async execution, and observability. Every function becomes a REST endpoint, and the same code scales from one agent on your laptop to ten thousand in a single workflow: the control plane handles the fan-out, the queues, and the retries.
+AgentField is an open-source framework and control plane for digital AI workers. You write a worker as plain Python, Go or TypeScript, on any model or coding harness such as Claude Code or Codex; AgentField runs it as an API that any service can call, with queues, retries, memory, an identity of its own and a signed record of every call. The same code runs one agent on your laptop or ten thousand in one workflow.
 
 <div align="center">
 
-https://github.com/user-attachments/assets/9fb7b1cf-26de-4b9b-9ba2-917252cc26ec
+https://github.com/user-attachments/assets/de10da7c-abcd-4161-af17-f99f1807d6a2
 
-<sub><b>One prompt → a running containerized production ready multi-agent backend.</b> No glue code, start using the agent API!</sub>
+<sub><b>AgentField in three minutes.</b> Functions that think become APIs, governed and observed.</sub>
 
 </div>
 
-## Build production agents with a prompt.
-
-**Describe the system in one line. Get a production-ready multi-agent backend.** Works in Claude Code, Codex, Gemini CLI, OpenCode, Aider, Windsurf, and Cursor.
+## Quick start
 
 ```bash
 curl -fsSL https://agentfield.ai/install.sh | bash
 ```
+
+Then, in Claude Code, Codex, Gemini CLI, OpenCode, Cursor or any coding agent, describe the system you want:
+
+```text
+/agentfield Build a claims processor with risk scoring, pattern detection,
+and human approval for low-confidence decisions.
+```
+
+You get a Docker Compose stack wired end to end: the agent, the control plane and a REST endpoint you can `curl` straight away. [See it in action →](https://agentfield.ai/docs/learn/build-with-claude-code?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-prompt-to-production)
+
+<details>
+<summary><b>Installer options</b></summary>
 
 The installer also installs the `codeaf` coding harness in
 `$AGENTFIELD_HOME/bin` (`~/.agentfield/bin` by default), so harness-backed agents
@@ -63,14 +66,8 @@ supervises the control plane, stop it with `af service stop` or the menu-bar ico
 — a plain `kill` looks like a crash and it restarts. `af service status` shows
 health and in-flight work.
 
-Then in your coding agent, paste any spec with /agentfield :
+</details>
 
-```text
-/agentfield Build a claims processor with risk scoring, pattern detection,
-and human approval for low-confidence decisions.
-```
-
-You get a Docker Compose stack wired up end-to-end — the agent, the control plane, and a production ready REST API endpoint you can paste and `curl` into a terminal to try it. [See it in action →](https://agentfield.ai/docs/learn/build-with-claude-code?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-prompt-to-production)
 
 ## The DX you get
 
@@ -207,15 +204,23 @@ docker run -p 8080:8080 agentfield/control-plane:latest
 
 </details>
 
+
 ## See it in action
 
-<!-- TODO: replace static UI.png with a short gif of a live fan-out run in the DAG view -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/ui-dark.png">
+  <img src="assets/readme/ui-light.png" alt="The AgentField control plane UI: a claims run paused until a person approves it, the same run drawn as a graph of agent calls with timings, the runs list with status, steps and duration, and registered agent nodes with their tags." width="100%">
+</picture>
 
-<div align="center">
-<img src="assets/UI.png" alt="AgentField Dashboard" width="100%" />
-<br/>
-<sub>Real-time workflow DAGs · Execution traces · Agent fleet management · Audit trails</sub>
-</div>
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-dark.png">
+  <img src="assets/readme/architecture-light.png" alt="Your app, events and other agents call your AI workers through the AgentField control plane, which runs, governs and observes them. Workers run anywhere, in Python, Go or as coding agents like Claude Code, on any model in your cloud." width="100%">
+</picture>
+
+The control plane is a stateless Go service. Agents connect from anywhere: your laptop, Docker, Kubernetes. They register what they can do, the control plane routes calls between them, tracks every run as a DAG and enforces policy. [Full architecture docs →](https://agentfield.ai/docs/learn/architecture?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-architecture)
+
 
 ## How AgentField fits in your stack
 
@@ -288,7 +293,7 @@ Two examples already run at this load. The [deep-research engine](https://agentf
 - **[Human-in-the-Loop](https://agentfield.ai/docs/build/execution/human-in-the-loop?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-human-in-the-loop)** - `app.pause()` suspends execution for human approval. Crash-safe, durable, audited.
 - **[Observability](https://agentfield.ai/docs/learn/features?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-observability)** - Automatic workflow DAGs, Prometheus `/metrics`, structured logs, execution timeline.
 
-**Govern** - IAM for AI agents. Every agent gets a cryptographic identity. Identity, access control, and audit trails - built in.
+**Govern** - Every agent gets its own cryptographic identity, access policy and a signed record of what it did, built into the open-source control plane. For governance across every agent in the company, see [GovernAF](#part-of-the-agentfield-suite).
 
 - **[Cryptographic Identity](https://agentfield.ai/docs/build/governance/identity?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-crypto-identity)** - Every agent gets a W3C DID (decentralized identifier) - not a shared API key. Agents authenticate to each other the way services authenticate with mTLS, but with cryptographic signatures that travel with the agent.
 - **[Verifiable Credentials](https://agentfield.ai/docs/build/governance/credentials?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-verifiable-credentials)** - Tamper-proof receipt for every execution. Offline-verifiable: `af vc verify audit.json`.
@@ -296,12 +301,8 @@ Two examples already run at this load. The [deep-research engine](https://agentf
 
 [See the full production-ready feature set →](https://agentfield.ai/docs/learn/features?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-full-features)
 
-<div align="center">
-<img src="assets/features-strip.png" alt="90+ Production Features" width="100%" />
-</div>
-
 <details>
-<summary><h4 align="center">▼ Click to expand full capabilities</h4></summary>
+<summary><b>All 90+ production features</b></summary>
 
 #### AI & LLM
 
@@ -440,7 +441,7 @@ Two examples already run at this load. The [deep-research engine](https://agentf
 | Auto-REST from decorators | Every `@app.reasoner()` → `POST /api/v1/execute/...` |
 | Python, Go, TypeScript SDKs | Native patterns per language |
 | MCP server integration | `af add --mcp --url <server>` |
-| Zero-setup MCP for AI harnesses | Control plane serves MCP at `<server>/mcp` → [docs](docs/mcp-integration.md) |
+
 | Config storage API | `POST /api/v1/configs/:key` - database-backed |
 | Docker + Kubernetes ready | Stateless control plane, horizontal scaling |
 
@@ -559,13 +560,28 @@ Full walkthrough — authoring, installing, and configuring nodes: [Installing a
 
 Built something with AgentField? [Submit your project to be featured on the examples page](https://github.com/Agent-Field/agentfield/issues/new?template=community-project.md).
 
-## Architecture
 
-<div align="center">
-<img src="assets/arch.png" alt="AgentField Architecture" width="100%" />
-</div>
+## Part of the AgentField suite
 
-The control plane is a stateless Go service. Agents connect from anywhere - your laptop, Docker, Kubernetes. They register capabilities, the control plane routes calls between them, tracks execution as DAGs, and enforces policies. [Full architecture docs →](https://agentfield.ai/docs/learn/architecture?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-architecture)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/suite-dark.png">
+  <img src="assets/readme/suite-light.png" alt="The AgentField suite: WorkAF, an AI workspace for every employee; CodeAF, a software factory for engineering; AgentField, digital workers served as APIs; and GovernAF, enterprise governance and provenance across all three. All on your model, in your infrastructure." width="100%">
+</picture>
+
+AgentField is the backend of an open-source AI suite your company runs on its own model, in its own cloud.
+
+| | What it is | |
+|---|---|---|
+| **[WorkAF](https://agentfield.ai/workaf?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-suite-workaf)** | AI workspace for every employee. People and their agents make docs, decks and apps, and hand recurring work to AgentField workers. | [Download for Mac](https://agentfield.ai/downloads/workaf?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-suite-workaf-download) |
+| **[CodeAF](https://agentfield.ai/github/codeaf?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-suite-codeaf)** | Open-source software factory and coding harness, built for open models. `app.harness()` uses it with no setup. | [Repo](https://agentfield.ai/github/codeaf?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-suite-codeaf-repo) |
+| **[GovernAF](https://agentfield.ai/governaf?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-suite-governaf)** | Enterprise governance and provenance across all three: who each agent is, what it may do, and a signed record of what it did. | [Book a briefing](https://agentfield.ai/enterprise?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-suite-briefing) |
+
+<a href="https://agentfield.ai/github/codeaf/?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-codeaf-repo">
+  <img src="https://raw.githubusercontent.com/Agent-Field/CodeAF/dev/assets/readme/benchmark-deepswe.webp" alt="First on DeepSWE: senior-dev, CodeAF's developer subharness, solved the most tasks (54.9%) at the lowest cost per solved task (1x). Every other harness solved less and paid more per solve: mini-swe-agent 1.9x, codex 2.1x, pi 2.4x, claude-code 3.4x, omp, kilo and opencode about 4.5x, muse-code 11.3x, deepseek-harness 26.6x." width="100%">
+</a>
+
+CodeAF ranked **#1 on DeepSWE** out of ten coding harnesses on the same model (DeepSeek V4 Flash), ahead of Claude Code, Codex and OpenCode, at the lowest cost per solved issue. [See the benchmark →](https://agentfield.ai/github/codeaf/?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-codeaf-benchmark#benchmarks)
+
 
 ## Learn More
 
@@ -645,19 +661,6 @@ The thinking behind AgentField - essays on AI backends, harness orchestration, a
 - **[vs Agent Frameworks](https://agentfield.ai/docs/learn/vs-frameworks?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-vs-frameworks)** - How AgentField compares to LangChain, CrewAI, and workflow engines
 - **[Full Documentation](https://agentfield.ai/docs/learn?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-full-docs)**
 
-## New from AgentField: CodeAF
-
-<a href="https://agentfield.ai/github/codeaf/?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-codeaf-repo">
-  <img src="https://raw.githubusercontent.com/Agent-Field/CodeAF/dev/assets/readme/benchmark-deepswe.webp" alt="First on DeepSWE: senior-dev, CodeAF's developer subharness, solved the most tasks (54.9%) at the lowest cost per solved task (1x). Every other harness solved less and paid more per solve: mini-swe-agent 1.9x, codex 2.1x, pi 2.4x, claude-code 3.4x, omp, kilo and opencode about 4.5x, muse-code 11.3x, deepseek-harness 26.6x." width="100%">
-</a>
-
-**[CodeAF](https://agentfield.ai/github/codeaf/?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-codeaf-repo)** is our new open-source coding harness,
-built for open models: frontier-grade coding at a fraction of the cost. It ranked
-**#1 on DeepSWE** out of ten coding harnesses on the same model (DeepSeek V4 Flash),
-ahead of Claude Code, Codex and OpenCode, at the lowest cost per solved issue.
-One Go binary, Apache 2.0.
-
-[Try CodeAF →](https://agentfield.ai/github/codeaf/?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-codeaf-repo) · [See the benchmark →](https://agentfield.ai/github/codeaf/?utm_source=github-readme&utm_campaign=github-readme&utm_id=github-readme-codeaf-benchmark#benchmarks)
 
 ## Community
 
