@@ -6,6 +6,98 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.8] - 2026-12-07
+
+
+### Chores
+
+- Chore(deps): bump the npm_and_yarn group across 4 directories with 3 updates (#1276)
+
+* chore(deps): bump the npm_and_yarn group across 4 directories with 3 updates
+
+Bumps the npm_and_yarn group with 2 updates in the /control-plane/web/client directory: [react-router](https://github.com/remix-run/react-router/tree/HEAD/packages/react-router) and [cross-spawn](https://github.com/moxystudio/node-cross-spawn).
+Bumps the npm_and_yarn group with 1 update in the /desktop directory: [cross-spawn](https://github.com/moxystudio/node-cross-spawn).
+Bumps the npm_and_yarn group with 2 updates in the /examples/benchmarks/100k-scale/mastra-bench directory: [cross-spawn](https://github.com/moxystudio/node-cross-spawn) and [ws](https://github.com/websockets/ws).
+Bumps the npm_and_yarn group with 1 update in the /sdk/typescript directory: [ws](https://github.com/websockets/ws).
+
+
+Updates `react-router` from 8.3.0 to 8.5.1
+- [Release notes](https://github.com/remix-run/react-router/releases)
+- [Changelog](https://github.com/remix-run/react-router/blob/main/packages/react-router/CHANGELOG.md)
+- [Commits](https://github.com/remix-run/react-router/commits/react-router@8.5.1/packages/react-router)
+
+Updates `cross-spawn` from 7.0.6 to 7.1.2
+- [Release notes](https://github.com/moxystudio/node-cross-spawn/releases)
+- [Changelog](https://github.com/moxystudio/node-cross-spawn/blob/master/CHANGELOG.md)
+- [Commits](https://github.com/moxystudio/node-cross-spawn/compare/v7.0.6...v7.1.2)
+
+Updates `cross-spawn` from 7.0.6 to 7.1.2
+- [Release notes](https://github.com/moxystudio/node-cross-spawn/releases)
+- [Changelog](https://github.com/moxystudio/node-cross-spawn/blob/master/CHANGELOG.md)
+- [Commits](https://github.com/moxystudio/node-cross-spawn/compare/v7.0.6...v7.1.2)
+
+Updates `cross-spawn` from 7.0.6 to 7.1.2
+- [Release notes](https://github.com/moxystudio/node-cross-spawn/releases)
+- [Changelog](https://github.com/moxystudio/node-cross-spawn/blob/master/CHANGELOG.md)
+- [Commits](https://github.com/moxystudio/node-cross-spawn/compare/v7.0.6...v7.1.2)
+
+Updates `ws` from 8.21.0 to 8.23.1
+- [Release notes](https://github.com/websockets/ws/releases)
+- [Commits](https://github.com/websockets/ws/compare/8.21.0...8.23.1)
+
+Updates `ws` from 8.21.0 to 8.23.0
+- [Release notes](https://github.com/websockets/ws/releases)
+- [Commits](https://github.com/websockets/ws/compare/8.21.0...8.23.1)
+
+---
+updated-dependencies:
+- dependency-name: react-router
+  dependency-version: 8.5.1
+  dependency-type: direct:production
+  dependency-group: npm_and_yarn
+- dependency-name: cross-spawn
+  dependency-version: 7.1.2
+  dependency-type: indirect
+  dependency-group: npm_and_yarn
+- dependency-name: cross-spawn
+  dependency-version: 7.1.2
+  dependency-type: indirect
+  dependency-group: npm_and_yarn
+- dependency-name: cross-spawn
+  dependency-version: 7.1.2
+  dependency-type: indirect
+  dependency-group: npm_and_yarn
+- dependency-name: ws
+  dependency-version: 8.23.1
+  dependency-type: indirect
+  dependency-group: npm_and_yarn
+- dependency-name: ws
+  dependency-version: 8.23.0
+  dependency-type: direct:production
+  dependency-group: npm_and_yarn
+...
+
+Signed-off-by: dependabot[bot] <support@github.com>
+
+* fix(web-ui): type AutoExpandingTextarea onInput from the prop for @types/react 19.3
+
+The lockfile refresh in this group bump moves @types/react from 19.1.8 to
+19.3.3, which types onInput with InputEvent instead of FormEvent. The handler
+was annotated as React.FormEvent, so `tsc -b` failed with TS2345 and the
+control-plane UI build (linux-tests, compile-matrix, web-ui coverage) went red.
+
+Derive the event type from the prop so the component compiles against both
+the old and the new typings. Behavior is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Signed-off-by: dependabot[bot] <support@github.com>
+Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
+Co-authored-by: Abir Abbas <abirabbas1998@gmail.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (f8a7c57)
+
 ## [0.1.148-rc.7] - 2026-12-07
 
 
