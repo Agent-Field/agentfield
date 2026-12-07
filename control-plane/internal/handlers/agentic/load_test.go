@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -328,4 +330,99 @@ func TestNewStorageLoadProvider_NilWhenFirstComputeFails(t *testing.T) {
 	provider := NewStorageLoadProvider(store, time.Minute)
 
 	assert.Nil(t, provider(), "with no prior snapshot the provider omits load instead of failing")
+}
+
+// newLoadTestStorage returns a real SQLite-backed store; the fake store above
+// cannot catch bugs in how QueryRunSummaries pages its results.
+func newLoadTestStorage(t *testing.T) (*storage.LocalStorage, context.Context) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	ls := storage.NewLocalStorage(storage.LocalStorageConfig{})
+	require.NoError(t, ls.Initialize(ctx, storage.StorageConfig{
+		Mode: "local",
+		Local: storage.LocalStorageConfig{
+			DatabasePath: filepath.Join(dir, "agentfield.db"),
+			KVStorePath:  filepath.Join(dir, "agentfield.bolt"),
+		},
+	}))
+	t.Cleanup(func() { _ = ls.Close(ctx) })
+	return ls, ctx
+}
+
+func TestComputeStorageLoad_CountsMoreThanOnePageOfActiveRuns(t *testing.T) {
+	ls, ctx := newLoadTestStorage(t)
+
+	const activeRuns = 25 // above QueryRunSummaries' default page size of 20
+	base := time.Date(2024, 3, 1, 8, 0, 0, 0, time.UTC)
+	for i := 0; i < activeRuns; i++ {
+		at := base.Add(time.Duration(i) * time.Second)
+		require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+			ExecutionID: fmt.Sprintf("exec-%d", i),
+			RunID:       fmt.Sprintf("run-%d", i),
+			AgentNodeID: "agent-x",
+			ReasonerID:  "review",
+			NodeID:      "node-x",
+			Status:      string(types.ExecutionStatusRunning),
+			StartedAt:   at,
+			CreatedAt:   at,
+			UpdatedAt:   at,
+		}))
+	}
+	// A finished run must not be counted.
+	require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID: "exec-done",
+		RunID:       "run-done",
+		AgentNodeID: "agent-x",
+		ReasonerID:  "review",
+		NodeID:      "node-x",
+		Status:      string(types.ExecutionStatusSucceeded),
+		StartedAt:   base,
+		CreatedAt:   base,
+		UpdatedAt:   base,
+	}))
+
+	info, err := computeStorageLoad(ls)
+	require.NoError(t, err)
+	assert.Equal(t, activeRuns, info.ActiveExecutions)
+}
+
+// pagedLoadStore serves summaries in pages no larger than pageCap, like
+// QueryRunSummaries does when the requested limit exceeds its ceiling.
+type pagedLoadStore struct {
+	fakeLoadStore
+	pageCap int
+	calls   int
+}
+
+func (p *pagedLoadStore) QueryRunSummaries(_ context.Context, filter types.ExecutionFilter) ([]*storage.RunSummaryAggregation, int, error) {
+	p.calls++
+	total := len(p.summaries)
+	if filter.Offset >= total {
+		return nil, total, nil
+	}
+	size := p.pageCap
+	if filter.Limit > 0 && filter.Limit < size {
+		size = filter.Limit
+	}
+	end := filter.Offset + size
+	if end > total {
+		end = total
+	}
+	return p.summaries[filter.Offset:end], total, nil
+}
+
+func TestComputeStorageLoad_WalksEveryPageOfActiveRuns(t *testing.T) {
+	store := &pagedLoadStore{pageCap: 3}
+	for i := 0; i < 10; i++ {
+		store.summaries = append(store.summaries, &storage.RunSummaryAggregation{
+			RunID:        fmt.Sprintf("r%d", i),
+			StatusCounts: map[string]int{"running": 2, "succeeded": 5},
+		})
+	}
+
+	info, err := computeStorageLoad(store)
+	require.NoError(t, err)
+	assert.Equal(t, 20, info.ActiveExecutions, "10 runs x 2 running, across 4 pages")
+	assert.Equal(t, 4, store.calls, "stops once the last page is read")
 }
