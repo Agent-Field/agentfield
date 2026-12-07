@@ -61,6 +61,8 @@ export class ClaudeCodeProvider implements HarnessProvider {
 
     const messages: Array<Record<string, unknown>> = [];
     let resultText: string | undefined;
+    let isError = false;
+    let errorMessage: string | undefined;
     let totalCost: number | undefined;
     let numTurns = 0;
     let sessionId = '';
@@ -79,6 +81,21 @@ export class ClaudeCodeProvider implements HarnessProvider {
 
         const msgType = getString(msgObj, 'type') ?? '';
         if (msgType === 'result') {
+          // The last result message wins, so reset the error state on each one.
+          const subtype = getString(msgObj, 'subtype');
+          isError = msgObj.is_error === true || subtype?.startsWith('error') === true;
+          errorMessage = undefined;
+          if (isError) {
+            const errors = Array.isArray(msgObj.errors)
+              ? msgObj.errors.filter((error): error is string => typeof error === 'string')
+              : [];
+            // A `success` subtype with is_error carries the API error text in
+            // `result`; the error_* subtypes carry it in `errors`.
+            const resultDetail = typeof msgObj.result === 'string' ? msgObj.result.trim() : '';
+            const subtypeDetail = subtype !== undefined && subtype !== 'success' ? subtype : '';
+            errorMessage = errors.join('\n') || resultDetail || subtypeDetail || 'Claude Code execution failed';
+          }
+
           const resultValue = msgObj.result ?? msgObj.text;
           resultText = typeof resultValue === 'string' ? resultValue : resultValue == null ? '' : String(resultValue);
 
@@ -149,7 +166,8 @@ export class ClaudeCodeProvider implements HarnessProvider {
           cacheCreationTokens,
           model: modelName,
         }),
-        isError: false,
+        isError,
+        errorMessage,
       });
     } catch (error: unknown) {
       return createRawResult({
