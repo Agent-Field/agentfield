@@ -49,7 +49,10 @@ describe('StatelessRateLimiter with AI SDK errors', () => {
     [{ 'retry-after-ms': '250', 'retry-after': '1' }, 0.25],
     [{ 'Retry-After-Ms': '1500' }, 1.5],
     [{ 'retry-after-ms': 'soon', 'retry-after': '90' }, 90],
-    [{ 'retry-after-ms': '-5', 'retry-after': '90' }, 90]
+    [{ 'retry-after-ms': '-5', 'retry-after': '90' }, 90],
+    [{ 'retry-after-ms': 'Infinity', 'retry-after': '90' }, 90],
+    [{ 'retry-after-ms': '1bogus', 'retry-after': '90' }, 90],
+    [{ 'retry-after-ms': ' ', 'retry-after': '90' }, 90]
   ])('reads the delay in seconds from %j', (headers, expected) => {
     const limiter = new StatelessRateLimiter();
 

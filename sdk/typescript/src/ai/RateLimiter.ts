@@ -154,8 +154,11 @@ export class StatelessRateLimiter {
       const retryAfterMsKey = Object.keys(headers).find((k) => k.toLowerCase() === 'retry-after-ms');
       if (retryAfterMsKey) {
         const raw = headers[retryAfterMsKey];
-        const parsed = parseFloat(String(Array.isArray(raw) ? raw[0] : raw));
-        if (parsed >= 0) {
+        // Number() rejects trailing junk ("1bogus") and Infinity, which would
+        // otherwise mask a valid `retry-after` header below.
+        const text = String(Array.isArray(raw) ? raw[0] : raw).trim();
+        const parsed = text === '' ? Number.NaN : Number(text);
+        if (Number.isFinite(parsed) && parsed >= 0) {
           return parsed / 1000;
         }
       }
