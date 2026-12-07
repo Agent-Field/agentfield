@@ -24,11 +24,11 @@ from agentfield.harness._codeaf_install import (
     truthy,
 )
 from agentfield.harness._result import FailureType, Metrics, RawResult
+from agentfield.harness.providers._base import _task_input
 from agentfield.harness.providers.aforge import (
     AforgeProvider,
     _numeric,
     _strip_openrouter_prefix,
-    _task_input,
 )
 
 if TYPE_CHECKING:

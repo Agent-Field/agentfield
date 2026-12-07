@@ -23,6 +23,9 @@ func NewGeminiProvider(binPath string) *GeminiProvider {
 }
 
 func (p *GeminiProvider) Execute(ctx context.Context, prompt string, options Options) (*RawResult, error) {
+	// gemini gets no system-prompt flag here, so prepend it to the task.
+	prompt = aforgeTaskInput(prompt, options.SystemPrompt)
+
 	cmd := []string{p.BinPath}
 
 	if options.PermissionMode == "auto" {
@@ -39,7 +42,7 @@ func (p *GeminiProvider) Execute(ctx context.Context, prompt string, options Opt
 	}
 
 	// Prompt passed via -p flag.
-	cmd = append(cmd, "-p", prompt)
+	cmd = append(cmd, "-p", argvSafePrompt(prompt))
 
 	env := make(map[string]string)
 	for k, v := range options.Env {
