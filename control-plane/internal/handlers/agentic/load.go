@@ -139,13 +139,16 @@ func computeStorageLoad(store LoadStore) (*LoadInfo, error) {
 	// of the load snapshot, so a query error just stops the count where it is
 	// (zero if the first page fails). QueryRunSummaries returns one page at a
 	// time (20 runs by default), so walk every page; counting only the first
-	// would cap the total.
+	// would cap the total. Sort by started_at: the default order
+	// (latest_activity) shifts as runs make progress, so a run could move
+	// between pages mid-walk and be skipped or counted twice.
 	active := 0
 	for offset := 0; ; {
 		summaries, total, err := store.QueryRunSummaries(ctx, types.ExecutionFilter{
 			ActiveOnly: true,
 			Limit:      activeRunsPageSize,
 			Offset:     offset,
+			SortBy:     "started_at",
 		})
 		if err != nil || len(summaries) == 0 {
 			break

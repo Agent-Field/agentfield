@@ -393,10 +393,12 @@ type pagedLoadStore struct {
 	fakeLoadStore
 	pageCap int
 	calls   int
+	sortBys []string
 }
 
 func (p *pagedLoadStore) QueryRunSummaries(_ context.Context, filter types.ExecutionFilter) ([]*storage.RunSummaryAggregation, int, error) {
 	p.calls++
+	p.sortBys = append(p.sortBys, filter.SortBy)
 	total := len(p.summaries)
 	if filter.Offset >= total {
 		return nil, total, nil
@@ -425,4 +427,7 @@ func TestComputeStorageLoad_WalksEveryPageOfActiveRuns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 20, info.ActiveExecutions, "10 runs x 2 running, across 4 pages")
 	assert.Equal(t, 4, store.calls, "stops once the last page is read")
+	// latest_activity (the default) changes while runs are active, which can
+	// shift a run between pages mid-walk. started_at never changes.
+	assert.Equal(t, []string{"started_at", "started_at", "started_at", "started_at"}, store.sortBys)
 }
