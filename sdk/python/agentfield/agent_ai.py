@@ -1073,9 +1073,15 @@ class AgentAI:
 
             if schema:
                 try:
-                    content = resp.choices[0].message.content
-                    json_data = json.loads(str(content))
-                    return schema(**json_data)
+                    content = str(resp.choices[0].message.content)
+                    try:
+                        return schema(**json.loads(content))
+                    except (json.JSONDecodeError, ValueError):
+                        # Same fallback as the non-tool path: the object may be
+                        # wrapped in a markdown fence or surrounding text.
+                        json_match = re.search(r"\{.*\}", content, re.DOTALL)
+                        if json_match:
+                            return schema(**json.loads(json_match.group()))
                 except (json.JSONDecodeError, ValueError):
                     pass
 
