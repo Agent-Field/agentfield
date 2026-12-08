@@ -139,6 +139,63 @@ describe('codex provider', () => {
     expect(result.result).toBeUndefined();
     expect(result.errorMessage).toBe('boom');
   });
+
+  it('extracts token usage from turn.completed events into metrics', async () => {
+    vi.spyOn(cli, 'runCli').mockResolvedValue({
+      stdout: [
+        '{"type":"thread.started","thread_id":"thread-1"}',
+        '{"type":"turn.completed","text":"done","usage":{"input_tokens":10,"output_tokens":5,"cached_input_tokens":3}}',
+      ].join('\n') + '\n',
+      stderr: '',
+      exitCode: 0,
+    });
+
+    const provider = new CodexProvider('codex');
+    const result = await provider.execute('hello', {});
+
+    expect(result.isError).toBe(false);
+    expect(result.metrics.inputTokens).toBe(10);
+    expect(result.metrics.outputTokens).toBe(5);
+    expect(result.metrics.cacheReadTokens).toBe(3);
+    expect(result.metrics.totalTokens).toBe(15);
+  });
+
+  it('uses the last usage event and supports nested turn/item usage payloads', async () => {
+    vi.spyOn(cli, 'runCli').mockResolvedValue({
+      stdout: [
+        '{"type":"turn.completed","usage":{"input_tokens":4,"output_tokens":2}}',
+        '{"type":"turn.completed","turn":{"usage":{"input_tokens":20,"output_tokens":8,"cache_read_input_tokens":6,"cache_creation_input_tokens":2}}}',
+      ].join('\n') + '\n',
+      stderr: '',
+      exitCode: 0,
+    });
+
+    const provider = new CodexProvider('codex');
+    const result = await provider.execute('hello', {});
+
+    expect(result.metrics.inputTokens).toBe(20);
+    expect(result.metrics.outputTokens).toBe(8);
+    expect(result.metrics.cacheReadTokens).toBe(6);
+    expect(result.metrics.cacheCreationTokens).toBe(2);
+    expect(result.metrics.totalTokens).toBe(28);
+  });
+
+  it('leaves token metrics undefined when no usage is reported', async () => {
+    vi.spyOn(cli, 'runCli').mockResolvedValue({
+      stdout: '{"type":"turn.completed","text":"done"}\n',
+      stderr: '',
+      exitCode: 0,
+    });
+
+    const provider = new CodexProvider('codex');
+    const result = await provider.execute('hello', {});
+
+    expect(result.metrics.inputTokens).toBeUndefined();
+    expect(result.metrics.outputTokens).toBeUndefined();
+    expect(result.metrics.cacheReadTokens).toBeUndefined();
+    expect(result.metrics.cacheCreationTokens).toBeUndefined();
+    expect(result.metrics.totalTokens).toBeUndefined();
+  });
 });
 
 describe('provider factory', () => {
