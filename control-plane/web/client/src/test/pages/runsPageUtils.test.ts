@@ -35,6 +35,8 @@ describe("runsPageUtils", () => {
     expect(formatDuration(950, true)).toBe("950ms");
     expect(formatDuration(1_500, true)).toBe("1.5s");
     expect(formatDuration(125_000, true)).toBe("2m 5s");
+    expect(formatDuration(119_600, true)).toBe("2m");
+    expect(formatDuration(3_599_600, true)).toBe("1h");
     expect(formatDuration(3 * 60 * 60 * 1000, true)).toBe("3h");
     expect(formatDuration((26 * 60 * 60 * 1000), true)).toBe("1d 2h");
 
