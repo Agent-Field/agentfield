@@ -34,6 +34,9 @@ DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_REDIRECTS = 3
 _CHUNK_SIZE = 64 * 1024
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+# Carrier-grade NAT shared space (RFC 6598). Not flagged as private by ipaddress,
+# but often routes to internal infrastructure.
+_CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
 
 
 def redact_url(url: str) -> str:
@@ -86,6 +89,7 @@ def assert_safe_download_url(url: str, *, purpose: str = "media") -> None:
     if (
         address.is_private
         or address.is_loopback
+        or (address.version == 4 and address in _CGNAT_V4)
         or address.is_link_local
         or address.is_unspecified
         or address.is_reserved
@@ -149,7 +153,14 @@ def fetch_bytes(
                 current = urljoin(current, location)
                 continue
 
-            response.raise_for_status()
+            if response.status_code != 200:
+                # 206 Partial Content would otherwise pass raise_for_status and
+                # yield a truncated body as if it were the whole file.
+                response.raise_for_status()
+                raise RuntimeError(
+                    f"{purpose.capitalize()} download from {redact_url(current)} "
+                    f"returned HTTP {response.status_code}, expected 200"
+                )
 
             content_length = response.headers.get("Content-Length")
             if content_length:

@@ -122,6 +122,18 @@ def test_alternate_ipv4_literal_forms_are_refused(url):
         assert_safe_download_url(url, purpose="image")
 
 
+def test_cgnat_shared_space_is_refused():
+    with pytest.raises(RuntimeError, match="private IP"):
+        assert_safe_download_url("https://100.64.1.1/a.png", purpose="image")
+
+
+def test_partial_content_is_refused(scripted_get):
+    scripted_get(_Resp(status_code=206, body=b"partial"))
+
+    with pytest.raises(RuntimeError, match="expected 200"):
+        fetch_bytes("https://cdn.example.com/a.bin", max_bytes=1024)
+
+
 def test_public_dotted_quad_is_allowed():
     assert_safe_download_url("https://8.8.8.8/a.png", purpose="image")
 
