@@ -155,10 +155,9 @@ class ClaudeCodeProvider:
 
                 msg_type = str(msg_dict.get("type", ""))
                 msg_subtype = str(msg_dict.get("subtype", ""))
-                if (
-                    msg_type == "result"
-                    or msg_subtype == "success"
-                    or msg_subtype.startswith("error")
+                if msg_type == "result" or (
+                    not msg_type
+                    and (msg_subtype == "success" or msg_subtype.startswith("error"))
                 ):
                     # The last result message wins, so reset the error state on each one.
                     is_error = (
@@ -179,6 +178,13 @@ class ClaudeCodeProvider:
                         result_detail = (
                             raw_res_val.strip() if isinstance(raw_res_val, str) else ""
                         )
+                        api_error_status = msg_dict.get("api_error_status")
+                        api_status_detail = (
+                            f"API error (HTTP {api_error_status})"
+                            if isinstance(api_error_status, int)
+                            and not isinstance(api_error_status, bool)
+                            else ""
+                        )
                         subtype_detail = (
                             msg_subtype
                             if msg_subtype and msg_subtype != "success"
@@ -187,6 +193,7 @@ class ClaudeCodeProvider:
                         error_message = (
                             "\n".join(errors)
                             or result_detail
+                            or api_status_detail
                             or subtype_detail
                             or "Claude Code execution failed"
                         )

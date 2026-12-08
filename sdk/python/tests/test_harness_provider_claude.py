@@ -404,3 +404,144 @@ async def test_execute_normal_success_has_no_error(monkeypatch):
     assert raw.error_message is None
     assert raw.result == "All done"
     assert raw.metrics.session_id == "sess-ok-1"
+
+
+@pytest.mark.asyncio
+async def test_execute_ignores_non_result_message_with_error_subtype(monkeypatch):
+    from agentfield.harness.providers.claude import ClaudeCodeProvider
+
+    class FakeClaudeAgentOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    def fake_query(*, prompt: str, options: FakeClaudeAgentOptions):
+        _ = (prompt, options)
+        return _AsyncStream(
+            [
+                {
+                    "type": "control_response",
+                    "subtype": "error",
+                    "result": "non-result control error",
+                },
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": "All done",
+                    "session_id": "sess-ctrl-1",
+                },
+            ]
+        )
+
+    fake_sdk = ModuleType("claude_agent_sdk")
+    setattr(fake_sdk, "ClaudeAgentOptions", FakeClaudeAgentOptions)
+    setattr(fake_sdk, "query", fake_query)
+    monkeypatch.setitem(__import__("sys").modules, "claude_agent_sdk", fake_sdk)
+
+    raw = await ClaudeCodeProvider().execute("hello", {})
+
+    assert raw.is_error is False
+    assert raw.error_message is None
+    assert raw.result == "All done"
+
+
+@pytest.mark.asyncio
+async def test_execute_later_success_clears_earlier_error(monkeypatch):
+    from agentfield.harness.providers.claude import ClaudeCodeProvider
+
+    class FakeClaudeAgentOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    def fake_query(*, prompt: str, options: FakeClaudeAgentOptions):
+        _ = (prompt, options)
+        return _AsyncStream(
+            [
+                {
+                    "type": "result",
+                    "subtype": "error_during_execution",
+                    "is_error": True,
+                    "errors": ["boom"],
+                },
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": "recovered",
+                },
+            ]
+        )
+
+    fake_sdk = ModuleType("claude_agent_sdk")
+    setattr(fake_sdk, "ClaudeAgentOptions", FakeClaudeAgentOptions)
+    setattr(fake_sdk, "query", fake_query)
+    monkeypatch.setitem(__import__("sys").modules, "claude_agent_sdk", fake_sdk)
+
+    raw = await ClaudeCodeProvider().execute("hello", {})
+
+    assert raw.is_error is False
+    assert raw.error_message is None
+    assert raw.result == "recovered"
+
+
+@pytest.mark.asyncio
+async def test_execute_never_reports_success_as_error_message(monkeypatch):
+    from agentfield.harness.providers.claude import ClaudeCodeProvider
+
+    class FakeClaudeAgentOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    def fake_query(*, prompt: str, options: FakeClaudeAgentOptions):
+        _ = (prompt, options)
+        return _AsyncStream(
+            [
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": True,
+                }
+            ]
+        )
+
+    fake_sdk = ModuleType("claude_agent_sdk")
+    setattr(fake_sdk, "ClaudeAgentOptions", FakeClaudeAgentOptions)
+    setattr(fake_sdk, "query", fake_query)
+    monkeypatch.setitem(__import__("sys").modules, "claude_agent_sdk", fake_sdk)
+
+    raw = await ClaudeCodeProvider().execute("hello", {})
+
+    assert raw.is_error is True
+    assert raw.error_message == "Claude Code execution failed"
+
+
+@pytest.mark.asyncio
+async def test_execute_falls_back_to_api_error_status(monkeypatch):
+    from agentfield.harness.providers.claude import ClaudeCodeProvider
+
+    class FakeClaudeAgentOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    def fake_query(*, prompt: str, options: FakeClaudeAgentOptions):
+        _ = (prompt, options)
+        return _AsyncStream(
+            [
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": True,
+                    "api_error_status": 503,
+                }
+            ]
+        )
+
+    fake_sdk = ModuleType("claude_agent_sdk")
+    setattr(fake_sdk, "ClaudeAgentOptions", FakeClaudeAgentOptions)
+    setattr(fake_sdk, "query", fake_query)
+    monkeypatch.setitem(__import__("sys").modules, "claude_agent_sdk", fake_sdk)
+
+    raw = await ClaudeCodeProvider().execute("hello", {})
+
+    assert raw.is_error is True
+    assert raw.error_message == "API error (HTTP 503)"
