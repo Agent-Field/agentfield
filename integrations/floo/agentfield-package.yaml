@@ -1,0 +1,51 @@
+name: floo
+version: 0.1.0
+description: Floo capability node that wraps the remote Floo MCP server so AgentField agents can build, deploy, and manage production web apps on Floo.
+author: AgentField
+type: agent_node
+main: node/floo-node
+
+agent_node:
+  node_id: floo-prod
+  default_port: 8015
+
+dependencies:
+  python: []
+  system: []
+
+capabilities:
+  skills:
+    - name: health
+      description: Confirm Floo MCP connectivity for the configured FLOO_KEY.
+    - name: list_tools
+      description: List the tools exposed by the remote Floo MCP server.
+    - name: call_tool
+      description: Call one Floo MCP tool by name with an arguments object, for example to create, deploy, or inspect an app.
+
+runtime:
+  auto_port: true
+  heartbeat_interval: 30
+  dev_mode: false
+
+environment:
+  AGENTFIELD_NODE_ID: floo-prod
+  AGENTFIELD_SERVER: http://localhost:8080
+
+user_environment:
+  required:
+    - name: FLOO_KEY
+      description: Floo API key, sent to the Floo MCP server as Authorization Bearer.
+      type: secret
+  optional:
+    - name: FLOO_MCP_URL
+      description: Floo MCP server URL.
+      type: string
+      default: https://api.getfloo.com/mcp
+
+metadata:
+  created_at: "2026-12-09"
+  sdk_version: ">=0.1.92"
+  language: go
+  platform: floo
+  integration_kind: capability_node
+  control_plane_source: none

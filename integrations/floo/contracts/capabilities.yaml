@@ -1,0 +1,32 @@
+version: 2026-12-09-v1
+node:
+  default_id: floo-prod
+  tags:
+    - floo
+    - mcp
+    - deployment
+    - hosting
+
+principles:
+  - Capabilities are deterministic Floo MCP operations, not build or deploy workflows.
+  - call_tool forwards the tool name and arguments object unchanged and preserves the Floo tool result.
+  - The Floo API key is sent only as the Authorization Bearer header to the Floo MCP server.
+
+skills:
+  health:
+    input: {}
+    output:
+      status: string
+      tools: list
+
+  list_tools:
+    input: {}
+    output:
+      tools: list
+
+  call_tool:
+    input:
+      name: string
+      arguments: optional object
+    output:
+      result: object
