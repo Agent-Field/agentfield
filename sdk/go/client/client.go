@@ -18,6 +18,7 @@ import (
 
 // Client provides a thin wrapper over the AgentField control plane REST API.
 type Client struct {
+	instanceID       string
 	baseURL          *url.URL
 	httpClient       *http.Client
 	token            string
@@ -42,6 +43,9 @@ func WithHTTPClient(h *http.Client) Option {
 		}
 	}
 }
+
+// WithInstanceID attaches the process owner to status and lifecycle requests.
+func WithInstanceID(id string) Option { return func(c *Client) { c.instanceID = id } }
 
 // WithBearerToken sets the Authorization header for each request.
 func WithBearerToken(token string) Option {
@@ -83,6 +87,7 @@ func WithDIDAuth(did, privateKeyJWK string) Option {
 var sensitiveCrossHostHeaders = []string{
 	"Authorization",
 	"X-API-Key",
+	"X-Agent-Instance-ID",
 	HeaderCallerDID,
 	HeaderDIDSignature,
 	HeaderDIDTimestamp,
@@ -265,6 +270,9 @@ func (c *Client) do(ctx context.Context, method string, endpoint string, body an
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	if c.instanceID != "" {
+		req.Header.Set("X-Agent-Instance-ID", c.instanceID)
+	}
 
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)

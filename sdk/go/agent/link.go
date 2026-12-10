@@ -350,7 +350,7 @@ func (a *Agent) linkOnce(target string) (bool, int) {
 	} else if a.cfg.Token != "" {
 		header.Set("Authorization", "Bearer "+a.cfg.Token)
 	}
-	header.Set("X-Agent-Instance-ID", a.cfg.NodeID)
+	header.Set("X-Agent-Instance-ID", processInstanceID)
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 	conn, resp, err := dialer.Dial(target, header)
 	if err != nil {
@@ -363,7 +363,7 @@ func (a *Agent) linkOnce(target string) (bool, int) {
 	// Publish the connection only after hello so a concurrent ask cannot
 	// send an up-frame before the control plane has adopted the link.
 	if !writeLinkFrame(context.Background(), conn, linkFrame{T: "hello", Seq: 1}, map[string]any{
-		"instance_id": a.cfg.NodeID, "sdk": "go", "version": a.cfg.Version, "accepts": []string{"http", "steer", "cancel"},
+		"instance_id": processInstanceID, "inflight": a.inflightIDs(), "sdk": "go", "version": a.cfg.Version, "accepts": []string{"http", "steer", "cancel"},
 	}) {
 		return false, 0
 	}
@@ -387,6 +387,22 @@ func (a *Agent) linkOnce(target string) (bool, int) {
 		case <-a.stopLease:
 			_ = conn.Close()
 		case <-stop:
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				phase := "ready"
+				if a.isShuttingDown() {
+					phase = "draining"
+				}
+				_, _ = a.linkAskContext(context.Background(), "heartbeat", "", map[string]any{"instance_id": processInstanceID, "phase": phase, "inflight": a.inflightIDs()}, 5*time.Second)
+			}
 		}
 	}()
 	a.logger.Printf("node link up (%s)", target)

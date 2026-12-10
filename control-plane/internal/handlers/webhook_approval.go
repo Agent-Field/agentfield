@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -297,6 +298,9 @@ func (c *webhookApprovalController) applyApprovalDecision(ctx *gin.Context, exec
 		if current == nil {
 			return nil, fmt.Errorf("execution %s not found", executionID)
 		}
+		if types.IsTerminalExecutionStatus(current.Status) && !(reaperTimeout && current.Status == types.ExecutionStatusTimeout) {
+			return nil, fmt.Errorf("execution is terminal: %w", errTerminalStatusConflict)
+		}
 		current.Status = newStatus
 		current.StatusReason = newStatusReason
 		if decision != "approved" && decision != "request_changes" {
@@ -306,6 +310,10 @@ func (c *webhookApprovalController) applyApprovalDecision(ctx *gin.Context, exec
 		}
 		return current, nil
 	})
+	if errors.Is(updateErr, errTerminalStatusConflict) {
+		ctx.JSON(http.StatusConflict, gin.H{"error": "execution has ended; approval cannot resume it"})
+		return
+	}
 	if updateErr != nil {
 		logger.Logger.Error().Err(updateErr).Str("execution_id", executionID).Msg("failed to update execution record from approval webhook — proceeding with workflow update")
 		recordSyncFailed = true
@@ -323,6 +331,9 @@ func (c *webhookApprovalController) applyApprovalDecision(ctx *gin.Context, exec
 	err := c.store.UpdateWorkflowExecution(reqCtx, executionID, func(current *types.WorkflowExecution) (*types.WorkflowExecution, error) {
 		if current == nil {
 			return nil, fmt.Errorf("execution %s not found", executionID)
+		}
+		if types.IsTerminalExecutionStatus(current.Status) && !(reaperTimeout && current.Status == types.ExecutionStatusTimeout) {
+			return nil, fmt.Errorf("execution is terminal: %w", errTerminalStatusConflict)
 		}
 		current.Status = newStatus
 		current.StatusReason = newStatusReason
@@ -355,6 +366,10 @@ func (c *webhookApprovalController) applyApprovalDecision(ctx *gin.Context, exec
 		}
 		return current, nil
 	})
+	if errors.Is(err, errTerminalStatusConflict) {
+		ctx.JSON(http.StatusConflict, gin.H{"error": "execution has ended; approval cannot resume it"})
+		return
+	}
 	if err != nil {
 		logger.Logger.Error().Err(err).Str("execution_id", executionID).Msg("failed to update workflow execution from approval webhook")
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update execution"})
@@ -629,13 +644,25 @@ func (c *webhookApprovalController) notifyApprovalCallback(cb approvalCallback) 
 // attemptApprovalCallback makes one delivery. It answers whether a failure is
 // worth retrying and the failure's words ("" when delivered).
 func (c *webhookApprovalController) attemptApprovalCallback(cb approvalCallback, body []byte) (bool, string) {
-	client := approvalCallbackClient(cb.url)
 	req, err := http.NewRequest(http.MethodPost, cb.url, bytes.NewReader(body))
 	if err != nil {
 		return false, err.Error()
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	req.Header.Set("X-Execution-ID", cb.executionID)
+	// Without an instance assignment, keep the callback's original node route.
+	if c.store != nil {
+		if e, err := c.store.GetExecutionRecord(context.Background(), cb.executionID); err == nil && e != nil && e.InstanceID != "" {
+			req.Header.Set("X-Agent-Instance-ID", e.InstanceID)
+			if endpoint := agenturl.InstanceEndpoint(e.AgentNodeID, e.InstanceID); endpoint != "" {
+				if u, err := url.Parse(endpoint); err == nil {
+					req.URL.Scheme = u.Scheme
+					req.URL.Host = u.Host
+				}
+			}
+		}
+	}
+	resp, err := approvalCallbackClient(req.URL.String()).Do(req)
 	if err != nil {
 		// A refused destination stays refused; only a transient failure
 		// (the link not up yet, a timeout, a reset) is worth another try.

@@ -47,6 +47,8 @@ type Outcome struct {
 
 // Delivery is one thing the control plane sends down a node's link.
 type Delivery struct {
+	InstanceID string
+
 	Kind        string
 	ExecutionID string
 	// Dedupe is the trigger's idempotency key, carried to the node so it can
@@ -66,13 +68,14 @@ type Delivery struct {
 }
 
 type pending struct {
-	id      string
-	node    string
-	d       Delivery
-	sentAt  time.Time
-	tries   int
-	expires time.Time
-	settled bool
+	id         string
+	node       string
+	d          Delivery
+	sentAt     time.Time
+	tries      int
+	expires    time.Time
+	settled    bool
+	generation string
 }
 
 type agentGetter interface {
@@ -102,12 +105,15 @@ type Hub struct {
 	PongWait       time.Duration
 	Sweep          time.Duration
 
-	mu     sync.Mutex
-	links  map[string]*link
-	queue  map[string][]*pending
-	byID   map[string]*pending
-	once   sync.Once
-	stopCh chan struct{}
+	poolMu  sync.Mutex
+	pools   map[string]*instancePool
+	poolErr error
+	mu      sync.Mutex
+	links   map[string]*link
+	queue   map[string][]*pending
+	byID    map[string]*pending
+	once    sync.Once
+	stopCh  chan struct{}
 }
 
 type link struct {
@@ -139,6 +145,8 @@ func (h *Hub) init() {
 		if h.Sweep <= 0 {
 			h.Sweep = time.Second
 		}
+		h.loadPools()
+		h.watchTerminals()
 		go h.sweep()
 	})
 }
@@ -169,7 +177,12 @@ func (h *Hub) Live(node string) bool {
 	h.init()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.links[node] != nil
+	for _, l := range h.links {
+		if l.node == node {
+			return true
+		}
+	}
+	return false
 }
 
 // LiveFor says node holds a link now that serves deliveries of kind. A link
@@ -178,14 +191,12 @@ func (h *Hub) LiveFor(node, kind string) bool {
 	h.init()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	l := h.links[node]
-	if l == nil {
-		return false
+	for _, l := range h.links {
+		if l.node == node && linkAccepts(l, kind) {
+			return true
+		}
 	}
-	if l.accepts == nil {
-		return kind == KindDispatch || kind == KindCancel
-	}
-	return l.accepts[kind]
+	return false
 }
 
 // Links is every node with a live link and its instance, for status pages.
@@ -194,8 +205,8 @@ func (h *Hub) Links() map[string]string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make(map[string]string, len(h.links))
-	for n, l := range h.links {
-		out[n] = l.instance
+	for _, l := range h.links {
+		out[l.node] = l.instance
 	}
 	return out
 }
@@ -213,11 +224,25 @@ func (h *Hub) Deliver(node string, d Delivery) string {
 			ttl = time.Hour
 		}
 	}
+	if d.InstanceID == "" {
+		d.InstanceID = h.ExecutionInstance(context.Background(), node, d.ExecutionID)
+	}
 	p := &pending{id: newID("dlv_"), node: node, d: d, expires: time.Now().Add(ttl)}
 	h.mu.Lock()
-	h.queue[node] = append(h.queue[node], p)
+	key := instanceKey(node, d.InstanceID)
+	l := h.links[key]
+	if l == nil && d.InstanceID == "" {
+		for _, candidate := range h.links {
+			if candidate.node == node {
+				l = candidate
+				p.d.InstanceID = l.instance
+				break
+			}
+		}
+	}
+	key = instanceKey(node, p.d.InstanceID)
+	h.queue[key] = append(h.queue[key], p)
 	h.byID[p.id] = p
-	l := h.links[node]
 	h.mu.Unlock()
 	if l != nil {
 		h.push(l, p)
@@ -230,15 +255,24 @@ func (h *Hub) Pending(node string) int {
 	h.init()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.queue[node])
+	n := 0
+	for _, q := range h.queue {
+		for _, p := range q {
+			if p.node == node {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func (h *Hub) push(l *link, p *pending) {
 	h.mu.Lock()
-	if p.settled {
+	if p.settled || (p.d.InstanceID != "" && instanceKey(p.node, p.d.InstanceID) != instanceKey(l.node, l.instance)) || h.links[instanceKey(l.node, l.instance)] != l {
 		h.mu.Unlock()
 		return
 	}
+	p.generation = l.id
 	p.sentAt = time.Now()
 	p.tries++
 	tries := p.tries
@@ -272,15 +306,20 @@ func (h *Hub) settle(id string, o Outcome) bool {
 	}
 	p.settled = true
 	delete(h.byID, id)
-	q := h.queue[p.node]
+	key := instanceKey(p.node, p.d.InstanceID)
+	q := h.queue[key]
+	if len(q) == 0 {
+		key = p.node
+		q = h.queue[key]
+	}
 	for i, x := range q {
 		if x == p {
-			h.queue[p.node] = append(q[:i:i], q[i+1:]...)
+			h.queue[key] = append(q[:i:i], q[i+1:]...)
 			break
 		}
 	}
-	if len(h.queue[p.node]) == 0 {
-		delete(h.queue, p.node)
+	if len(h.queue[key]) == 0 {
+		delete(h.queue, key)
 	}
 	h.mu.Unlock()
 	if p.d.OnSettle != nil {
@@ -299,6 +338,7 @@ func (h *Hub) sweep() {
 			return
 		case <-t.C:
 		}
+		h.expireInstances()
 		now := time.Now()
 		var expired []string
 		type send struct {
@@ -444,6 +484,14 @@ func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
 		if !helloed && f.T != THello {
 			continue
 		}
+		if helloed {
+			h.mu.Lock()
+			current := h.links[instanceKey(node, l.instance)] == l
+			h.mu.Unlock()
+			if !current {
+				break
+			}
+		}
 		switch f.T {
 		case THello:
 			var hello Hello
@@ -458,6 +506,30 @@ func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
 					l.accepts[k] = true
 				}
 			}
+			if helloed {
+				continue
+			}
+			h.poolMu.Lock()
+			p := h.pool(node)
+			i := p.Instances[l.instance]
+			if l.instance != "" && l.instance != node {
+				if i == nil {
+					i = &Instance{ID: l.instance}
+					p.Instances[l.instance] = i
+				}
+				if i.Lost || (!i.LeaseExpiry.IsZero() && time.Now().After(i.LeaseExpiry)) {
+					h.poolMu.Unlock()
+					_ = conn.Close()
+					return
+				}
+				i.HasLink = true
+				i.LinkID = l.id
+				i.Ready = true
+				i.LeaseExpiry = time.Now().Add(h.PongWait)
+				i.DisconnectedAt = time.Time{}
+				_ = h.savePool(context.Background(), node)
+			}
+			h.poolMu.Unlock()
 			h.adopt(l)
 			helloed = true
 			logger.Logger.Info().Str("node_id", node).Str("instance_id", l.instance).Str("link_id", l.id).Int("inflight", len(hello.Inflight)).Msg("nodelink: link up")
@@ -470,10 +542,19 @@ func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
 			if ack.Outcome == "" {
 				ack.Outcome = OutcomeAccepted
 			}
-			h.settle(f.ID, Outcome(ack))
+			h.mu.Lock()
+			pending := h.byID[f.ID]
+			owns := h.links[instanceKey(node, l.instance)] == l && pending != nil && pending.generation == l.id && (pending.d.InstanceID == "" || instanceKey(node, pending.d.InstanceID) == instanceKey(node, l.instance))
+			h.mu.Unlock()
+			if owns {
+				h.settle(f.ID, Outcome(ack))
+			}
 		case THeartbeat:
 			var hb Heartbeat
 			_ = json.Unmarshal(f.Body, &hb)
+			if hb.Phase == "draining" {
+				_, _ = h.RenewInstance(context.Background(), node, l.instance, "draining", h.PongWait)
+			}
 			code, msg := h.lease(l, hb.Inflight, hb.HealthScore)
 			_ = l.send(Frame{T: TOK, Seq: f.Seq}, OKBody{Code: code, Error: msg})
 		case TStatus, TProgress:
@@ -481,6 +562,15 @@ func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
 			if f.T == TProgress {
 				body = asRunning(body)
 			}
+			var status map[string]any
+			_ = json.Unmarshal(body, &status)
+			if status == nil {
+				status = map[string]any{}
+			}
+			if l.instance != "" && l.instance != node {
+				status["instance_id"] = l.instance
+			}
+			body, _ = json.Marshal(status)
 			code, msg := h.reenter(http.MethodPost, "/api/v1/executions/"+url.PathEscape(f.Exec)+"/status", body)
 			_ = l.send(Frame{T: TOK, Seq: f.Seq, Exec: f.Exec}, OKBody{Code: code, Error: msg})
 		case TLog:
@@ -497,14 +587,21 @@ func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
 	logger.Logger.Info().Str("node_id", node).Str("link_id", l.id).Msg("nodelink: link down")
 }
 
-// adopt makes l the node's link. PROTOTYPE: one link per node; a newer link
-// replaces an older one (a reconnect that beat the old socket's timeout).
+// adopt replaces only this boot's connection. Siblings remain linked.
 func (h *Hub) adopt(l *link) {
 	h.mu.Lock()
-	old := h.links[l.node]
-	h.links[l.node] = l
+	key := instanceKey(l.node, l.instance)
+	old := h.links[key]
+	h.links[key] = l
+	if key != l.node {
+		for _, p := range h.queue[l.node] {
+			p.d.InstanceID = l.instance
+			h.queue[key] = append(h.queue[key], p)
+		}
+		delete(h.queue, l.node)
+	}
 	// Everything sent on an older link and not acked goes again now.
-	for _, p := range h.queue[l.node] {
+	for _, p := range h.queue[instanceKey(l.node, l.instance)] {
 		p.sentAt = time.Time{}
 	}
 	h.mu.Unlock()
@@ -515,10 +612,23 @@ func (h *Hub) adopt(l *link) {
 
 func (h *Hub) drop(l *link) {
 	h.mu.Lock()
-	if h.links[l.node] == l {
-		delete(h.links, l.node)
+	key := instanceKey(l.node, l.instance)
+	current := h.links[key] == l
+	if current {
+		delete(h.links, key)
 	}
 	h.mu.Unlock()
+	if current {
+		h.poolMu.Lock()
+		if p := h.pools[l.node]; p != nil {
+			if i := p.Instances[l.instance]; i != nil {
+				i.LinkID = ""
+				i.DisconnectedAt = time.Now()
+				_ = h.savePool(context.Background(), l.node)
+			}
+		}
+		h.poolMu.Unlock()
+	}
 	if h.Pipe != nil {
 		h.Pipe.unsubscribe(l)
 	}
@@ -527,7 +637,7 @@ func (h *Hub) drop(l *link) {
 // flush pushes everything waiting for l's node, oldest first.
 func (h *Hub) flush(l *link) {
 	h.mu.Lock()
-	q := append([]*pending(nil), h.queue[l.node]...)
+	q := append([]*pending(nil), h.queue[instanceKey(l.node, l.instance)]...)
 	h.mu.Unlock()
 	for _, p := range q {
 		h.push(l, p)
@@ -536,7 +646,25 @@ func (h *Hub) flush(l *link) {
 
 // lease is a heartbeat re-entered as the lease PATCH, with inflight.
 func (h *Hub) lease(l *link, inflight []string, score *int) (int, string) {
-	body := map[string]any{"phase": "ready", "inflight": inflight}
+	phase := "ready"
+	h.poolMu.Lock()
+	if p := h.pools[l.node]; p != nil {
+		if i := p.Instances[l.instance]; i != nil {
+			if i.Lost || time.Now().After(i.LeaseExpiry) {
+				h.poolMu.Unlock()
+				return http.StatusConflict, "node instance lost"
+			}
+			i.LeaseExpiry = time.Now().Add(h.PongWait)
+			if i.Draining {
+				phase = "draining"
+			}
+		}
+	}
+	h.poolMu.Unlock()
+	body := map[string]any{"phase": phase, "inflight": inflight}
+	if l.instance != "" && l.instance != l.node {
+		body["instance_id"] = l.instance
+	}
 	if l.version != "" {
 		body["version"] = l.version
 	}
@@ -584,4 +712,28 @@ func newID(prefix string) string {
 	b := make([]byte, 10)
 	_, _ = rand.Read(b)
 	return prefix + hex.EncodeToString(b)
+}
+
+func linkAccepts(l *link, kind string) bool {
+	if l == nil {
+		return false
+	}
+	if l.accepts == nil {
+		return kind == KindDispatch || kind == KindCancel
+	}
+	return l.accepts[kind]
+}
+func (h *Hub) LiveInstanceFor(node, instance, kind string) bool {
+	h.init()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if instance != "" {
+		return linkAccepts(h.links[instanceKey(node, instance)], kind)
+	}
+	for _, l := range h.links {
+		if l.node == node && linkAccepts(l, kind) {
+			return true
+		}
+	}
+	return false
 }

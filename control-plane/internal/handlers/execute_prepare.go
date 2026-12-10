@@ -136,7 +136,7 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	// also exempt: a replay hit is served from the recorded run without ever
 	// contacting the agent, so the node being down must not reject it (a
 	// replay miss simply dials and fails exactly as it did before this gate).
-	if agent.DeploymentType != "serverless" && strings.TrimSpace(headers.replaySourceRunID) == "" {
+	if agent.DeploymentType != "serverless" && strings.TrimSpace(headers.replaySourceRunID) == "" && !agenturl.HasInstances(agent.ID) {
 		if agentIsDraining(agent) {
 			agent, err = c.waitForDrainingAgent(ctx, agent, target.NodeID)
 			if err != nil {
@@ -227,6 +227,23 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		UpdatedAt:         now,
 	}
 
+	if hit == nil {
+		instance, endpoint, assignErr := agenturl.AssignExecution(ctx, exec)
+		if assignErr != nil {
+			return nil, assignErr
+		}
+		exec.InstanceID = instance
+		if endpoint != "" {
+			copyAgent := *agent
+			copyAgent.BaseURL = endpoint
+			agent = &copyAgent
+		}
+		defer func() {
+			if !slotTransferred {
+				agenturl.ReleaseAssignment(ctx, exec.AgentNodeID, exec.ExecutionID)
+			}
+		}()
+	}
 	agentPayload := make(map[string]interface{}, len(req.Input))
 	for key, value := range req.Input {
 		agentPayload[key] = value

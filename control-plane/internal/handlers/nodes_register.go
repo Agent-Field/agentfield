@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
@@ -276,18 +276,15 @@ func isServerlessDiscoveryHostAllowed(host string, allowedHosts []string) bool {
 	return false
 }
 
+var instanceRegistrationMu sync.Mutex
+
 // RegisterNodeHandler handles the registration of a new agent node.
 func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *services.UIService, didService *services.DIDService, presenceManager *services.PresenceManager, didWebService *services.DIDWebService, tagApprovalService *services.TagApprovalService, resumeDependencies ...InterruptedRunResumeDependencies) gin.HandlerFunc {
-	var resumeController *executionController
-	if len(resumeDependencies) > 0 {
-		if executionStore, ok := storageProvider.(ExecutionStore); ok {
-			deps := resumeDependencies[0]
-			resumeController = newExecutionController(executionStore, deps.Payloads, deps.Webhooks, deps.Timeout, deps.InternalToken)
-		}
-	}
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
 		endpoints := newRegistrationEndpointValidator(ctx)
+		instanceRegistrationMu.Lock()
+		defer instanceRegistrationMu.Unlock()
 		var newNode types.AgentNode
 
 		// Log the incoming request
@@ -570,36 +567,12 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			}
 		}
 
-		// Detect a mid-flight redeploy BEFORE storing the new row, so we can
-		// compare the *previously stored* instance_id against the one the new
-		// process is sending. If they're both non-empty and differ, the previous
-		// OS process is gone — every in-flight Agent.call awaiting a result
-		// inside that process is orphaned (its in-memory poll died with the
-		// process). We must fail those rows or the parent reasoner sits in
-		// `running` forever in the DAG. See PR #532 for the production trace
-		// (run_1778004368903_9345a88f).
-		//
-		// Strict guard: BOTH must be non-empty. An empty stored value means
-		// the prior process was on an older SDK that didn't report instance_id;
-		// we can't safely conclude its work is dead, so we don't reap.
-		// The feature gate prevents the deferred reap goroutine from being armed.
-		shouldReapOrphans := AgentOrphanReapEnabled() &&
-			isReRegistration &&
-			existingNode != nil &&
-			strings.TrimSpace(existingNode.InstanceID) != "" &&
-			strings.TrimSpace(newNode.InstanceID) != "" &&
-			existingNode.InstanceID != newNode.InstanceID
-		oldInstanceID := ""
-		reapCreatedBefore := time.Time{}
-		if shouldReapOrphans {
-			oldInstanceID = existingNode.InstanceID
-			// This wall-clock boundary is best-effort when multiple control-plane
-			// replicas have skewed clocks. It prevents this instance-scoped reap
-			// from claiming work created after the replacement registered; the
-			// stale-execution sweep remains the backstop for missed old work.
-			reapCreatedBefore = time.Now().UTC()
+		// An explicit boot joins the pool; only lease/link loss proves a sibling
+		// is gone. Registration must never arm replacement orphan cleanup.
+		if err := agenturl.RegisterInstance(ctx, &newNode); err != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
 		}
-
 		// Store the new node
 		if err := storageProvider.RegisterAgent(ctx, &newNode); err != nil {
 			logger.Logger.Error().Err(err).Msg("❌ Storage error")
@@ -608,68 +581,6 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		}
 		events.PublishNodeRegistered(newNode.ID, &newNode)
 		InvalidateDiscoveryCache()
-
-		if shouldReapOrphans {
-			// Detach cleanup from the registration request. The departing pod may
-			// still complete work during its termination grace period. This timer is
-			// in-memory and is lost if the control plane restarts; the stale-execution
-			// sweep is the backstop for any executions left non-terminal.
-			nodeID, newInstanceID := newNode.ID, newNode.InstanceID
-			go func() {
-				grace := AgentDrainGrace()
-				if grace > 0 {
-					timer := time.NewTimer(grace)
-					defer timer.Stop()
-					<-timer.C
-				}
-				reason := fmt.Sprintf(
-					"agent_restart_orphaned: previous instance %s is gone and the execution did not complete within the drain window",
-					oldInstanceID,
-				)
-				reaper, ok := storageProvider.(interface {
-					MarkAgentInstanceExecutionsOrphaned(context.Context, string, string, string, time.Time) (int, error)
-				})
-				if !ok {
-					logger.Logger.Error().Str("agent_node_id", nodeID).Msg("storage does not support instance-scoped orphan cleanup; relying on stale sweep")
-					return
-				}
-				reapCtx, cancelReap := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancelReap()
-				reaped, reapErr := reaper.MarkAgentInstanceExecutionsOrphaned(reapCtx, nodeID, oldInstanceID, reason, reapCreatedBefore)
-				if errors.Is(reapCtx.Err(), context.DeadlineExceeded) {
-					logger.Logger.Error().
-						Str("agent_node_id", nodeID).
-						Str("old_instance_id", oldInstanceID).
-						Msg("⚠️ Timed out reaping orphaned executions on agent restart")
-				}
-				if reapErr != nil {
-					// Best-effort: log loudly but don't fail the registration. The agent
-					// is already persisted; the existing stale-execution sweep will
-					// eventually clean these up via the 30-minute updated_at fallback.
-					logger.Logger.Error().Err(reapErr).
-						Str("agent_node_id", nodeID).
-						Str("old_instance_id", oldInstanceID).
-						Str("new_instance_id", newInstanceID).
-						Msg("⚠️ Failed to reap orphaned executions on agent restart; falling back to stale-execution sweep")
-				} else if reaped > 0 {
-					logger.Logger.Warn().
-						Int("orphans_reaped", reaped).
-						Str("agent_node_id", nodeID).
-						Str("old_instance_id", oldInstanceID).
-						Str("new_instance_id", newInstanceID).
-						Msg("🧹 Reaped in-flight executions orphaned by agent restart")
-					if resumeController != nil {
-						resumeController.handOffInterruptedAgentExecutions(reapCtx, nodeID, oldInstanceID)
-					}
-				} else {
-					logger.Logger.Debug().
-						Str("agent_node_id", nodeID).
-						Str("old_instance_id", oldInstanceID).
-						Str("new_instance_id", newInstanceID).
-						Msg("Agent restart detected; no in-flight executions to reap")
-				}
-			}()
-		}
 
 		logger.Logger.Debug().Msgf("✅ Successfully registered node: %s", newNode.ID)
 

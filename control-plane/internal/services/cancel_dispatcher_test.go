@@ -24,8 +24,15 @@ import (
 type fakeAgentStore struct {
 	storage.StorageProvider
 
-	mu     sync.Mutex
-	agents map[string]*types.AgentNode
+	mu         sync.Mutex
+	agents     map[string]*types.AgentNode
+	executions map[string]*types.Execution
+}
+
+func (s *fakeAgentStore) GetExecutionRecord(_ context.Context, id string) (*types.Execution, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.executions[id], nil
 }
 
 func newFakeAgentStore() *fakeAgentStore {
@@ -53,11 +60,11 @@ func TestCancelDispatcher_DeliversCallback(t *testing.T) {
 	bus := events.NewExecutionEventBus()
 
 	var (
-		calls       int32
-		gotPath     string
-		gotBody     map[string]any
-		gotHeaders  http.Header
-		callDoneCh  = make(chan struct{}, 1)
+		calls      int32
+		gotPath    string
+		gotBody    map[string]any
+		gotHeaders http.Header
+		callDoneCh = make(chan struct{}, 1)
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

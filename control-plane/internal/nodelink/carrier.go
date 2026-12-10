@@ -60,12 +60,16 @@ func reasonerPath(req *http.Request) (string, bool) {
 func (h *Hub) RoundTripLink(node string, req *http.Request) (*http.Response, error) {
 	h.init()
 	ctx := req.Context()
+	instance := req.Header.Get("X-Agent-Instance-ID")
+	if instance == "" {
+		instance = h.ExecutionInstance(ctx, node, req.Header.Get("X-Execution-ID"))
+	}
 	reasoner, dispatchable := reasonerPath(req)
 	kind := func() string {
-		if h.LiveFor(node, KindHTTP) {
+		if h.LiveInstanceFor(node, instance, KindHTTP) {
 			return KindHTTP
 		}
-		if dispatchable && h.LiveFor(node, KindDispatch) {
+		if dispatchable && h.LiveInstanceFor(node, instance, KindDispatch) {
 			return KindDispatch
 		}
 		return ""
@@ -104,7 +108,7 @@ func (h *Hub) RoundTripLink(node string, req *http.Request) (*http.Response, err
 		ttl = time.Until(d)
 	}
 	done := make(chan Outcome, 1)
-	d := Delivery{Kind: k, ExecutionID: req.Header.Get("X-Execution-ID"), TTL: ttl, OnSettle: func(o Outcome) { done <- o }}
+	d := Delivery{InstanceID: instance, Kind: k, ExecutionID: req.Header.Get("X-Execution-ID"), TTL: ttl, OnSettle: func(o Outcome) { done <- o }}
 	if k == KindHTTP {
 		d.HTTP = &HTTPRequest{Method: req.Method, Path: path, Headers: headers, Body: body}
 	} else {

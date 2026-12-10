@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
@@ -117,10 +118,13 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 
 		// Try to parse enhanced heartbeat data (optional)
 		var enhancedHeartbeat struct {
-			Version     string `json:"version,omitempty"`
-			Status      string `json:"status,omitempty"`
-			Timestamp   string `json:"timestamp,omitempty"`
-			HealthScore *int   `json:"health_score,omitempty"`
+			InstanceID  string   `json:"instance_id,omitempty"`
+			Phase       string   `json:"phase,omitempty"`
+			Inflight    []string `json:"inflight"`
+			Version     string   `json:"version,omitempty"`
+			Status      string   `json:"status,omitempty"`
+			Timestamp   string   `json:"timestamp,omitempty"`
+			HealthScore *int     `json:"health_score,omitempty"`
 		}
 
 		// Read the request body if present
@@ -133,6 +137,32 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 			}
 		}
 
+		if enhancedHeartbeat.InstanceID == "" {
+			enhancedHeartbeat.InstanceID = c.GetHeader("X-Agent-Instance-ID")
+		}
+		if enhancedHeartbeat.InstanceID != "" && enhancedHeartbeat.InstanceID != nodeID {
+			phase := enhancedHeartbeat.Phase
+			if phase == "" {
+				phase = enhancedHeartbeat.Status
+			}
+			if phase == "running" {
+				phase = "ready"
+			}
+			aggregate, err := agenturl.RenewInstance(ctx, nodeID, enhancedHeartbeat.InstanceID, phase, DefaultLeaseTTL)
+			if err != nil {
+				c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+				return
+			}
+			enhancedHeartbeat.Status = aggregate
+			if aggregate == "ready" {
+				score := 100
+				enhancedHeartbeat.HealthScore = &score
+			}
+			if enhancedHeartbeat.Inflight != nil {
+				ResolveOfflineHolds(ctx, storageProvider, nodeID, enhancedHeartbeat.Inflight, enhancedHeartbeat.InstanceID)
+				TouchInflightExecutions(ctx, storageProvider, nodeID, enhancedHeartbeat.Inflight, enhancedHeartbeat.InstanceID)
+			}
+		}
 		// Check if database update is needed using caching
 		now := time.Now().UTC()
 		if presenceManager != nil && presenceManager.HasLease(nodeID) {
@@ -163,7 +193,7 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 			}
 
 			// Register agent with health monitor for HTTP-based monitoring
-			if healthMonitor != nil {
+			if healthMonitor != nil && !agenturl.HasInstances(nodeID) {
 				healthMonitor.RegisterAgent(nodeID, existingNode.BaseURL)
 			}
 

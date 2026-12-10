@@ -226,16 +226,11 @@ type NodeHealthConfig struct {
 	// for a few seconds but the control plane has not noticed yet.
 	// 0 = default 15s. Set to a negative duration to disable the wait.
 	AgentRestartGrace time.Duration `yaml:"agent_restart_grace" mapstructure:"agent_restart_grace"`
-	// AgentDrainGrace delays instance-scoped orphan cleanup after a replacement
-	// registers, allowing the departing process to finish accepted work.
-	// 0 = default 60s. Set to a negative duration to disable deferred cleanup.
+	// AgentDrainGrace bounds the legacy logical-node offline/restart admission
+	// wait. It does not defer loss of an explicitly identified instance.
 	AgentDrainGrace time.Duration `yaml:"agent_drain_grace" mapstructure:"agent_drain_grace"`
-	// AgentOrphanReapEnabled controls whether a replacement registration marks
-	// the departing instance's in-flight executions orphaned. Default true.
-	// Set false for deployments running replicas>1 behind one node id, where a
-	// sibling replica registering is indistinguishable from a replacement. A
-	// pointer preserves the distinction between omitted (default true) and an
-	// explicit false across YAML, Viper, database overlays, and programmatic use.
+	// AgentOrphanReapEnabled remains parseable for configuration compatibility.
+	// Registration no longer infers process loss; instance leases own cleanup.
 	AgentOrphanReapEnabled *bool `yaml:"agent_orphan_reap_enabled" mapstructure:"agent_orphan_reap_enabled"`
 	// ResumeInterruptedRuns enables bounded workflow-scope handoff for run roots
 	// interrupted by agent or control-plane shutdown. Default false.

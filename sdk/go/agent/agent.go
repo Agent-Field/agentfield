@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,17 @@ import (
 	triggerspkg "github.com/Agent-Field/agentfield/sdk/go/triggers"
 	"github.com/Agent-Field/agentfield/sdk/go/types"
 )
+
+// processInstanceID is shared by every Agent in this boot and survives reconnects.
+var processInstanceID = func() string {
+	var b [16]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	b[6] = (b[6] & 15) | 64
+	b[8] = (b[8] & 63) | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}()
 
 type executionContextKey struct{}
 
@@ -711,7 +723,7 @@ func New(cfg Config) (*Agent, error) {
 	}
 
 	if strings.TrimSpace(cfg.AgentFieldURL) != "" {
-		opts := []client.Option{client.WithHTTPClient(httpClient), client.WithBearerToken(cfg.Token)}
+		opts := []client.Option{client.WithInstanceID(processInstanceID), client.WithHTTPClient(httpClient), client.WithBearerToken(cfg.Token)}
 		if apiKey := strings.TrimSpace(cfg.APIKey); apiKey != "" {
 			opts = append(opts, client.WithAPIKey(apiKey))
 		}
@@ -1165,8 +1177,14 @@ func (a *Agent) healthHandler(w http.ResponseWriter, r *http.Request) {
 // statusHandler answers the control plane's HTTP health-monitor poll
 // (GET {base_url}/status), which requires a JSON body with status:"running".
 func (a *Agent) statusHandler(w http.ResponseWriter, r *http.Request) {
+	phase := "ready"
+	if a.isShuttingDown() {
+		phase = "draining"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "running",
+		"instance_id":    processInstanceID,
+		"phase":          phase,
 		"node_id":        a.cfg.NodeID,
 		"version":        a.cfg.Version,
 		"uptime_seconds": int(time.Since(a.startTime).Seconds()),
@@ -1221,9 +1239,10 @@ func (a *Agent) handleExecute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if a.rejectDispatchDuringShutdown(w) {
+	if a.rejectDispatchDuringShutdown(w, r) {
 		return
 	}
+	defer a.executionWG.Done()
 
 	targetName := strings.TrimPrefix(r.URL.Path, "/execute")
 	targetName = strings.TrimPrefix(targetName, "/")
@@ -1423,9 +1442,10 @@ func (a *Agent) handleReasoner(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if a.rejectDispatchDuringShutdown(w) {
+	if a.rejectDispatchDuringShutdown(w, r) {
 		return
 	}
+	defer a.executionWG.Done()
 
 	name := strings.TrimPrefix(r.URL.Path, "/reasoners/")
 	if name == "" {
@@ -1473,7 +1493,7 @@ func (a *Agent) handleReasoner(w http.ResponseWriter, r *http.Request) {
 	// the result immediately; skip the async path even if an execution ID is present.
 	if a.cfg.DeploymentType != "serverless" && execCtx.ExecutionID != "" && strings.TrimSpace(a.cfg.AgentFieldURL) != "" {
 		a.shutdownMu.Lock()
-		if a.shuttingDown {
+		if a.shuttingDown && !a.assignedDescendant(r) {
 			a.shutdownMu.Unlock()
 			http.Error(w, "agent is shutting down", http.StatusServiceUnavailable)
 			return
@@ -1588,9 +1608,10 @@ func (a *Agent) handleSkill(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if a.rejectDispatchDuringShutdown(w) {
+	if a.rejectDispatchDuringShutdown(w, r) {
 		return
 	}
+	defer a.executionWG.Done()
 
 	name := strings.TrimPrefix(r.URL.Path, "/skills/")
 	if name == "" {
@@ -1630,10 +1651,11 @@ func (a *Agent) handleSkill(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, wrapSyncResultWithUsage(result, tracker))
 }
 
-func (a *Agent) rejectDispatchDuringShutdown(w http.ResponseWriter) bool {
+func (a *Agent) rejectDispatchDuringShutdown(w http.ResponseWriter, r *http.Request) bool {
 	a.shutdownMu.Lock()
 	defer a.shutdownMu.Unlock()
-	if !a.shuttingDown {
+	if !a.shuttingDown || a.assignedDescendant(r) {
+		a.executionWG.Add(1)
 		return false
 	}
 	http.Error(w, "agent is shutting down", http.StatusServiceUnavailable)
@@ -1803,6 +1825,7 @@ func (a *Agent) postExecutionStatus(ctx context.Context, callbackURL string, pay
 			return fmt.Errorf("create status request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Agent-Instance-ID", processInstanceID)
 
 		// Include API auth headers (Bearer token / API key)
 		a.applyControlPlaneAuth(req)
@@ -2907,3 +2930,23 @@ func formatHeartbeatInterval(d time.Duration) string {
 // LeaseRefreshInterval is zero. Kept in sync with the LeaseRefreshInterval
 // default applied in NewAgent.
 var defaultHeartbeatInterval = 30 * time.Second
+
+// The control plane stamps ownership before dispatch. During drain only a
+// descendant already assigned to this boot may enter the execution group.
+func (a *Agent) assignedDescendant(r *http.Request) bool {
+	select {
+	case <-a.shutdownDone:
+		return false
+	default:
+	}
+	return r.Header.Get("X-Parent-Execution-ID") != "" && r.Header.Get("X-Agent-Instance-ID") == processInstanceID
+}
+func (a *Agent) inflightIDs() []string {
+	a.cancelMu.Lock()
+	defer a.cancelMu.Unlock()
+	ids := make([]string, 0, len(a.cancelFuncs))
+	for id := range a.cancelFuncs {
+		ids = append(ids, id)
+	}
+	return ids
+}

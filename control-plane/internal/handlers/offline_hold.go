@@ -50,7 +50,7 @@ func nodeLostExecutionMessage(nodeID string) string {
 // inflight list of the lease that just arrived: a listed one is released and
 // carries on, an unlisted one is failed as lost. It returns how many of each.
 // A node with nothing held costs one indexed query.
-func ResolveOfflineHolds(ctx context.Context, store any, nodeID string, inflight []string) (released, lost int) {
+func ResolveOfflineHolds(ctx context.Context, store any, nodeID string, inflight []string, instanceIDs ...string) (released, lost int) {
 	holder, ok := store.(offlineHolder)
 	if !ok {
 		return 0, 0
@@ -69,6 +69,18 @@ func ResolveOfflineHolds(ctx context.Context, store any, nodeID string, inflight
 	}
 	var keep, drop []string
 	for _, h := range held {
+		if len(instanceIDs) > 0 && instanceIDs[0] != "" && instanceIDs[0] != nodeID {
+			getter, ok := store.(interface {
+				GetExecutionRecord(context.Context, string) (*types.Execution, error)
+			})
+			if !ok {
+				continue
+			}
+			e, err := getter.GetExecutionRecord(ctx, h.ExecutionID)
+			if err != nil || e == nil || e.InstanceID != instanceIDs[0] {
+				continue
+			}
+		}
 		if _, ok := listed[h.ExecutionID]; ok {
 			keep = append(keep, h.ExecutionID)
 		} else {

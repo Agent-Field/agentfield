@@ -80,6 +80,7 @@ type Pipe struct {
 	// Now is the clock the retention ceiling is read against; tests move it.
 	Now func() time.Time
 
+	ackMu     sync.Mutex
 	mu        sync.Mutex
 	subs      map[string]*subscriber // owner node → its live subscription
 	acked     map[string]int64       // execution → highest seq acked since start
@@ -91,10 +92,11 @@ type Pipe struct {
 }
 
 type subscriber struct {
-	node string
-	l    *link
-	mu   sync.Mutex       // one push at a time, so entries go down in order
-	sent map[string]int64 // execution → highest seq sent down this link
+	node  string
+	l     *link
+	mu    sync.Mutex       // one push at a time, so entries go down in order
+	acked map[string]int64 // guarded by Pipe.mu; each live subscriber must acknowledge
+	sent  map[string]int64 // execution → highest seq sent down this link
 }
 
 // PipeError is a refusal with the status its HTTP door answers and the words
@@ -314,10 +316,16 @@ func (p *Pipe) ownerOf(ctx context.Context, exec string) (string, string, error)
 
 // ── OUT: TO THE OWNER'S LINK ────────────────────────────────────────────────
 
-func (p *Pipe) sub(node string) *subscriber {
+func (p *Pipe) subscribers(node string) []*subscriber {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.subs[node]
+	var out []*subscriber
+	for _, s := range p.subs {
+		if s.node == node {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // forward sends exec's held entries the owner has not been sent yet.
@@ -326,17 +334,18 @@ func (p *Pipe) forward(ctx context.Context, exec string) {
 	if err != nil || owner == "" {
 		return // held until an owner subscribes, or the ceiling drops it
 	}
-	s := p.sub(owner)
-	if s == nil {
-		return
+	for _, s := range p.subscribers(owner) {
+		p.push(ctx, s, run, exec)
 	}
-	p.push(ctx, s, run, exec)
 }
 
 func (p *Pipe) push(ctx context.Context, s *subscriber, run, exec string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p.sub(s.node) != s {
+	p.mu.Lock()
+	current := p.subs[instanceKey(s.node, s.l.instance)] == s
+	p.mu.Unlock()
+	if !current {
 		return // replaced by a newer subscription
 	}
 	for {
@@ -366,15 +375,13 @@ func (p *Pipe) Changed(ctx context.Context, exec string) {
 	if err != nil || owner == "" {
 		return
 	}
-	s := p.sub(owner)
-	if s == nil {
-		return
-	}
 	rec, err := p.Store.GetExecutionRecord(ctx, exec)
 	if err != nil || rec == nil {
 		return
 	}
-	_ = s.l.send(Frame{T: TRun, Exec: exec}, RunState{RunID: run, Owner: owner, Executions: []ExecState{p.stateWithApproval(ctx, rec)}})
+	for _, s := range p.subscribers(owner) {
+		_ = s.l.send(Frame{T: TRun, Exec: exec}, RunState{RunID: run, Owner: owner, Executions: []ExecState{p.stateWithApproval(ctx, rec)}})
+	}
 }
 
 // maxResult is the largest result a run frame carries; a larger one is
@@ -470,12 +477,13 @@ func stateOf(e *types.Execution) ExecState {
 // held, then sends it a snapshot of its runs and every entry held for them.
 func (p *Pipe) Subscribe(ctx context.Context, l *link, req Subscribe) {
 	p.init()
-	s := &subscriber{node: l.node, l: l, sent: map[string]int64{}}
+	s := &subscriber{node: l.node, l: l, sent: map[string]int64{}, acked: map[string]int64{}}
 	for exec, seq := range req.After {
 		s.sent[exec] = seq
+		s.acked[exec] = seq
 	}
 	p.mu.Lock()
-	p.subs[l.node] = s
+	p.subs[instanceKey(l.node, l.instance)] = s
 	p.mu.Unlock()
 	go p.catchUp(context.WithoutCancel(ctx), s, req.Runs)
 }
@@ -485,8 +493,8 @@ func (p *Pipe) unsubscribe(l *link) {
 	p.init()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if s := p.subs[l.node]; s != nil && s.l == l {
-		delete(p.subs, l.node)
+	if s := p.subs[instanceKey(l.node, l.instance)]; s != nil && s.l == l {
+		delete(p.subs, instanceKey(l.node, l.instance))
 	}
 }
 
@@ -533,13 +541,32 @@ func (p *Pipe) catchUp(ctx context.Context, s *subscriber, named []string) {
 }
 
 // Ack deletes exec's held entries through seq, for its run's owner only.
-func (p *Pipe) Ack(ctx context.Context, caller, exec string, through int64) (int64, error) {
+func (p *Pipe) Ack(ctx context.Context, caller, exec string, through int64, links ...*link) (int64, error) {
+	p.ackMu.Lock()
+	defer p.ackMu.Unlock()
 	p.init()
 	if through <= 0 {
 		return 0, refuse(http.StatusBadRequest, "through: the last seq kept is required")
 	}
 	if err := p.scope(ctx, caller, exec); err != nil {
 		return 0, err
+	}
+	if len(links) > 0 {
+		p.mu.Lock()
+		if s := p.subs[instanceKey(links[0].node, links[0].instance)]; s != nil && s.l == links[0] {
+			if through > s.acked[exec] {
+				s.acked[exec] = through
+			}
+			for _, other := range p.subs {
+				if other.node == caller && other.acked[exec] < through {
+					through = other.acked[exec]
+				}
+			}
+		}
+		p.mu.Unlock()
+	}
+	if through <= 0 {
+		return 0, nil
 	}
 	n, err := p.Store.RelayAck(ctx, exec, through)
 	if err != nil {
@@ -615,10 +642,10 @@ func (p *Pipe) Steer(ctx context.Context, caller, exec, message string) (string,
 	ctx, cancel := context.WithTimeout(ctx, p.SteerWait)
 	defer cancel()
 	switch {
-	case p.Hub != nil && p.Hub.LiveFor(agent.ID, KindHTTP):
+	case p.Hub != nil && p.Hub.LiveInstanceFor(agent.ID, rec.InstanceID, KindHTTP):
 		return "link", p.steerHTTP(ctx, agent.ID, "http://"+agenturl.LinkHost(agent.ID), exec, message)
-	case p.Hub != nil && p.Hub.LiveFor(agent.ID, KindSteer):
-		return "link", p.steerDelivery(ctx, agent.ID, exec, message)
+	case p.Hub != nil && p.Hub.LiveInstanceFor(agent.ID, rec.InstanceID, KindSteer):
+		return "link", p.steerDelivery(ctx, agent.ID, rec.InstanceID, exec, message)
 	case agent.BaseURL != "":
 		if _, linkOnly := agenturl.LinkNode(hostOf(agent.BaseURL)); !linkOnly {
 			return "http", p.steerHTTP(ctx, agent.ID, agent.BaseURL, exec, message)
@@ -637,9 +664,9 @@ func hostOf(raw string) string {
 	return raw
 }
 
-func (p *Pipe) steerDelivery(ctx context.Context, node, exec, message string) error {
+func (p *Pipe) steerDelivery(ctx context.Context, node, instance, exec, message string) error {
 	done := make(chan Outcome, 1)
-	id := p.Hub.Deliver(node, Delivery{Kind: KindSteer, ExecutionID: exec, Message: message, TTL: p.SteerWait,
+	id := p.Hub.Deliver(node, Delivery{InstanceID: instance, Kind: KindSteer, ExecutionID: exec, Message: message, TTL: p.SteerWait,
 		OnSettle: func(o Outcome) { done <- o }})
 	select {
 	case o := <-done:
@@ -658,6 +685,13 @@ func (p *Pipe) steerDelivery(ctx context.Context, node, exec, message string) er
 }
 
 func (p *Pipe) steerHTTP(ctx context.Context, node, base, exec, message string) error {
+	instance := ""
+	if e, err := p.Store.GetExecutionRecord(ctx, exec); err == nil && e != nil {
+		instance = e.InstanceID
+	}
+	if endpoint := agenturl.InstanceEndpoint(node, instance); endpoint != "" {
+		base = endpoint
+	}
 	target, err := agenturl.ForNode(node, base, "_internal", "executions", exec, "steer")
 	if err != nil {
 		return refuse(http.StatusConflict, "the node has no address the note can reach")
@@ -666,6 +700,7 @@ func (p *Pipe) steerHTTP(ctx context.Context, node, base, exec, message string) 
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Execution-ID", exec)
+	req.Header.Set("X-Agent-Instance-ID", instance)
 	if p.InternalToken != "" {
 		req.Header.Set("Authorization", "Bearer "+p.InternalToken)
 	}
@@ -757,7 +792,7 @@ func (p *Pipe) frame(l *link, f Frame) bool {
 	case TEntriesAck:
 		var req EntriesAck
 		_ = json.Unmarshal(f.Body, &req)
-		n, err := p.Ack(ctx, l.node, f.Exec, req.Through)
+		n, err := p.Ack(ctx, l.node, f.Exec, req.Through, l)
 		answer(http.StatusOK, err, 0, n)
 	case TSteer:
 		var req SteerUp

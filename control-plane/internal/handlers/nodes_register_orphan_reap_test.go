@@ -54,22 +54,8 @@ func registerNodeWithBody(t *testing.T, router *gin.Engine, body string) *httpte
 	return rec
 }
 
-// TestRegisterNodeHandler_ReapsOrphansOnInstanceChange is the load-bearing
-// functional test for the redeploy-orphan fix. It simulates the exact
-// production scenario from run_1778004368903_9345a88f:
-//
-//  1. Agent boots with instance "alpha", registers, and (notionally) starts a
-//     long-running cross-agent call. The call is `running` in the DAG.
-//  2. The Python process is killed by a redeploy. The new process starts with
-//     a fresh instance "beta" and re-registers.
-//  3. The registration handler must detect alpha != beta and call
-//     MarkAgentExecutionsOrphaned so the DAG doesn't leave the parent
-//     reasoner stuck in `running` forever.
-//
-// Without this test the regression risk is severe: a refactor that drops the
-// instance comparison would silently restore the "stuck reasoner" bug, and the
-// bug only surfaces in production after a redeploy lands during real traffic.
-func TestRegisterNodeHandler_ReapsOrphansOnInstanceChange(t *testing.T) {
+// Registering a sibling must never infer that the first process has died.
+func TestRegisterNodeHandler_DoesNotReapSiblingInstance(t *testing.T) {
 	previous := AgentDrainGrace()
 	SetAgentDrainGrace(20 * time.Millisecond)
 	t.Cleanup(func() { SetAgentDrainGrace(previous) })
@@ -98,26 +84,11 @@ func TestRegisterNodeHandler_ReapsOrphansOnInstanceChange(t *testing.T) {
 		"callback_discovery":{"mode":"manual","preferred":"http://10.0.0.5:8080"}
 	}`
 
-	beforeRegistration := time.Now().UTC()
 	rec := registerNodeWithBody(t, router, body)
-	afterRegistration := time.Now().UTC()
 	require.Equal(t, http.StatusCreated, rec.Code,
 		"re-registration with new instance must succeed; instance mismatch is signal, not error")
 
-	assert.Empty(t, store.orphanCalls, "registration must return before deferred cleanup")
-	require.Eventually(t, func() bool { return len(store.orphanCalls) == 1 }, time.Second, 5*time.Millisecond,
-		"exactly one orphan-reap must fire when stored instance differs from incoming")
-	assert.Equal(t, "github-buddy", store.orphanCalls[0].agentNodeID,
-		"reap must target the re-registering agent only")
-	assert.Equal(t, "alpha", store.orphanCalls[0].instanceID)
-	assert.False(t, store.orphanCalls[0].createdBefore.IsZero())
-	assert.False(t, store.orphanCalls[0].createdBefore.Before(beforeRegistration))
-	assert.False(t, store.orphanCalls[0].createdBefore.After(afterRegistration))
-	assert.Contains(t, store.orphanCalls[0].reason, "agent_restart_orphaned",
-		"reason must lead with the audit token operators grep for")
-	assert.Contains(t, store.orphanCalls[0].reason, "alpha",
-		"reason must record the old instance for forensics")
-	assert.NotContains(t, store.orphanCalls[0].reason, "cannot be revived")
+	require.Never(t, func() bool { return len(store.orphanCalls) > 0 }, 60*time.Millisecond, 5*time.Millisecond, "a sibling registration cannot reap the first instance")
 }
 
 // TestRegisterNodeHandler_NoReapOnSameInstance pins that an idempotent
@@ -277,9 +248,7 @@ func TestRegisterNodeHandler_InstanceChangeWithNothingToReap(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code,
 		"instance change with nothing to reap is the common idle-agent "+
 			"restart case; registration must complete normally")
-	require.Eventually(t, func() bool { return len(store.orphanCalls) == 1 }, time.Second, time.Millisecond,
-		"the reap is still invoked — the handler can't know in advance "+
-			"whether there's anything to reap")
+	require.Empty(t, store.orphanCalls, "adding an idle sibling never triggers a reap")
 	require.NotNil(t, store.registeredAgent)
 	assert.Equal(t, "beta", store.registeredAgent.InstanceID)
 }

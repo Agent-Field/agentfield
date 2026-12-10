@@ -1,9 +1,12 @@
 package agenturl
 
 import (
+	"context"
+	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // ── A NODE WITH NO ADDRESS, REACHED DOWN ITS LINK ───────────────────────────
@@ -77,4 +80,65 @@ func (l linkAware) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	return l.base.RoundTrip(req)
+}
+
+// InstanceCarrier owns execution placement below public node.reasoner targets.
+type InstanceCarrier interface {
+	RegisterInstance(context.Context, *types.AgentNode) error
+	RenewInstance(context.Context, string, string, string, time.Duration) (string, error)
+	AssignExecution(context.Context, *types.Execution) (string, string, error)
+	ReleaseAssignment(context.Context, string, string)
+}
+
+func instances() InstanceCarrier {
+	box, _ := carrier.Load().(carrierBox)
+	c, _ := box.c.(InstanceCarrier)
+	return c
+}
+func RegisterInstance(ctx context.Context, a *types.AgentNode) error {
+	if c := instances(); c != nil {
+		return c.RegisterInstance(ctx, a)
+	}
+	return nil
+}
+func RenewInstance(ctx context.Context, node, id, phase string, ttl time.Duration) (string, error) {
+	if c := instances(); c != nil {
+		return c.RenewInstance(ctx, node, id, phase, ttl)
+	}
+	return phase, nil
+}
+func AssignExecution(ctx context.Context, e *types.Execution) (string, string, error) {
+	if c := instances(); c != nil {
+		return c.AssignExecution(ctx, e)
+	}
+	return e.InstanceID, "", nil
+}
+func ReleaseAssignment(ctx context.Context, node, exec string) {
+	if c := instances(); c != nil {
+		c.ReleaseAssignment(ctx, node, exec)
+	}
+}
+
+func CheckInstance(node, id string) error {
+	box, _ := carrier.Load().(carrierBox)
+	if c, ok := box.c.(interface{ CheckInstance(string, string) error }); ok {
+		return c.CheckInstance(node, id)
+	}
+	return nil
+}
+
+func InstanceEndpoint(node, id string) string {
+	box, _ := carrier.Load().(carrierBox)
+	if c, ok := box.c.(interface{ InstanceEndpoint(string, string) string }); ok {
+		return c.InstanceEndpoint(node, id)
+	}
+	return ""
+}
+
+func HasInstances(node string) bool {
+	box, _ := carrier.Load().(carrierBox)
+	if c, ok := box.c.(interface{ HasInstances(string) bool }); ok {
+		return c.HasInstances(node)
+	}
+	return false
 }

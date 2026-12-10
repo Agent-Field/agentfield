@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
@@ -217,7 +216,7 @@ func cancelOneExecution(
 	if wfExec != nil {
 		eventData["workflow_depth"] = wfExec.WorkflowDepth
 	}
-	events.PublishExecutionCancelled(updated.ExecutionID, updated.RunID, updated.AgentNodeID, eventData)
+	publishExecutionCancelled(store, updated, eventData)
 
 	payload, marshalErr := json.Marshal(map[string]interface{}{
 		"reason": reasonRaw,

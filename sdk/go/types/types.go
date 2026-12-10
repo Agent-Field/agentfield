@@ -54,6 +54,7 @@ type CommunicationConfig struct {
 
 // NodeRegistrationRequest is the legacy-compatible registration payload.
 type NodeRegistrationRequest struct {
+	InstanceID           string               `json:"instance_id,omitempty"`
 	ID                   string               `json:"id"`
 	TeamID               string               `json:"team_id"`
 	BaseURL              string               `json:"base_url"`
@@ -88,9 +89,11 @@ type NodeRegistrationResponse struct {
 
 // NodeStatusUpdate is used for lease renewals.
 type NodeStatusUpdate struct {
-	Phase       string `json:"phase"`
-	Version     string `json:"version,omitempty"`
-	HealthScore *int   `json:"health_score,omitempty"`
+	InstanceID  string   `json:"instance_id,omitempty"`
+	Inflight    []string `json:"inflight"`
+	Phase       string   `json:"phase"`
+	Version     string   `json:"version,omitempty"`
+	HealthScore *int     `json:"health_score,omitempty"`
 }
 
 // Canonical execution status values used by the control plane.
@@ -125,6 +128,7 @@ type ActionAckRequest struct {
 
 // ShutdownRequest notifies the control plane that the node is draining.
 type ShutdownRequest struct {
+	InstanceID      string `json:"instance_id,omitempty"`
 	Reason          string `json:"reason,omitempty"`
 	Version         string `json:"version,omitempty"`
 	ExpectedRestart string `json:"expected_restart,omitempty"`

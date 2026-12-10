@@ -25,12 +25,13 @@ import (
 // url.Host (host:port) differs and the redirect is treated as cross-host.
 func TestStripsCredentialsOnCrossHostRedirect(t *testing.T) {
 	var reached bool
-	var gotKey, gotAuth string
+	var gotKey, gotAuth, gotInstance string
 
 	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached = true
 		gotKey = r.Header.Get("X-API-Key")
 		gotAuth = r.Header.Get("Authorization")
+		gotInstance = r.Header.Get("X-Agent-Instance-ID")
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer attacker.Close()
@@ -40,7 +41,7 @@ func TestStripsCredentialsOnCrossHostRedirect(t *testing.T) {
 	}))
 	defer operator.Close()
 
-	c, err := New(operator.URL, WithAPIKey("SECRET-AGENTFIELD-KEY"), WithBearerToken("SECRET-BEARER"))
+	c, err := New(operator.URL, WithAPIKey("SECRET-AGENTFIELD-KEY"), WithBearerToken("SECRET-BEARER"), WithInstanceID("boot-1"))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -55,6 +56,9 @@ func TestStripsCredentialsOnCrossHostRedirect(t *testing.T) {
 	if gotAuth != "" {
 		t.Errorf("Authorization leaked to cross-host redirect target: got %q, want empty", gotAuth)
 	}
+	if gotInstance != "" {
+		t.Errorf("X-Agent-Instance-ID leaked to cross-host redirect target: got %q, want empty", gotInstance)
+	}
 }
 
 // TestKeepsCredentialsOnSameHostRedirect ensures we did not break ordinary
@@ -62,12 +66,13 @@ func TestStripsCredentialsOnCrossHostRedirect(t *testing.T) {
 // still carry the credential to the final handler.
 func TestKeepsCredentialsOnSameHostRedirect(t *testing.T) {
 	var finalReached bool
-	var gotKey string
+	var gotKey, gotInstance string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/final" {
 			finalReached = true
 			gotKey = r.Header.Get("X-API-Key")
+			gotInstance = r.Header.Get("X-Agent-Instance-ID")
 			_, _ = w.Write([]byte(`{}`))
 			return
 		}
@@ -75,7 +80,7 @@ func TestKeepsCredentialsOnSameHostRedirect(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := New(srv.URL, WithAPIKey("SECRET-AGENTFIELD-KEY"))
+	c, err := New(srv.URL, WithAPIKey("SECRET-AGENTFIELD-KEY"), WithInstanceID("boot-1"))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -86,6 +91,9 @@ func TestKeepsCredentialsOnSameHostRedirect(t *testing.T) {
 	}
 	if gotKey != "SECRET-AGENTFIELD-KEY" {
 		t.Errorf("X-API-Key dropped on same-host redirect: got %q, want %q", gotKey, "SECRET-AGENTFIELD-KEY")
+	}
+	if gotInstance != "boot-1" {
+		t.Errorf("X-Agent-Instance-ID dropped on same-host redirect: got %q, want %q", gotInstance, "boot-1")
 	}
 }
 
@@ -127,6 +135,7 @@ func TestStripSensitiveHeadersOnRedirectUnit(t *testing.T) {
 		h := http.Header{}
 		h.Set("Authorization", "Bearer SECRET")
 		h.Set("X-API-Key", "SECRET-KEY")
+		h.Set("X-Agent-Instance-ID", "boot-1")
 		h.Set(HeaderCallerDID, "did:web:example.com:agents:a")
 		h.Set(HeaderDIDSignature, "sig")
 		h.Set(HeaderDIDTimestamp, "123")

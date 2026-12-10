@@ -48,7 +48,7 @@ type client struct {
 	conn *websocket.Conn
 }
 
-func dial(t *testing.T, base, node string, hdr http.Header) (*client, *http.Response, error) {
+func dial(t *testing.T, base, node string, hdr http.Header, instances ...string) (*client, *http.Response, error) {
 	t.Helper()
 	conn, resp, err := websocket.DefaultDialer.Dial(base+node+"/link", hdr)
 	if err != nil {
@@ -58,7 +58,11 @@ func dial(t *testing.T, base, node string, hdr http.Header) (*client, *http.Resp
 	t.Cleanup(func() { _ = conn.Close() })
 	f := c.read()
 	require.Equal(t, TWelcome, f.T)
-	c.send(Frame{T: THello}, Hello{InstanceID: "i1", Version: "1"})
+	instance := "i1"
+	if len(instances) > 0 {
+		instance = instances[0]
+	}
+	c.send(Frame{T: THello}, Hello{InstanceID: instance, Version: "1"})
 	require.Equal(t, TOK, c.readType(TOK).T)
 	return c, resp, nil
 }
@@ -260,13 +264,13 @@ func TestUpFramesReenterTheHTTPHandlers(t *testing.T) {
 	c.send(Frame{T: TStatus, Exec: "exec_1", Seq: 1}, map[string]any{"status": "succeeded", "result": map[string]any{"pr_url": "https://x/pull/1"}})
 	got := <-calls
 	require.Equal(t, "/api/v1/executions/exec_1/status", got.path)
-	require.JSONEq(t, `{"status":"succeeded","result":{"pr_url":"https://x/pull/1"}}`, got.body)
+	require.JSONEq(t, `{"status":"succeeded","result":{"pr_url":"https://x/pull/1"},"instance_id":"i1"}`, got.body)
 	ok := c.readType(TOK)
 	require.EqualValues(t, 1, ok.Seq)
 
 	c.send(Frame{T: TProgress, Exec: "exec_1", Seq: 2}, map[string]any{"progress": 33})
 	got = <-calls
-	require.JSONEq(t, `{"status":"running","progress":33}`, got.body, "progress is a non-terminal status")
+	require.JSONEq(t, `{"status":"running","progress":33,"instance_id":"i1"}`, got.body, "progress is a non-terminal status")
 	c.readType(TOK)
 
 	c.send(Frame{T: TLog, Exec: "exec_1", Seq: 3}, map[string]any{"entries": []any{}})
@@ -276,7 +280,7 @@ func TestUpFramesReenterTheHTTPHandlers(t *testing.T) {
 	c.send(Frame{T: THeartbeat, Seq: 4}, Heartbeat{Inflight: []string{"exec_1"}})
 	hb := <-calls
 	require.Equal(t, "/api/v1/nodes/n1/status", hb.path)
-	require.JSONEq(t, `{"phase":"ready","version":"1","inflight":["exec_1"]}`, hb.body)
+	require.JSONEq(t, `{"phase":"ready","version":"1","inflight":["exec_1"],"instance_id":"i1"}`, hb.body)
 	c.readType(TOK)
 
 	// The node reads the re-entered handler's answer as it would read HTTP.
@@ -287,4 +291,24 @@ func TestUpFramesReenterTheHTTPHandlers(t *testing.T) {
 	require.NoError(t, json.Unmarshal(ans.Body, &body))
 	require.Equal(t, http.StatusConflict, body.Code)
 	require.Contains(t, body.Error, "terminal state")
+}
+
+func TestLegacyNodeIdentityStillReplacesPreviousSocket(t *testing.T) {
+	for _, id := range []string{"", "n1"} {
+		t.Run("identity-"+id, func(t *testing.T) {
+			h, base := testHub(t, &Hub{})
+			one, _, err := dial(t, base, "n1", nil, id)
+			require.NoError(t, err)
+			two, _, err := dial(t, base, "n1", nil, id)
+			require.NoError(t, err)
+			_ = one.conn.SetReadDeadline(time.Now().Add(time.Second))
+			_, _, err = one.conn.ReadMessage()
+			require.Error(t, err, "newer legacy socket replaces the older socket")
+			h.mu.Lock()
+			require.Len(t, h.links, 1)
+			h.mu.Unlock()
+			delivery := h.Deliver("n1", Delivery{Kind: KindCancel, ExecutionID: "legacy-exec"})
+			require.Equal(t, delivery, two.readType(TDeliver).ID)
+		})
+	}
 }

@@ -435,6 +435,8 @@ func TestStatusHandler(t *testing.T) {
 	assert.Equal(t, "running", response["status"])
 	assert.Equal(t, "node-1", response["node_id"])
 	assert.Equal(t, "1.2.3", response["version"])
+	assert.Equal(t, processInstanceID, response["instance_id"])
+	assert.Equal(t, "ready", response["phase"])
 	assert.Contains(t, response, "uptime_seconds")
 }
 

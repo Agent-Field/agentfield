@@ -128,7 +128,7 @@ type linkPeer struct {
 	serve  func(nodelink.DeliverBody) *nodelink.Ack
 }
 
-func (r *linkRig) dial(node string, accepts []string, serve func(nodelink.DeliverBody) *nodelink.Ack) *linkPeer {
+func (r *linkRig) dial(node string, accepts []string, serve func(nodelink.DeliverBody) *nodelink.Ack, instances ...string) *linkPeer {
 	r.t.Helper()
 	conn, _, err := websocket.DefaultDialer.Dial(r.ws+node+"/link", nil)
 	require.NoError(r.t, err)
@@ -136,7 +136,11 @@ func (r *linkRig) dial(node string, accepts []string, serve func(nodelink.Delive
 	r.t.Cleanup(func() { _ = conn.Close() })
 	go p.read()
 	p.next(nodelink.TWelcome, nil)
-	p.send(nodelink.Frame{T: nodelink.THello, Seq: p.seq.Add(1)}, nodelink.Hello{InstanceID: node, Accepts: accepts})
+	instance := node
+	if len(instances) > 0 {
+		instance = instances[0]
+	}
+	p.send(nodelink.Frame{T: nodelink.THello, Seq: p.seq.Add(1)}, nodelink.Hello{InstanceID: instance, Accepts: accepts})
 	p.next(nodelink.TOK, nil)
 	return p
 }
