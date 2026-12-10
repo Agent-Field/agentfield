@@ -769,19 +769,5 @@ func extractOpenCodeError(stderr string) string {
 }
 
 func mergedProcessEnv(overrides map[string]string) map[string]string {
-	merged := make(map[string]string)
-	for _, entry := range os.Environ() {
-		key, value, found := strings.Cut(entry, "=")
-		if found {
-			merged[key] = value
-		}
-	}
-	for k, v := range overrides {
-		if v == "" {
-			delete(merged, k)
-		} else {
-			merged[k] = v
-		}
-	}
-	return merged
+	return mergedChildEnv(overrides, false)
 }

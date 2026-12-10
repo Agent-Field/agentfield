@@ -131,30 +131,13 @@ func runCLIWithEnvironment(ctx context.Context, cmd []string, env map[string]str
 
 	c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
 
-	// Legacy runners use empty values to unset variables; CodeAF keeps them.
-	merged := make(map[string]string)
-	for _, entry := range os.Environ() {
-		key, value, found := strings.Cut(entry, "=")
-		if !found {
-			continue
-		}
-		merged[key] = value
-	}
-	parentDepth, err := strconv.Atoi(merged["AGENTFIELD_HARNESS_DEPTH"])
+	merged := mergedChildEnv(env, codeaf)
+	parentDepth, err := strconv.Atoi(os.Getenv("AGENTFIELD_HARNESS_DEPTH"))
 	if err != nil || parentDepth < 0 {
 		parentDepth = 0
 	}
-	merged["AGENTFIELD_HARNESS_DEPTH"] = strconv.Itoa(parentDepth + 1)
-	if codeaf {
-		delete(merged, "CODEAF_MODELS")
-		delete(merged, "AFORGE_MODELS")
-	}
-	for k, v := range env {
-		if v == "" && !codeaf {
-			delete(merged, k)
-		} else {
-			merged[k] = v
-		}
+	if _, explicit := env["AGENTFIELD_HARNESS_DEPTH"]; !explicit {
+		merged["AGENTFIELD_HARNESS_DEPTH"] = strconv.Itoa(parentDepth + 1)
 	}
 
 	applyOpenRouterAttributionEnv(merged)
@@ -165,11 +148,7 @@ func runCLIWithEnvironment(ctx context.Context, cmd []string, env map[string]str
 		}
 	}
 
-	var mergedEnv []string
-	for k, v := range merged {
-		mergedEnv = append(mergedEnv, k+"="+v)
-	}
-	c.Env = mergedEnv
+	c.Env = processEnvList(merged)
 
 	if cwd != "" {
 		c.Dir = cwd
@@ -195,19 +174,27 @@ func runCLIWithEnvironment(ctx context.Context, cmd []string, env map[string]str
 		return nil
 	}
 
-	stdoutPipe, err := c.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderrPipe, err := c.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-
-	if err := c.Start(); err != nil {
-		if isExecNotFound(err) {
-			return nil, err
+	// Admission runs before pipes are opened, and within the call timeout.
+	var stdoutPipe, stderrPipe io.ReadCloser
+	start := func() error {
+		var err error
+		stdoutPipe, err = c.StdoutPipe()
+		if err != nil {
+			return err
 		}
+		stderrPipe, err = c.StderrPipe()
+		if err != nil {
+			stdoutPipe.Close()
+			return err
+		}
+		if err := c.Start(); err != nil {
+			stdoutPipe.Close()
+			stderrPipe.Close()
+			return err
+		}
+		return nil
+	}
+	if err := childProcessAdmission.start(ctx, resolvePIDWatermark(), start); err != nil {
 		return nil, err
 	}
 

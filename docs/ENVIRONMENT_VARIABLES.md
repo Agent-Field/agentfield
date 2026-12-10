@@ -373,6 +373,32 @@ On SIGTERM or a graceful `POST /shutdown`, the node immediately stops heartbeats
 
 For Kubernetes, set `terminationGracePeriodSeconds` to a value greater than the shutdown budget. This leaves time for the terminal callback and normal process teardown after the reasoner drain. `app.serve()` owns the production uvicorn-aware signal lifecycle.
 
+### Harness process budget (Go SDK)
+
+These settings apply to every Go SDK harness provider, including legacy Aforge,
+and to doctor version probes. They are SDK environment settings with no
+control-plane YAML mapping; other SDKs are unchanged.
+
+- `AGENTFIELD_HARNESS_CHILD_GOMAXPROCS` (optional, default `2`): Child-only
+  `GOMAXPROCS` default, used only when neither the parent environment nor the
+  caller's environment map explicitly sets `GOMAXPROCS`. Accepts a positive
+  integer; `0` or `off` (case-insensitive) disables the default. Invalid values
+  fall back to `2`. Per-call environment values override the parent setting.
+  An explicit empty/unset `GOMAXPROCS` is respected.
+- `AGENTFIELD_HARNESS_PID_WATERMARK` (optional, default `70`): Integer percentage
+  `1`–`100`, read from the node's environment, not the child overlay. `0`
+  disables admission; invalid values use `70`. On Linux, at or above this
+  percentage of the own cgroup's PID/thread limit, child launches wait in FIFO
+  order within the SDK process, polling every 100 ms. The call timeout includes
+  this wait. Unlimited/unreadable cgroups and other platforms skip admission.
+
+The existing provider concurrency caps remain in force. Admission does not
+reserve future threads or coordinate separate SDK processes. One log per wait
+reports usage, budget and queued calls; a deadline reports `timed out waiting
+for process headroom` with the budget numbers, without a fresh harness retry.
+`harness.ProcessBudget()` exposes `Known`, `Budget`, `InUse`, and the local
+`Waiting` count. See the [Go SDK documentation](../sdk/go/README.md#harness-process-budget).
+
 ### OpenCode harness runs (all SDKs)
 
 Python, Go, and TypeScript OpenCode harness runs use the generated per-run agent configuration by default.

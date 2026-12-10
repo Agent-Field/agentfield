@@ -324,6 +324,11 @@ var transientPatterns = []string{
 
 func isTransient(errStr string) bool {
 	lower := strings.ToLower(errStr)
+	// Admission already consumed the call's timeout. Retrying would grant a
+	// fresh timeout and obscure the process-budget failure with later errors.
+	if strings.Contains(lower, processBudgetWaitMessage) {
+		return false
+	}
 	for _, p := range transientPatterns {
 		if strings.Contains(lower, p) {
 			return true
