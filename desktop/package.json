@@ -4,6 +4,9 @@
   "private": true,
   "description": "Read-only desktop dashboard for the AgentField control plane and locally installed agent nodes",
   "main": "./out/main/index.js",
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "typecheck": "tsc --noEmit",
