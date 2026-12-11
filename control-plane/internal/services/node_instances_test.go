@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"io"
 	"net/http"
 	"strings"
@@ -66,4 +68,53 @@ func TestInstanceTriggerAndCancelUseReservedEndpoint(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
 	})}})
 	cancel.dispatch(ctx, events.ExecutionEvent{ExecutionID: execs[0], AgentNodeID: node.ID})
+}
+
+func instanceDispatchRig(t *testing.T, ready bool) (context.Context, *nodelink.Hub, *TriggerDispatcher, *types.AgentNode, *types.Trigger, *types.InboundEvent, storage.StorageProvider) {
+	t.Helper()
+	provider, ctx := setupTestStorage(t)
+	hub := &nodelink.Hub{Agents: provider, Sweep: time.Hour}
+	agenturl.SetLinkCarrier(hub)
+	t.Cleanup(func() { agenturl.SetLinkCarrier(nil); hub.Close() })
+	node, trig, ev := dispatcherTrigger("http://logical.example", []types.ReasonerDefinition{{ID: "handle"}})
+	require.NoError(t, provider.RegisterAgent(ctx, node))
+	boot := *node
+	boot.InstanceID = "boot-1"
+	boot.BaseURL = "http://boot-1.example"
+	require.NoError(t, hub.RegisterInstance(ctx, &boot))
+	if ready {
+		_, err := hub.RenewInstance(ctx, node.ID, "boot-1", "ready", time.Hour)
+		require.NoError(t, err)
+	}
+	return ctx, hub, NewTriggerDispatcher(provider, nil).WithLink(hub), node, trig, ev, provider
+}
+
+// With no ready instance the placement fails before any execution row exists.
+func TestTriggerDispatchRecordsRefuseWhenNoInstanceCanTakeTheRun(t *testing.T) {
+	ctx, _, d, node, trig, ev, provider := instanceDispatchRig(t, false)
+	err := d.createDispatchRecords(ctx, node, trig, ev, "wf-1", "exec-none", "req-1", []byte(`{}`))
+	require.ErrorContains(t, err, "no healthy ready node instance")
+	got, getErr := provider.GetExecutionRecord(ctx, "exec-none")
+	if getErr == nil {
+		require.Nil(t, got, "no row is written for a run that was never placed")
+	}
+}
+
+// A failed execution insert gives the reserved slot back, so the instance does
+// not carry load for a run that does not exist.
+func TestTriggerDispatchRecordsReleaseTheAssignmentWhenTheInsertFails(t *testing.T) {
+	ctx, hub, d, node, trig, ev, provider := instanceDispatchRig(t, true)
+	// A row with this id under another node makes the insert fail.
+	now := time.Now().UTC()
+	require.NoError(t, provider.CreateExecutionRecord(ctx, &types.Execution{ExecutionID: "exec-dup", RunID: "r", AgentNodeID: "someone-else", NodeID: "someone-else", Status: types.ExecutionStatusSucceeded, StartedAt: now, CreatedAt: now, UpdatedAt: now}))
+
+	err := d.createDispatchRecords(ctx, node, trig, ev, "wf-2", "exec-dup", "req-2", []byte(`{}`))
+	require.Error(t, err)
+	require.Empty(t, hub.ExecutionInstance(ctx, node.ID, "exec-dup"), "the reservation is released")
+
+	// The same instance can still take a fresh run.
+	require.NoError(t, d.createDispatchRecords(ctx, node, trig, ev, "wf-3", "exec-ok", "req-3", []byte(`{}`)))
+	stored, err := provider.GetExecutionRecord(ctx, "exec-ok")
+	require.NoError(t, err)
+	require.Equal(t, "boot-1", stored.InstanceID)
 }

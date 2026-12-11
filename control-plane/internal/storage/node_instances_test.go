@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -33,4 +34,34 @@ func TestNodeInstancePoolsPersistSeparatelyAndReadBoundedStatuses(t *testing.T) 
 	statuses, err := ls.NodeInstanceExecutionStatuses(ctx, ids)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"instance-exec": types.ExecutionStatusSucceeded}, statuses)
+}
+
+func TestNodeInstanceStorageReportsAnUnusableContextAndDatabase(t *testing.T) {
+	ls, _ := setupTestLocalStorage(t)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := ls.LoadNodeInstancePools(cancelled)
+	require.ErrorContains(t, err, "context cancelled")
+	require.ErrorContains(t, ls.SaveNodeInstancePool(cancelled, "worker", "{}"), "context cancelled")
+	_, err = ls.NodeInstanceExecutionStatuses(cancelled, []string{"a"})
+	require.ErrorContains(t, err, "context cancelled")
+
+	// With the database closed, the query itself fails and each method returns it.
+	ctx := context.Background()
+	sqlDB, err := ls.gormDB.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+	_, err = ls.LoadNodeInstancePools(ctx)
+	require.Error(t, err)
+	require.Error(t, ls.SaveNodeInstancePool(ctx, "worker", "{}"))
+	_, err = ls.NodeInstanceExecutionStatuses(ctx, []string{"a"})
+	require.Error(t, err)
+}
+
+func TestNodeInstanceExecutionStatusesWithNoIDsIsEmpty(t *testing.T) {
+	ls, ctx := setupTestLocalStorage(t)
+	statuses, err := ls.NodeInstanceExecutionStatuses(ctx, nil)
+	require.NoError(t, err)
+	require.Empty(t, statuses)
 }
