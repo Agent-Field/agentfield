@@ -163,7 +163,7 @@ func (p *ClaudeCodeProvider) Execute(ctx context.Context, prompt string, options
 			raw.ErrorMessage = fmt.Sprintf("Process exited with code %d and produced no output.",
 				cliResult.ReturnCode)
 		}
-	} else if cliResult.ReturnCode != 0 {
+	} else if cliResult.ReturnCode != 0 && !raw.IsError {
 		// Non-zero exit but we got output — note the error but don't mark as fatal
 		raw.IsError = true
 		raw.ErrorMessage = fmt.Sprintf("Process exited with code %d", cliResult.ReturnCode)
@@ -185,6 +185,7 @@ func (p *ClaudeCodeProvider) parseJSONOutput(stdout string, raw *RawResult) {
 	var messages []map[string]any
 	var resultText string
 	var sessionID string
+	var errorMessage string
 	var cost *float64
 	var tokens tokenUsage
 	numTurns := 0
@@ -203,6 +204,8 @@ func (p *ClaudeCodeProvider) parseJSONOutput(stdout string, raw *RawResult) {
 		msgType, _ := msg["type"].(string)
 		switch msgType {
 		case "result":
+			// Assigned on every result event so the last one wins.
+			errorMessage = claudeResultError(msg)
 			if r, ok := msg["result"].(string); ok {
 				resultText = r
 			} else if r, ok := msg["text"].(string); ok {
@@ -234,6 +237,11 @@ func (p *ClaudeCodeProvider) parseJSONOutput(stdout string, raw *RawResult) {
 	if resultText != "" {
 		raw.Result = resultText
 	}
+	if errorMessage != "" {
+		raw.IsError = true
+		raw.FailureType = FailureAPIError
+		raw.ErrorMessage = errorMessage
+	}
 	raw.Messages = messages
 	raw.Metrics.SessionID = sessionID
 	raw.Metrics.CostUSD = cost
@@ -245,6 +253,35 @@ func (p *ClaudeCodeProvider) parseJSONOutput(stdout string, raw *RawResult) {
 	if numTurns == 0 && len(messages) > 0 {
 		raw.Metrics.NumTurns = len(messages)
 	}
+}
+
+// claudeResultError returns the error reported by a Claude Code result event,
+// or "" when the event is a success. A "success" subtype with is_error carries
+// the API error text in "result"; the error_* subtypes carry it in "errors".
+func claudeResultError(msg map[string]any) string {
+	subtype, _ := msg["subtype"].(string)
+	if isError, _ := msg["is_error"].(bool); !isError && !strings.HasPrefix(subtype, "error") {
+		return ""
+	}
+
+	var details []string
+	if list, ok := msg["errors"].([]any); ok {
+		for _, item := range list {
+			if detail, ok := item.(string); ok {
+				details = append(details, detail)
+			}
+		}
+	}
+	if joined := strings.Join(details, "\n"); joined != "" {
+		return joined
+	}
+	if result, _ := msg["result"].(string); strings.TrimSpace(result) != "" {
+		return strings.TrimSpace(result)
+	}
+	if subtype != "" && subtype != "success" {
+		return subtype
+	}
+	return "Claude Code execution failed"
 }
 
 // extractCost pulls the per-call cost from a Claude Code result message.
