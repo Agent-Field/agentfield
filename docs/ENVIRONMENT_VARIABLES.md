@@ -379,18 +379,22 @@ These settings apply to every Go SDK harness provider, including legacy Aforge,
 and to doctor version probes. They are SDK environment settings with no
 control-plane YAML mapping; other SDKs are unchanged.
 
-- `AGENTFIELD_HARNESS_CHILD_GOMAXPROCS` (optional, default `2`): Child-only
-  `GOMAXPROCS` default, used only when neither the parent environment nor the
-  caller's environment map explicitly sets `GOMAXPROCS`. Accepts a positive
-  integer; `0` or `off` (case-insensitive) disables the default. Invalid values
-  fall back to `2`. Per-call environment values override the parent setting.
+- `AGENTFIELD_HARNESS_CHILD_GOMAXPROCS` (optional): Child-only `GOMAXPROCS`,
+  used only when neither the parent environment nor the caller's environment map
+  explicitly sets `GOMAXPROCS`. A positive integer applies everywhere. Unset (or
+  invalid), children get `2` only inside a cgroup whose PID/thread limit is
+  known and at most 4,096; elsewhere nothing is set, because `GOMAXPROCS` also
+  caps a child's own `go build` / `go test` parallelism. `0` or `off`
+  (case-insensitive) disables it. Per-call environment values override the
+  parent setting.
   An explicit empty/unset `GOMAXPROCS` is respected.
 - `AGENTFIELD_HARNESS_PID_WATERMARK` (optional, default `70`): Integer percentage
   `1`–`100`, read from the node's environment, not the child overlay. `0`
   disables admission; invalid values use `70`. On Linux, at or above this
   percentage of the own cgroup's PID/thread limit, child launches wait in FIFO
   order within the SDK process, polling every 100 ms. The call timeout includes
-  this wait. Unlimited/unreadable cgroups and other platforms skip admission.
+  this wait; a call with no timeout waits at most 10 minutes. Unlimited,
+  unreadable or zero-limit cgroups and other platforms skip admission.
 
 The existing provider concurrency caps remain in force. Admission does not
 reserve future threads or coordinate separate SDK processes. One log per wait

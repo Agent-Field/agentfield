@@ -183,11 +183,16 @@ See the [environment-variable reference](../../docs/ENVIRONMENT_VARIABLES.md) fo
 
 ## Harness process budget
 
-Every Go SDK harness provider gives children `GOMAXPROCS=2` when neither the
-parent nor the caller explicitly sets `GOMAXPROCS`. Set
-`AGENTFIELD_HARNESS_CHILD_GOMAXPROCS` to another positive integer, or `0` / `off`
-to disable this default. A per-call environment override takes precedence.
-Explicit empty/unset `GOMAXPROCS` values are also respected.
+Inside a cgroup with a known PID/thread limit of 4,096 or less (Railway's 1,000,
+a Kubernetes pod PID limit), every Go SDK harness provider gives children
+`GOMAXPROCS=2` when neither the parent nor the caller explicitly sets
+`GOMAXPROCS`. Elsewhere (no limit, a larger one, macOS, Windows) nothing is set:
+`GOMAXPROCS` reaches everything a child launches, and `go build` / `go test`
+take their `-p` and `-parallel` from it. Set
+`AGENTFIELD_HARNESS_CHILD_GOMAXPROCS` to a positive integer to apply that value
+everywhere, or `0` / `off` to disable the default. A per-call environment
+override takes precedence. Explicit empty/unset `GOMAXPROCS` values are also
+respected.
 
 On Linux, the launcher reads `pids.max` and `pids.current` in its own cgroup
 (v2, falling back to the v1 pids controller). At or above 70% usage, calls wait

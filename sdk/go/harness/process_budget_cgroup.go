@@ -44,7 +44,8 @@ func readCgroupProcessBudget(membershipFile, root string) ProcessBudgetStatus {
 		}
 		limit, limitErr := strconv.ParseInt(strings.TrimSpace(string(maximum)), 10, 64)
 		used, usedErr := strconv.ParseInt(strings.TrimSpace(string(current)), 10, 64)
-		if limitErr == nil && usedErr == nil && limit >= 0 && used >= 0 {
+		// A limit of 0 is not a budget anything could run under: report it unknown.
+		if limitErr == nil && usedErr == nil && limit > 0 && used >= 0 {
 			return ProcessBudgetStatus{Known: true, Budget: limit, InUse: used}
 		}
 	}

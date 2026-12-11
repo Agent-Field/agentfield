@@ -33,14 +33,27 @@ func mergedChildEnv(overrides map[string]string, codeaf bool) map[string]string 
 	if !parentProcs && !callerProcs {
 		value := strings.TrimSpace(merged["AGENTFIELD_HARNESS_CHILD_GOMAXPROCS"])
 		if value != "0" && !strings.EqualFold(value, "off") {
-			if n, err := strconv.Atoi(value); err != nil || n <= 0 {
-				value = "2"
+			if n, err := strconv.Atoi(value); err == nil && n > 0 {
+				merged["GOMAXPROCS"] = value
+			} else if budget := childGOMAXPROCSBudget(); budget.Known && budget.Budget <= smallProcessBudget {
+				merged["GOMAXPROCS"] = defaultChildGOMAXPROCS
 			}
-			merged["GOMAXPROCS"] = value
 		}
 	}
 	return merged
 }
+
+// The default cap only applies where threads are scarce: a cgroup with a known
+// PID limit at or under smallProcessBudget (Railway: 1,000; a pod's PID limit).
+// GOMAXPROCS reaches everything a child launches, so elsewhere it would only
+// slow a child's own `go build` and `go test` (their -p and -parallel follow it).
+const (
+	smallProcessBudget     = 4096
+	defaultChildGOMAXPROCS = "2"
+)
+
+// childGOMAXPROCSBudget is the budget the default reads; tests replace it.
+var childGOMAXPROCSBudget = readProcessBudget
 
 func processEnvList(env map[string]string) []string {
 	result := make([]string, 0, len(env))

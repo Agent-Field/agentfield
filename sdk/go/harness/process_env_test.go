@@ -17,7 +17,18 @@ func unsetTestEnv(t *testing.T, key string) {
 	require.NoError(t, os.Unsetenv(key))
 }
 
+// withChildBudget makes the GOMAXPROCS default see the given cgroup budget.
+func withChildBudget(t *testing.T, status ProcessBudgetStatus) {
+	t.Helper()
+	previous := childGOMAXPROCSBudget
+	childGOMAXPROCSBudget = func() ProcessBudgetStatus { return status }
+	t.Cleanup(func() { childGOMAXPROCSBudget = previous })
+}
+
+var railwayBudget = ProcessBudgetStatus{Known: true, Budget: 1000, InUse: 10}
+
 func TestMergedChildGOMAXPROCS(t *testing.T) {
+	withChildBudget(t, railwayBudget)
 	for _, tc := range []struct {
 		name    string
 		parent  *string
@@ -72,10 +83,39 @@ func TestMergedChildGOMAXPROCS(t *testing.T) {
 	}
 }
 
+// The default cap only applies under a small known PID budget: elsewhere it would
+// only slow a child's own go build and go test, which inherit GOMAXPROCS.
+func TestChildGOMAXPROCSDefaultOnlyUnderASmallBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		budget  ProcessBudgetStatus
+		setting string
+		want    string
+		present bool
+	}{
+		{name: "railway", budget: railwayBudget, want: "2", present: true},
+		{name: "at the threshold", budget: ProcessBudgetStatus{Known: true, Budget: smallProcessBudget}, want: "2", present: true},
+		{name: "large pod limit", budget: ProcessBudgetStatus{Known: true, Budget: smallProcessBudget + 1}},
+		{name: "unknown: no cgroup limit, macOS, Windows", budget: ProcessBudgetStatus{}},
+		{name: "explicit setting applies anywhere", budget: ProcessBudgetStatus{}, setting: "3", want: "3", present: true},
+		{name: "invalid setting is the default", budget: ProcessBudgetStatus{}, setting: "bad"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withChildBudget(t, tc.budget)
+			unsetTestEnv(t, "GOMAXPROCS")
+			t.Setenv("AGENTFIELD_HARNESS_CHILD_GOMAXPROCS", tc.setting)
+			value, present := mergedChildEnv(nil, false)["GOMAXPROCS"]
+			assert.Equal(t, tc.present, present)
+			assert.Equal(t, tc.want, value)
+		})
+	}
+}
+
 func TestEveryProviderChildGOMAXPROCS(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture is a POSIX shell script")
 	}
+	withChildBudget(t, railwayBudget)
 	isolateCodeAF(t)
 	unsetTestEnv(t, "GOMAXPROCS")
 	unsetTestEnv(t, "AGENTFIELD_HARNESS_CHILD_GOMAXPROCS")

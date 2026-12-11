@@ -30,6 +30,7 @@ func TestCgroupProcessBudget(t *testing.T) {
 		{"missing current", "0::/pod\n", "pod", "1000", "", false},
 		{"malformed max", "0::/pod\n", "pod", "garbage", "701", false},
 		{"negative current", "0::/pod\n", "pod", "1000", "-1", false},
+		{"zero limit", "0::/pod\n", "pod", "0", "0", false},
 		{"overflow", "0::/pod\n", "pod", "999999999999999999999999", "701", false},
 		{"wrong controller", "7:cpu:/pod\n", "pids/pod", "1000", "701", false},
 		{"malformed membership", "garbage\n0::relative\n", "pod", "1000", "701", false},
@@ -329,4 +330,21 @@ func TestProcessAdmissionRechecksAfterLaunch(t *testing.T) {
 	budget.set(ProcessBudgetStatus{Known: true, Budget: 1000, InUse: 600})
 	clock.ticks <- struct{}{}
 	require.NoError(t, budgetReceive(t, secondDone))
+}
+
+func TestProcessAdmissionWithoutDeadlineIsBounded(t *testing.T) {
+	previous := maxProcessBudgetWait
+	maxProcessBudgetWait = 50 * time.Millisecond
+	t.Cleanup(func() { maxProcessBudgetWait = previous })
+	a := newProcessAdmission(func() ProcessBudgetStatus { return ProcessBudgetStatus{Known: true, Budget: 1000, InUse: 900} })
+	a.logf = func(string, ...any) {}
+	done := make(chan error, 1)
+	// No deadline on the call: the headroom wait still ends, as a timeout that says why.
+	go func() {
+		done <- a.start(context.Background(), 70, func() error { return fmt.Errorf("must not start") })
+	}()
+	err := budgetReceive(t, done)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, err.Error(), "timed out waiting for process headroom")
+	assert.Zero(t, a.status().Waiting)
 }

@@ -30,6 +30,9 @@ func ProcessBudget() ProcessBudgetStatus {
 
 const processBudgetWaitMessage = "waiting for process headroom"
 
+// maxProcessBudgetWait bounds the headroom wait of a call that has no deadline.
+var maxProcessBudgetWait = 10 * time.Minute
+
 type processBudgetWaitError struct {
 	status    ProcessBudgetStatus
 	watermark int
@@ -112,6 +115,13 @@ func (a *processAdmission) remove(turn chan struct{}) {
 func (a *processAdmission) start(ctx context.Context, watermark int, start func() error) error {
 	if watermark == 0 || !a.read().Known {
 		return start()
+	}
+	// A call with no deadline still never waits for headroom forever: children
+	// that hold PIDs (a stuck or idle one) may never let usage drop.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, maxProcessBudgetWait)
+		defer cancel()
 	}
 	turn := make(chan struct{})
 	a.mu.Lock()
