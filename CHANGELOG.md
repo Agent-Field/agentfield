@@ -6,6 +6,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.9] - 2026-12-11
+
+
+### Fixed
+
+- Fix(sdk/go): harness children respect the container's process budget (#1298)
+
+* fix(sdk/go): harness children respect the container's process budget
+
+SWE-AF runs every agent call as a harness child. On a container with a
+process/thread ceiling (Railway: 1,000; Kubernetes: the pod PID limit) a
+burst failed hard with pthread_create errors. Children now default to
+GOMAXPROCS=2 unless the parent or caller sets it
+(AGENTFIELD_HARNESS_CHILD_GOMAXPROCS, 0/off disables), in the one child
+environment merge every provider uses. Before starting a child, the
+harness waits FIFO, within the call's timeout, while cgroup pids usage is
+at or above a watermark (AGENTFIELD_HARNESS_PID_WATERMARK, default 70,
+0 disables); a call that times out waiting says it waited for process
+headroom and shows the numbers. harness.ProcessBudget() exposes them.
+Unknown budgets (no cgroup limit, macOS, Windows) keep today's behavior.
+
+Co-Authored-By: Codex <noreply@openai.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* Harness GOMAXPROCS default only under a small PID budget; zero limits are unknown; no endless wait
+
+Review of #1298:
+- GOMAXPROCS=2 was set on every child everywhere. It reaches everything a child launches,
+  so a child's own `go build` / `go test` ran with -p and -parallel of 2 even on a large
+  machine. The default now applies only inside a cgroup with a known PID/thread limit of
+  4,096 or less (Railway's 1,000; a pod PID limit), where threads are scarce. An explicit
+  AGENTFIELD_HARNESS_CHILD_GOMAXPROCS value still applies everywhere.
+- pids.max of 0 made every launch wait until its timeout. A zero limit is now unknown.
+- A call with no deadline could wait for headroom forever while children held their PIDs.
+  The wait is bounded at 10 minutes and says it timed out waiting for process headroom.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Codex <noreply@openai.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (e8b978c)
+
 ## [0.1.148-rc.8] - 2026-12-07
 
 
