@@ -277,7 +277,18 @@ func isServerlessDiscoveryHostAllowed(host string, allowedHosts []string) bool {
 	return false
 }
 
-var instanceRegistrationMu sync.Mutex
+// instanceRegistrationLocks serialize pooled registrations of one node id
+// (pool join, existing-row read and row write). Other nodes, and nodes that do
+// not join a pool, never wait on it.
+var instanceRegistrationLocks sync.Map
+
+func lockInstanceRegistration(node string) func() {
+	m, _ := instanceRegistrationLocks.LoadOrStore(node, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	var once sync.Once
+	return func() { once.Do(mu.Unlock) }
+}
 
 // RegisterNodeHandler handles the registration of a new agent node.
 func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *services.UIService, didService *services.DIDService, presenceManager *services.PresenceManager, didWebService *services.DIDWebService, tagApprovalService *services.TagApprovalService, resumeDependencies ...InterruptedRunResumeDependencies) gin.HandlerFunc {
@@ -291,8 +302,6 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
 		endpoints := newRegistrationEndpointValidator(ctx)
-		instanceRegistrationMu.Lock()
-		defer instanceRegistrationMu.Unlock()
 		var newNode types.AgentNode
 
 		// Log the incoming request
@@ -434,6 +443,15 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		newNode.CallbackDiscovery.SubmittedAt = time.Now().UTC().Format(time.RFC3339)
 
 		// Check if node with the same ID and version already exists
+		// Only a process that names itself in X-Agent-Instance-ID joins the node's
+		// instance pool. SDKs that put instance_id in the body alone (Python) keep the
+		// single-slot behaviour: no pool, restart orphan cleanup below.
+		pooledInstance := newNode.InstanceID != "" && c.GetHeader("X-Agent-Instance-ID") == newNode.InstanceID
+		unlockRegistration := func() {}
+		if pooledInstance {
+			unlockRegistration = lockInstanceRegistration(newNode.ID)
+		}
+		defer unlockRegistration()
 		var existingNode *types.AgentNode
 		if newNode.Version != "" {
 			existingNode, _ = storageProvider.GetAgentVersion(ctx, newNode.ID, newNode.Version)
@@ -575,10 +593,6 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			}
 		}
 
-		// Only a process that names itself in X-Agent-Instance-ID joins the node's
-		// instance pool. SDKs that put instance_id in the body alone (Python) keep the
-		// single-slot behaviour: no pool, restart orphan cleanup below.
-		pooledInstance := newNode.InstanceID != "" && c.GetHeader("X-Agent-Instance-ID") == newNode.InstanceID
 		if pooledInstance {
 			// An explicit boot joins the pool; only lease/link loss proves a sibling
 			// is gone. Registration must never arm replacement orphan cleanup.
@@ -623,6 +637,7 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store node: " + err.Error()})
 			return
 		}
+		unlockRegistration()
 		events.PublishNodeRegistered(newNode.ID, &newNode)
 		InvalidateDiscoveryCache()
 

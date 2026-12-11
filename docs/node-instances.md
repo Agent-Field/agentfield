@@ -51,10 +51,16 @@ that a worker stopped performing external effects. Integrators must make effects
 such as pushes or PR creation safe to retry. Automatic workspace migration and
 multi-control-plane link routing are outside this implementation.
 
-The former registration orphan-reap switch
-(`AGENTFIELD_AGENT_ORPHAN_REAP_ENABLED`, YAML
-`agentfield.node_health.agent_orphan_reap_enabled`) remains parseable for config
-compatibility. Registering a sibling no longer starts that reap, regardless of
-its value. Confirmed instance loss is always terminalized. `AGENTFIELD_AGENT_DRAIN_GRACE`
-(YAML `agentfield.node_health.agent_drain_grace`) continues to control the existing
-logical-node offline/restart admission wait; it does not delay instance loss.
+The registration orphan-reap switch (`AGENTFIELD_AGENT_ORPHAN_REAP_ENABLED`, YAML
+`agentfield.node_health.agent_orphan_reap_enabled`) still applies to nodes that
+do not join an instance pool: SDKs that send `instance_id` in the body only
+(Python, TypeScript). For them, re-registering with a new `instance_id` fails the
+old process's in-flight executions after `AGENTFIELD_AGENT_DRAIN_GRACE` (YAML
+`agentfield.node_health.agent_drain_grace`), which also controls the logical-node
+offline/restart admission wait. Pooled instances (they send `X-Agent-Instance-ID`
+equal to `instance_id`, as the Go SDK does) never use either: registering a
+sibling does not start a reap, and confirmed instance loss is always terminalized
+through the instance lease and link. A new boot also supersedes an old boot that
+is not alive (lease expired or link gone), so a hard-killed process never locks out
+its replacement; the version and capability contract is enforced only between boots
+that are both alive.

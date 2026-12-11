@@ -227,10 +227,17 @@ type NodeHealthConfig struct {
 	// 0 = default 15s. Set to a negative duration to disable the wait.
 	AgentRestartGrace time.Duration `yaml:"agent_restart_grace" mapstructure:"agent_restart_grace"`
 	// AgentDrainGrace bounds the legacy logical-node offline/restart admission
-	// wait. It does not defer loss of an explicitly identified instance.
+	// wait, and the delay before orphan reap runs, for nodes that do not join an
+	// instance pool (SDKs that send instance_id only in the body, such as
+	// Python and TypeScript). It does not defer loss of a pooled instance (one
+	// that sends X-Agent-Instance-ID equal to its instance_id, as the Go SDK
+	// does).
 	AgentDrainGrace time.Duration `yaml:"agent_drain_grace" mapstructure:"agent_drain_grace"`
-	// AgentOrphanReapEnabled remains parseable for configuration compatibility.
-	// Registration no longer infers process loss; instance leases own cleanup.
+	// AgentOrphanReapEnabled gates the restart orphan reap for nodes that do not
+	// join an instance pool (Python and TypeScript SDKs): a re-registration with
+	// a new instance_id fails the old process's in-flight executions after
+	// AgentDrainGrace. Pooled instances (Go SDK) never use it: registration does
+	// not infer their loss, and their leases and links own cleanup.
 	AgentOrphanReapEnabled *bool `yaml:"agent_orphan_reap_enabled" mapstructure:"agent_orphan_reap_enabled"`
 	// ResumeInterruptedRuns enables bounded workflow-scope handoff for run roots
 	// interrupted by agent or control-plane shutdown. Default false.

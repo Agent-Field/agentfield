@@ -30,6 +30,7 @@ type Instance struct {
 	Ready          bool      `json:"ready"`
 	Draining       bool      `json:"draining"`
 	Lost           bool      `json:"lost"`
+	LostAt         time.Time `json:"lost_at,omitempty"`
 	LeaseExpiry    time.Time `json:"lease_expiry"`
 	DisconnectedAt time.Time `json:"disconnected_at,omitempty"`
 	Inflight       int       `json:"inflight"`
@@ -41,6 +42,10 @@ type instancePool struct {
 	Contract   string               `json:"contract"`
 	Turn       uint64               `json:"turn"`
 }
+
+// lostInstanceRetention bounds how long a Lost instance stays in the pool after
+// nothing references it any more.
+const lostInstanceRetention = 10 * time.Minute
 
 func instanceKey(node, instance string) string {
 	if instance == "" || instance == node {
@@ -127,10 +132,26 @@ func (h *Hub) RegisterInstance(ctx context.Context, a *types.AgentNode) error {
 		return err
 	}
 	if p.Contract != "" && contract != p.Contract {
-		for _, i := range p.Instances {
-			if !i.Lost && time.Now().Before(i.LeaseExpiry) {
-				return fmt.Errorf("node instances must register the same version and capabilities")
+		// The contract is enforced only between boots that are both alive. A boot
+		// whose link is gone or whose lease ran out (a hard kill) cannot lock out
+		// its replacement: it is superseded and marked Lost, and its executions
+		// are failed by the next expiry pass.
+		var live, dead []*Instance
+		for id, i := range p.Instances {
+			if id == a.InstanceID || i.Lost {
+				continue
 			}
+			if h.instanceAlive(a.ID, id, i) {
+				live = append(live, i)
+			} else {
+				dead = append(dead, i)
+			}
+		}
+		if len(live) > 0 {
+			return fmt.Errorf("node instances must register the same version and capabilities")
+		}
+		for _, i := range dead {
+			i.Lost, i.Ready, i.LostAt = true, false, time.Now()
 		}
 	}
 	p.Contract = contract
@@ -144,6 +165,22 @@ func (h *Hub) RegisterInstance(ctx context.Context, a *types.AgentNode) error {
 		return fmt.Errorf("node instance lost; restart the process with a new boot id")
 	}
 	return h.savePool(ctx, a.ID)
+}
+
+// instanceAlive reports whether a boot can currently be reached: its lease is
+// unexpired and, when it joined over a link, the hub holds a connected link for
+// it. Caller holds poolMu.
+func (h *Hub) instanceAlive(node, id string, i *Instance) bool {
+	if i.Lost || !time.Now().Before(i.LeaseExpiry) || !i.DisconnectedAt.IsZero() {
+		return false
+	}
+	if i.HasLink {
+		h.mu.Lock()
+		linked := h.links[instanceKey(node, id)] != nil
+		h.mu.Unlock()
+		return linked
+	}
+	return true
 }
 
 // RenewInstance preserves draining across heartbeats and reconnects. Aggregate
@@ -219,7 +256,7 @@ func (h *Hub) AssignExecution(ctx context.Context, e *types.Execution) (string, 
 				return "", "", fmt.Errorf("load build ancestor %s: %v", id, err)
 			}
 			if parent.StatusReason != nil && *parent.StatusReason == "node_instance_lost" {
-				return "", "", fmt.Errorf("build ancestor %s is terminal", id)
+				return "", "", refuse(http.StatusConflict, fmt.Sprintf("build ancestor %s is terminal", id))
 			}
 			if parent.AgentNodeID == e.AgentNodeID {
 				root = parent.ExecutionID
@@ -261,7 +298,7 @@ func (h *Hub) AssignExecution(ctx context.Context, e *types.Execution) (string, 
 			}
 		}
 		if len(candidates) == 0 {
-			return "", "", fmt.Errorf("no healthy ready node instance for %s", e.AgentNodeID)
+			return "", "", refuse(http.StatusServiceUnavailable, fmt.Sprintf("no healthy ready node instance for %s", e.AgentNodeID))
 		}
 		sort.Strings(candidates)
 		chosen = candidates[p.Turn%uint64(len(candidates))]
@@ -270,7 +307,7 @@ func (h *Hub) AssignExecution(ctx context.Context, e *types.Execution) (string, 
 	}
 	i := p.Instances[chosen]
 	if i == nil || i.Lost || time.Now().After(i.LeaseExpiry) {
-		return "", "", fmt.Errorf("node instance lost: %s", chosen)
+		return "", "", refuse(http.StatusConflict, fmt.Sprintf("node instance lost: %s", chosen))
 	}
 	if _, exists := p.Executions[e.ExecutionID]; !exists {
 		p.Executions[e.ExecutionID] = chosen
@@ -288,11 +325,15 @@ func (h *Hub) ReleaseAssignment(ctx context.Context, node, exec string) {
 	h.poolMu.Lock()
 	defer h.poolMu.Unlock()
 	if p := h.pools[node]; p != nil {
+		_, hadAffinity := p.Affinity[exec]
+		delete(p.Affinity, exec)
 		if id, ok := p.Executions[exec]; ok {
 			delete(p.Executions, exec)
 			if i := p.Instances[id]; i != nil && i.Inflight > 0 {
 				i.Inflight--
 			}
+			_ = h.savePool(ctx, node)
+		} else if hadAffinity {
 			_ = h.savePool(ctx, node)
 		}
 	}
@@ -330,8 +371,18 @@ func (h *Hub) expireInstances() {
 			if !i.Lost && (now.After(i.LeaseExpiry) || (!i.DisconnectedAt.IsZero() && now.Sub(i.DisconnectedAt) >= h.PongWait)) {
 				i.Lost = true
 				i.Ready = false
+				i.LostAt = now
 				changed = true
 			}
+		}
+		for _, i := range p.Instances {
+			if i.Lost && i.LostAt.IsZero() {
+				i.LostAt = now
+				changed = true
+			}
+		}
+		if pruneLostInstances(p, now) {
+			changed = true
 		}
 		for id, i := range p.Instances {
 			if i.Lost {
@@ -384,6 +435,26 @@ func (h *Hub) expireInstances() {
 			h.ReleaseAssignment(context.Background(), e.node, e.exec)
 		}
 	}
+}
+
+// pruneLostInstances drops Lost instances that nothing references any more once
+// they have been lost for lostInstanceRetention. Caller holds poolMu.
+func pruneLostInstances(p *instancePool, now time.Time) bool {
+	referenced := map[string]bool{}
+	for _, id := range p.Executions {
+		referenced[id] = true
+	}
+	for _, id := range p.Affinity {
+		referenced[id] = true
+	}
+	pruned := false
+	for id, i := range p.Instances {
+		if i.Lost && !i.LostAt.IsZero() && now.Sub(i.LostAt) >= lostInstanceRetention && !referenced[id] {
+			delete(p.Instances, id)
+			pruned = true
+		}
+	}
+	return pruned
 }
 
 // CheckInstance fences late status writes from expired boots, including a boot
@@ -508,6 +579,7 @@ func (h *Hub) reconcile(ctx context.Context, p *instancePool) error {
 		if types.IsTerminalExecutionStatus(status) {
 			owner := p.Executions[id]
 			delete(p.Executions, id)
+			delete(p.Affinity, id)
 			if i := p.Instances[owner]; i != nil && i.Inflight > 0 {
 				i.Inflight--
 			}

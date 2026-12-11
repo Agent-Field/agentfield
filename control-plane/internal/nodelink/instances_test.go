@@ -294,3 +294,110 @@ func TestInstanceExpiredHeartbeatCannotRenewOwnership(t *testing.T) {
 	defer h.poolMu.Unlock()
 	require.Equal(t, expired, h.pools["worker"].Instances["boot-1"].LeaseExpiry)
 }
+
+func TestInstanceHardKilledBootDoesNotLockOutReplacement(t *testing.T) {
+	ctx := context.Background()
+	s := newPoolStore()
+	h := poolHub(t, s)
+	readyBoot(t, h, "old")
+	a := assign(t, h, s, "old-build", nil)
+	require.Equal(t, "old", a.InstanceID)
+	// The old boot had a link that vanished with the process; its lease is unexpired.
+	h.poolMu.Lock()
+	h.pools["worker"].Instances["old"].HasLink = true
+	h.poolMu.Unlock()
+	require.NoError(t, h.RegisterInstance(ctx, &types.AgentNode{ID: "worker", InstanceID: "new", Version: "2"}))
+	h.poolMu.Lock()
+	require.True(t, h.pools["worker"].Instances["old"].Lost)
+	require.False(t, h.pools["worker"].Instances["old"].Ready)
+	h.poolMu.Unlock()
+	h.expireInstances()
+	e, err := s.GetExecutionRecord(ctx, "old-build")
+	require.NoError(t, err)
+	require.Equal(t, types.ExecutionStatusFailed, e.Status)
+	require.ErrorContains(t, h.CheckInstance("worker", "old"), "node instance lost")
+}
+
+func TestInstanceLiveBootsKeepTheContractCheck(t *testing.T) {
+	ctx := context.Background()
+	h := poolHub(t, newPoolStore())
+	readyBoot(t, h, "live")
+	h.poolMu.Lock()
+	h.pools["worker"].Instances["live"].HasLink = true
+	h.poolMu.Unlock()
+	h.mu.Lock()
+	h.links[instanceKey("worker", "live")] = &link{}
+	h.mu.Unlock()
+	t.Cleanup(func() { h.mu.Lock(); delete(h.links, instanceKey("worker", "live")); h.mu.Unlock() })
+	require.ErrorContains(t, h.RegisterInstance(ctx, &types.AgentNode{ID: "worker", InstanceID: "other", Version: "2"}), "same version and capabilities")
+	h.poolMu.Lock()
+	require.False(t, h.pools["worker"].Instances["live"].Lost)
+	h.poolMu.Unlock()
+}
+
+func TestInstanceAssignFailuresAreTyped(t *testing.T) {
+	ctx := context.Background()
+	s := newPoolStore()
+	h := poolHub(t, s)
+	readyBoot(t, h, "boot")
+	_, err := h.RenewInstance(ctx, "worker", "boot", "draining", time.Hour)
+	require.NoError(t, err)
+	_, _, err = h.AssignExecution(ctx, &types.Execution{ExecutionID: "x", AgentNodeID: "worker"})
+	require.Equal(t, http.StatusServiceUnavailable, CodeOf(err))
+	reason := "node_instance_lost"
+	parent := &types.Execution{ExecutionID: "p", AgentNodeID: "worker", Status: types.ExecutionStatusFailed, StatusReason: &reason}
+	s.put(parent)
+	_, _, err = h.AssignExecution(ctx, &types.Execution{ExecutionID: "y", AgentNodeID: "worker", ParentExecutionID: &parent.ExecutionID})
+	require.Equal(t, http.StatusConflict, CodeOf(err))
+	// A build pinned to an instance that is now lost answers 409.
+	readyBoot(t, h, "boot2")
+	root := assign(t, h, s, "root", nil)
+	h.poolMu.Lock()
+	h.pools["worker"].Instances[root.InstanceID].Lost = true
+	h.poolMu.Unlock()
+	_, _, err = h.AssignExecution(ctx, &types.Execution{ExecutionID: "z", AgentNodeID: "worker", ParentExecutionID: &root.ExecutionID})
+	require.Equal(t, http.StatusConflict, CodeOf(err))
+}
+
+func TestInstanceAffinityAndLostInstancesArePruned(t *testing.T) {
+	ctx := context.Background()
+	s := newPoolStore()
+	h := poolHub(t, s)
+	readyBoot(t, h, "a")
+	readyBoot(t, h, "b")
+	affinity := func() int {
+		h.poolMu.Lock()
+		defer h.poolMu.Unlock()
+		return len(h.pools["worker"].Affinity)
+	}
+	// ReleaseAssignment path.
+	r1 := assign(t, h, s, "r1", nil)
+	require.Equal(t, 1, affinity())
+	h.ReleaseAssignment(ctx, "worker", r1.ExecutionID)
+	require.Equal(t, 0, affinity())
+	// Reconcile path: a terminal root is dropped on the next assignment.
+	r2 := assign(t, h, s, "r2", nil)
+	r2.Status = types.ExecutionStatusSucceeded
+	s.put(r2)
+	assign(t, h, s, "r3", nil)
+	require.Equal(t, 1, affinity())
+	// Lost instances go once unreferenced and past retention.
+	h.poolMu.Lock()
+	p := h.pools["worker"]
+	p.Instances["a"].Lost = true
+	p.Instances["a"].LostAt = time.Now().Add(-2 * lostInstanceRetention)
+	p.Instances["b"].Lost = true
+	p.Instances["b"].LostAt = time.Now()
+	h.poolMu.Unlock()
+	h.expireInstances() // fails r3 on its lost owner and releases its reservation
+	h.expireInstances()
+	h.poolMu.Lock()
+	_, aKept := p.Instances["a"]
+	_, bKept := p.Instances["b"]
+	h.poolMu.Unlock()
+	require.False(t, aKept, "unreferenced old lost instance is dropped")
+	h.poolMu.Lock()
+	require.Equal(t, 0, len(p.Affinity), "failed root's affinity is released")
+	h.poolMu.Unlock()
+	require.True(t, bKept, "recently lost instance is kept")
+}
