@@ -19,14 +19,23 @@ from agentfield.multimodal_response import (
 @pytest.fixture
 def fake_requests_module():
     class DummyResponse:
+        status_code = 200
+        headers = {}
+
         def __init__(self, content):
             self.content = content
 
         def raise_for_status(self):
             return None
 
+        def iter_content(self, chunk_size=1):
+            yield self.content
+
+        def close(self):
+            return None
+
     def make_module(content):
-        return SimpleNamespace(get=lambda url: DummyResponse(content))
+        return SimpleNamespace(get=lambda url, **kwargs: DummyResponse(content))
 
     return make_module
 
@@ -248,12 +257,20 @@ def test_audio_output_url_only_save_and_get_bytes(tmp_path, monkeypatch):
     calls = []
 
     class DummyResponse:
+        status_code = 200
+        headers = {}
         content = b"remote-audio"
 
         def raise_for_status(self):
             return None
 
-    def fake_get(url, timeout=None):
+        def iter_content(self, chunk_size=1):
+            yield self.content
+
+        def close(self):
+            return None
+
+    def fake_get(url, timeout=None, **kwargs):
         calls.append((url, timeout))
         return DummyResponse()
 

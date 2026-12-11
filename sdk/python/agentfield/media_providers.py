@@ -13,7 +13,6 @@ Each provider implements the same interface, making it easy to swap
 backends or add new ones without changing agent code.
 """
 
-import ipaddress
 import json
 import re
 from abc import ABC, abstractmethod
@@ -30,6 +29,7 @@ from agentfield.multimodal_response import (
     MultimodalResponse,
     VideoOutput,
 )
+from agentfield.safe_download import assert_safe_download_url
 
 
 MINIMAX_GLOBAL_BASE_URL = "https://api.minimax.io/v1"
@@ -2207,32 +2207,7 @@ MAX_AUDIO_B64_BYTES = (
 
 
 def _assert_safe_download_url(url: str) -> None:
-    parsed_url = urlparse(url)
-    if parsed_url.scheme != "https":
-        raise RuntimeError(f"Refusing to download video from non-HTTPS URL: {url}")
-
-    hostname = parsed_url.hostname
-    if not hostname:
-        raise RuntimeError(f"Refusing to download video from invalid URL: {url}")
-
-    normalized_host = hostname.lower().rstrip(".")
-    if normalized_host in {"localhost", "0.0.0.0"}:
-        raise RuntimeError(f"Refusing to download video from localhost: {url}")
-
-    try:
-        address = ipaddress.ip_address(normalized_host)
-    except ValueError:
-        return
-
-    if (
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_unspecified
-        or address.is_reserved
-        or address.is_multicast
-    ):
-        raise RuntimeError(f"Refusing to download video from private IP: {url}")
+    assert_safe_download_url(url, purpose="video")
 
 
 def _wrap_pcm16_bytes_as_wav(pcm: bytes, *, sample_rate: int = 24000) -> bytes:
