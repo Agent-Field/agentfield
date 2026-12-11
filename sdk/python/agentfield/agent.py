@@ -35,6 +35,7 @@ from agentfield.agent_registry import clear_current_agent, set_current_agent
 from agentfield.agent_server import AgentServer
 from agentfield.agent_workflow import AgentWorkflow
 from agentfield.client import AgentFieldClient, ApprovalResult
+from agentfield._relay import RELAY_FLUSH_TIMEOUT, RelayEntry, RelayRegistry
 from agentfield.execution_context import (
     ExecutionContext,
     get_current_context,
@@ -912,6 +913,10 @@ class Agent(FastAPI):
 
         # prevent GC of fire-and-forget async execution tasks
         self._background_tasks: set[asyncio.Task] = set()
+
+        # Live run relays, one per watched execution that sent entries.
+        # Flushed and released when the execution's reasoner returns.
+        self._relays = RelayRegistry(self._deliver_relay)
 
         # Manage background notifications in order
         self._notification_dispatcher = _NotificationDispatcher(dev_mode=self.dev_mode)
@@ -2608,6 +2613,7 @@ class Agent(FastAPI):
                 execution_context, did_execution_context
             )
 
+        cancelled = False
         try:
             # Phase 5: Apply trigger transform if applicable.
             # Prefer the bindings the registration decorator threaded in
@@ -2709,6 +2715,7 @@ class Agent(FastAPI):
 
             return result
         except asyncio.CancelledError as cancel_err:
+            cancelled = True
             if hasattr(self, "workflow_handler") and self.workflow_handler:
                 end_time = time.time()
                 shutdown_cancel = getattr(self, "_shutdown_cancelling", False)
@@ -2799,9 +2806,22 @@ class Agent(FastAPI):
 
             raise
         finally:
+            # The live transcript reaches the control plane before the result
+            # does. A cancelled execution does not wait: its relay keeps
+            # sending in the background.
+            relays = getattr(self, "_relays", None)
+            if relays is not None:
+                await relays.close(
+                    execution_context.execution_id,
+                    timeout=0.0 if cancelled else RELAY_FLUSH_TIMEOUT,
+                )
             reset_execution_context(context_token)
             self._current_execution_context = None
             self._clear_current()
+
+    async def _deliver_relay(self, execution_id: str, entries: List[RelayEntry]) -> int:
+        """Carry one relay batch to the control plane (HTTP for now)."""
+        return await self.client.post_execution_relay(execution_id, entries)
 
     async def _execute_async_with_callback(
         self,

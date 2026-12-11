@@ -5,6 +5,7 @@ import random
 import sys
 import threading
 import time
+import urllib.parse
 import weakref
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING, Union
@@ -27,6 +28,7 @@ from .logger import get_logger
 from .status import normalize_status
 from .execution_context import generate_run_id
 from .did_auth import DIDAuthenticator
+from ._relay import RelayEntry, RelayRefused, encode_entries
 from .exceptions import (
     AgentFieldError,
     AgentFieldClientError,
@@ -2249,6 +2251,33 @@ class AgentFieldClient:
         except Exception:
             # Best-effort: don't break execution if log dispatch fails
             pass
+
+    async def post_execution_relay(
+        self, execution_id: str, entries: List[RelayEntry]
+    ) -> int:
+        """POST a live run's relay entries; return the last seq the control plane holds.
+
+        Returns 0 when the control plane does not say (an older one). Raises
+        ``RelayRefused`` for an answer that retrying cannot change (a 4xx other
+        than 408 or 429) and ``AgentFieldClientError`` for one worth retrying.
+        """
+        url = f"{self.api_base}/executions/{urllib.parse.quote(execution_id, safe='')}/relay"
+        # Serialise once so the DID signature covers exactly the bytes sent.
+        body = encode_entries(entries)
+        headers = {**self._get_auth_headers(), "Content-Type": "application/json"}
+        if self._did_authenticator.is_configured:
+            headers.update(self._did_authenticator.sign_headers(body))
+        client = await self.get_async_http_client()
+        response = await client.post(url, content=body, headers=headers, timeout=10.0)
+        if response.status_code >= 400:
+            message = f"the control plane answered {response.status_code}: {response.text[:200]}"
+            if response.status_code < 500 and response.status_code not in (408, 429):
+                raise RelayRefused(message)
+            raise AgentFieldClientError(message)
+        try:
+            return int(response.json().get("through") or 0)
+        except (ValueError, TypeError, AttributeError):
+            return 0
 
     async def close_async_execution_manager(self) -> None:
         """
