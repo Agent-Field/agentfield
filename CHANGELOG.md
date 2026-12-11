@@ -6,6 +6,96 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.10] - 2026-12-11
+
+
+### Other
+
+- Several instances of one node share its work, and each build stays on its instance (#1297)
+
+* feat: several instances of one node share its work, and each build stays on its instance
+
+Until now the control plane kept one link per node id: a second swe-planner
+replaced the first instead of sharing work (nodelink/hub.go "one link per node; a
+newer link replaces an older one"). An organization therefore had exactly one
+container for SWE-AF, and that container's process limit capped the whole org at
+about 50 builds at once (about 100 with GOMAXPROCS=2) in the 2026-12-10 stress test.
+
+- SDK: one boot id per process, kept across reconnects, sent as the instance id
+  in registration, link hello, heartbeats, status and shutdown.
+- Control plane: instance records under the logical node; one link per instance;
+  a new root execution goes to the healthy, ready, non-draining instance with the
+  fewest in-flight executions (ties round-robin), reserved atomically and stamped
+  on the execution before delivery; every descendant follows its build's instance;
+  re-delivery, cancel, steer and approval callbacks reach the assigned instance;
+  load counts fall on terminal transitions.
+- Siblings are safe: registering one no longer triggers replacement cleanup, one
+  shutting down does not offline the others, in-flight renewal and offline holds
+  are scoped to their own instance, and transcript pipes take several subscribers.
+- Draining instances take no new builds but keep their own; a lost instance's
+  executions fail with status_reason node_instance_lost so callers can retry.
+- An SDK that sends no instance id behaves exactly as before.
+
+Tests: a two-instance proof (distribution, affinity, reconnect, approve, steer,
+cancel, drain, loss) plus legacy-compatibility tests. docs/node-instances.md.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+* Execute works again for Python and TypeScript nodes
+
+Root cause: RegisterNodeHandler passed every registration carrying a body
+instance_id to the node-instance pool (nodes_register.go). The Python SDK
+sends a uuid instance_id in the body on every registration, but never names
+itself in X-Agent-Instance-ID and its heartbeats and status leases carry no
+instance id. A pool instance only becomes Ready through a link hello or an
+instance-scoped lease renewal, so these instances were never Ready and
+AssignExecution answered "no healthy ready node instance", which the execute
+handler rendered as HTTP 400 for nearly every execute call.
+
+Fix: only a registration that names itself in X-Agent-Instance-ID (the Go SDK
+does) joins the pool. Body-only instance ids keep the single-slot path, and
+the restart orphan reap (PR #532) is restored for them. Pooled registrations
+still never arm the reap.
+
+Tests: restored the original orphan-reap tests, kept the sibling no-reap test
+under the explicit header, and added a test that a body-only instance_id stays
+out of the pool.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* Tests for node instances: link resolution, instance REST and storage errors
+
+Cover the instance helpers in agenturl (no carrier, plain carrier, instance
+carrier, error pass-through, link-aware routing), the instance paths of the
+register, status-lease and shutdown handlers, the storage error branches of
+the instance pool and status queries, and the trigger dispatcher's placement
+failure and release-on-insert-failure paths.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+* Node instances: a hard-killed boot never locks out its replacement; affinity and lost instances are pruned
+
+1. A boot that is not alive (lease expired, link gone) no longer blocks a new
+   boot with a different version or capabilities: it is superseded and marked
+   Lost (its executions fail through the normal expiry pass). The contract is
+   enforced only between boots that are both alive.
+2. The pool's affinity map is pruned when a root execution goes terminal
+   (reconcile and ReleaseAssignment); Lost instances are dropped after 10
+   minutes once no execution or affinity entry references them.
+3. The registration mutex is now per node id and held only for pooled
+   registrations (until the row is stored); other nodes never wait on it.
+   poolMu stays global.
+4. Assignment failures are typed: no ready instance answers 503; a lost
+   instance or terminal build ancestor answers 409.
+5. Config comments and docs now say the orphan reap and drain grace still
+   apply to non-pooled (Python/TypeScript) nodes.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (4c40860)
+
 ## [0.1.148-rc.9] - 2026-12-11
 
 
