@@ -509,7 +509,7 @@ class AsyncExecutionManager:
         await self._capacity_semaphore.acquire()
 
         # Prepare request
-        url = urljoin(self.base_url, f"/api/v1/execute/async/{target}")
+        url = self._build_url(f"/api/v1/execute/async/{target}")
         request_headers = {"Content-Type": "application/json", **(headers or {})}
         payload: Dict[str, Any] = {
             "input": input_data,
@@ -1012,7 +1012,7 @@ class AsyncExecutionManager:
         """Listen for execution events over SSE and nudge polling."""
         logger.debug("Starting event stream loop")
 
-        url = urljoin(self.base_url, self.config.event_stream_path)
+        url = self._build_url(self.config.event_stream_path)
         backoff = max(self.config.event_stream_retry_backoff, 0.5)
 
         while not self._shutdown_event.is_set():
@@ -1398,9 +1398,13 @@ class AsyncExecutionManager:
                 success, duration, timeout_occurred
             )
 
+    def _build_url(self, path: str) -> str:
+        """Join path onto base_url, keeping any path prefix base_url has."""
+        return urljoin(f"{self.base_url}/", path.lstrip("/"))
+
     def _execution_status_url(self, execution_id: str) -> str:
         """Return the canonical status endpoint for an execution."""
-        return urljoin(self.base_url, f"/api/v1/executions/{execution_id}")
+        return self._build_url(f"/api/v1/executions/{execution_id}")
 
     async def _update_execution_from_status(
         self, execution: ExecutionState, status_data: Dict[str, Any]
