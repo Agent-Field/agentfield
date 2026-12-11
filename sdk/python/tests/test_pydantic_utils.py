@@ -259,3 +259,14 @@ def test_unhashable_type_hint_still_coerces():
     converted = _convert_with_type_hint({"a": 7}, hint)
 
     assert converted == M1(a=7)
+
+
+def test_convert_preserves_var_positional_and_var_keyword():
+    def my_func(m: MyModel, *rest, **extra):
+        return m, rest, extra
+
+    args, kwargs = convert_function_args(my_func, ({"x": 1}, 2, 3), {"tag": "t"})
+    assert my_func(*args, **kwargs) == (MyModel(x=1), (2, 3), {"tag": "t"})
+
+    args, kwargs = convert_function_args(my_func, (), {"m": {"x": 1}, "tag": "t"})
+    assert my_func(*args, **kwargs) == (MyModel(x=1), (), {"tag": "t"})
