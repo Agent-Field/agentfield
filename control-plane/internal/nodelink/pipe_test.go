@@ -135,7 +135,7 @@ type peer struct {
 	serve func(f Frame, d DeliverBody) *Ack
 }
 
-func (r *rig) dial(node string, accepts []string, serve func(Frame, DeliverBody) *Ack) *peer {
+func (r *rig) dial(node string, accepts []string, serve func(Frame, DeliverBody) *Ack, instances ...string) *peer {
 	r.t.Helper()
 	conn, _, err := websocket.DefaultDialer.Dial(r.base+node+"/link", nil)
 	require.NoError(r.t, err)
@@ -143,7 +143,11 @@ func (r *rig) dial(node string, accepts []string, serve func(Frame, DeliverBody)
 	r.t.Cleanup(func() { _ = conn.Close() })
 	go p.read()
 	require.Equal(r.t, TWelcome, p.next(TWelcome).T)
-	ok := p.call(Frame{T: THello}, Hello{InstanceID: node, Accepts: accepts})
+	instance := node
+	if len(instances) > 0 {
+		instance = instances[0]
+	}
+	ok := p.call(Frame{T: THello}, Hello{InstanceID: instance, Accepts: accepts})
 	require.Equal(r.t, 200, ok.Code)
 	return p
 }

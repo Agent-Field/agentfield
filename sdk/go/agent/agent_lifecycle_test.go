@@ -327,6 +327,8 @@ func testDispatchDuringShutdownNotifyIsAccepted(t *testing.T, path string, async
 	}
 
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+	req.Header.Set("X-Parent-Execution-ID", "existing-root")
+	req.Header.Set("X-Agent-Instance-ID", processInstanceID)
 	if async {
 		req.Header.Set("X-Execution-ID", "exec-during-shutdown")
 	}

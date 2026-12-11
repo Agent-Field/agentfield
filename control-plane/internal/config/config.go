@@ -226,16 +226,18 @@ type NodeHealthConfig struct {
 	// for a few seconds but the control plane has not noticed yet.
 	// 0 = default 15s. Set to a negative duration to disable the wait.
 	AgentRestartGrace time.Duration `yaml:"agent_restart_grace" mapstructure:"agent_restart_grace"`
-	// AgentDrainGrace delays instance-scoped orphan cleanup after a replacement
-	// registers, allowing the departing process to finish accepted work.
-	// 0 = default 60s. Set to a negative duration to disable deferred cleanup.
+	// AgentDrainGrace bounds the legacy logical-node offline/restart admission
+	// wait, and the delay before orphan reap runs, for nodes that do not join an
+	// instance pool (SDKs that send instance_id only in the body, such as
+	// Python and TypeScript). It does not defer loss of a pooled instance (one
+	// that sends X-Agent-Instance-ID equal to its instance_id, as the Go SDK
+	// does).
 	AgentDrainGrace time.Duration `yaml:"agent_drain_grace" mapstructure:"agent_drain_grace"`
-	// AgentOrphanReapEnabled controls whether a replacement registration marks
-	// the departing instance's in-flight executions orphaned. Default true.
-	// Set false for deployments running replicas>1 behind one node id, where a
-	// sibling replica registering is indistinguishable from a replacement. A
-	// pointer preserves the distinction between omitted (default true) and an
-	// explicit false across YAML, Viper, database overlays, and programmatic use.
+	// AgentOrphanReapEnabled gates the restart orphan reap for nodes that do not
+	// join an instance pool (Python and TypeScript SDKs): a re-registration with
+	// a new instance_id fails the old process's in-flight executions after
+	// AgentDrainGrace. Pooled instances (Go SDK) never use it: registration does
+	// not infer their loss, and their leases and links own cleanup.
 	AgentOrphanReapEnabled *bool `yaml:"agent_orphan_reap_enabled" mapstructure:"agent_orphan_reap_enabled"`
 	// ResumeInterruptedRuns enables bounded workflow-scope handoff for run roots
 	// interrupted by agent or control-plane shutdown. Default false.

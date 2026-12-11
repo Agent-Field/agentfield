@@ -240,6 +240,15 @@ func (d *TriggerDispatcher) DispatchEvent(ctx context.Context, trig *types.Trigg
 	// parent, so a trigger-started run had a one-node tree.
 	req.Header.Set("X-Run-ID", dispatchWorkflowID)
 	req.Header.Set("X-Execution-ID", dispatchExecutionID)
+	if d.link != nil {
+		instance := d.link.ExecutionInstance(ctx, node.ID, dispatchExecutionID)
+		req.Header.Set("X-Agent-Instance-ID", instance)
+		if endpoint := d.link.InstanceEndpoint(node.ID, instance); endpoint != "" && !linkHTTP {
+			if target, err := agenturl.ForNode(node.ID, endpoint, "reasoners", trig.TargetReasoner); err == nil {
+				req.URL = target
+			}
+		}
+	}
 	if d.isRunWatched(ctx, dispatchWorkflowID) {
 		req.Header.Set(nodelink.RunWatchedHeader, "1")
 	}
@@ -337,9 +346,12 @@ func (d *TriggerDispatcher) dispatchOverLink(ctx context.Context, node *types.Ag
 	if d.isRunWatched(ctx, workflowID) {
 		headers[nodelink.RunWatchedHeader] = "1"
 	}
+	instance := d.link.ExecutionInstance(ctx, node.ID, executionID)
+	headers["X-Agent-Instance-ID"] = instance
 	eventID := ev.ID
 	settleCtx := context.WithoutCancel(ctx)
 	d.link.Deliver(node.ID, nodelink.Delivery{
+		InstanceID:  instance,
 		Kind:        nodelink.KindDispatch,
 		ExecutionID: executionID,
 		Dedupe:      ev.IdempotencyKey,
@@ -379,7 +391,17 @@ func (d *TriggerDispatcher) createDispatchRecords(ctx context.Context, node *typ
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
+	if d.link != nil {
+		id, _, err := d.link.AssignExecution(ctx, exec)
+		if err != nil {
+			return err
+		}
+		exec.InstanceID = id
+	}
 	if err := d.storage.CreateExecutionRecord(ctx, exec); err != nil {
+		if d.link != nil {
+			d.link.ReleaseAssignment(ctx, node.ID, executionID)
+		}
 		return err
 	}
 	// The node a trigger routed the run to owns it: it is the subscriber the

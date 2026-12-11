@@ -213,6 +213,7 @@ func (ls *LocalStorage) autoMigrateSchema(ctx context.Context) error {
 		&ExecutionRecordModel{},
 		&AgentExecutionModel{},
 		&AgentNodeModel{},
+		&NodeInstancePoolModel{},
 		&AgentConfigurationModel{},
 		&AgentPackageModel{},
 		&WorkflowExecutionModel{},

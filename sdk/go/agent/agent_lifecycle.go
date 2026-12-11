@@ -162,12 +162,13 @@ func (a *Agent) registerNode(ctx context.Context) error {
 	}
 
 	payload := types.NodeRegistrationRequest{
-		ID:        a.cfg.NodeID,
-		TeamID:    a.cfg.TeamID,
-		BaseURL:   strings.TrimSuffix(a.cfg.PublicURL, "/"),
-		Version:   a.cfg.Version,
-		Reasoners: reasoners,
-		Skills:    skills,
+		ID:         a.cfg.NodeID,
+		InstanceID: processInstanceID,
+		TeamID:     a.cfg.TeamID,
+		BaseURL:    strings.TrimSuffix(a.cfg.PublicURL, "/"),
+		Version:    a.cfg.Version,
+		Reasoners:  reasoners,
+		Skills:     skills,
 		CommunicationConfig: types.CommunicationConfig{
 			Protocols:         []string{"http"},
 			HeartbeatInterval: a.registeredHeartbeatInterval(),
@@ -276,8 +277,14 @@ func (a *Agent) waitForApproval(ctx context.Context) error {
 
 func (a *Agent) markReady(ctx context.Context) error {
 	score := 100
+	phase := "ready"
+	if a.isShuttingDown() {
+		phase = "draining"
+	}
 	_, err := a.client.UpdateStatus(ctx, a.cfg.NodeID, types.NodeStatusUpdate{
-		Phase:       "ready",
+		Phase:       phase,
+		InstanceID:  processInstanceID,
+		Inflight:    a.inflightIDs(),
 		Version:     a.cfg.Version,
 		HealthScore: &score,
 	})
@@ -395,10 +402,12 @@ func (a *Agent) shutdownWithOptions(ctx context.Context, graceful bool, timeout 
 	a.logExecutionInfo(ctx, "agent.shutdown.start", "shutting down agent", map[string]any{
 		"node_id": a.cfg.NodeID,
 	})
-	a.stopLeaseOnce.Do(func() { close(a.stopLease) })
+	a.shutdownMu.Lock()
+	a.shuttingDown = true
+	a.shutdownMu.Unlock()
 
 	if a.client != nil {
-		if _, err := a.client.Shutdown(ctx, a.cfg.NodeID, types.ShutdownRequest{Reason: "shutdown", Version: a.cfg.Version}); err != nil {
+		if _, err := a.client.Shutdown(ctx, a.cfg.NodeID, types.ShutdownRequest{Reason: "shutdown", Version: a.cfg.Version, InstanceID: processInstanceID}); err != nil {
 			a.logger.Printf("failed to notify shutdown: %v", err)
 			a.logExecutionWarn(ctx, "agent.shutdown.status_failed", "failed to notify control plane about shutdown", map[string]any{
 				"node_id": a.cfg.NodeID,
@@ -406,9 +415,6 @@ func (a *Agent) shutdownWithOptions(ctx context.Context, graceful bool, timeout 
 			})
 		}
 	}
-	a.shutdownMu.Lock()
-	a.shuttingDown = true
-	a.shutdownMu.Unlock()
 	a.serverMu.RLock()
 	server := a.server
 	a.serverMu.RUnlock()
@@ -423,11 +429,6 @@ func (a *Agent) shutdownWithOptions(ctx context.Context, graceful bool, timeout 
 	if graceful {
 		shutdownCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		if server != nil {
-			if err := server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				a.logger.Printf("failed to drain HTTP server during shutdown: %v", err)
-			}
-		}
 		done := make(chan struct{})
 		go func() { a.executionWG.Wait(); close(done) }()
 		select {
@@ -456,6 +457,15 @@ func (a *Agent) shutdownWithOptions(ctx context.Context, graceful bool, timeout 
 			cancel()
 		}
 		a.cancelMu.Unlock()
+	}
+	if a.client != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = a.client.UpdateStatus(stopCtx, a.cfg.NodeID, types.NodeStatusUpdate{Phase: "stopped", Version: a.cfg.Version, InstanceID: processInstanceID})
+		cancel()
+	}
+	a.stopLeaseOnce.Do(func() { close(a.stopLease) })
+	if server != nil {
+		_ = server.Close()
 	}
 	a.logExecutionInfo(ctx, "agent.shutdown.complete", "agent shutdown complete", map[string]any{
 		"node_id": a.cfg.NodeID,

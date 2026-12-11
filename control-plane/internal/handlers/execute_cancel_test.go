@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
@@ -25,6 +26,7 @@ type cancelHandlerStorage struct {
 	executionRecords   map[string]*types.Execution
 	workflowExecutions map[string]*types.WorkflowExecution
 	workflowEvents     []*types.WorkflowExecutionEvent
+	eventBus           *events.ExecutionEventBus
 }
 
 func newCancelHandlerStorage() *cancelHandlerStorage {
@@ -32,8 +34,11 @@ func newCancelHandlerStorage() *cancelHandlerStorage {
 		executionRecords:   make(map[string]*types.Execution),
 		workflowExecutions: make(map[string]*types.WorkflowExecution),
 		workflowEvents:     make([]*types.WorkflowExecutionEvent, 0),
+		eventBus:           events.NewExecutionEventBus(),
 	}
 }
+
+func (s *cancelHandlerStorage) GetExecutionEventBus() *events.ExecutionEventBus { return s.eventBus }
 
 func (s *cancelHandlerStorage) seedExecution(executionID, status string) {
 	s.mu.Lock()

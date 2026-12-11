@@ -119,7 +119,7 @@ func CancelExecutionHandler(store ExecutionStore) gin.HandlerFunc {
 		if wfExec != nil {
 			eventData["workflow_depth"] = wfExec.WorkflowDepth
 		}
-		events.PublishExecutionCancelled(executionID, exec.RunID, exec.AgentNodeID, eventData)
+		publishExecutionCancelled(store, exec, eventData)
 
 		payload, marshalErr := json.Marshal(map[string]interface{}{
 			"reason": reason,
@@ -161,6 +161,24 @@ func CancelExecutionHandler(store ExecutionStore) gin.HandlerFunc {
 		}
 		c.JSON(http.StatusOK, response)
 	}
+}
+
+// Cancellation must reach both storage-scoped consumers (the cancel dispatcher
+// and instance load accounting) and global consumers (the run owner's pipe).
+func publishExecutionCancelled(store ExecutionStore, exec *types.Execution, data map[string]interface{}) {
+	event := events.ExecutionEvent{
+		Type:        events.ExecutionCancelledEvent,
+		ExecutionID: exec.ExecutionID,
+		WorkflowID:  exec.RunID,
+		AgentNodeID: exec.AgentNodeID,
+		Status:      types.ExecutionStatusCancelled,
+		Timestamp:   time.Now().UTC(),
+		Data:        data,
+	}
+	if bus := store.GetExecutionEventBus(); bus != nil && bus != events.GlobalExecutionEventBus {
+		bus.Publish(event)
+	}
+	events.GlobalExecutionEventBus.Publish(event)
 }
 
 // cancelStatusReason is the status_reason a cancelled execution carries: the

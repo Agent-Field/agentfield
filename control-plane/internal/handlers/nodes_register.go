@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
@@ -276,6 +277,19 @@ func isServerlessDiscoveryHostAllowed(host string, allowedHosts []string) bool {
 	return false
 }
 
+// instanceRegistrationLocks serialize pooled registrations of one node id
+// (pool join, existing-row read and row write). Other nodes, and nodes that do
+// not join a pool, never wait on it.
+var instanceRegistrationLocks sync.Map
+
+func lockInstanceRegistration(node string) func() {
+	m, _ := instanceRegistrationLocks.LoadOrStore(node, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	var once sync.Once
+	return func() { once.Do(mu.Unlock) }
+}
+
 // RegisterNodeHandler handles the registration of a new agent node.
 func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *services.UIService, didService *services.DIDService, presenceManager *services.PresenceManager, didWebService *services.DIDWebService, tagApprovalService *services.TagApprovalService, resumeDependencies ...InterruptedRunResumeDependencies) gin.HandlerFunc {
 	var resumeController *executionController
@@ -429,6 +443,15 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		newNode.CallbackDiscovery.SubmittedAt = time.Now().UTC().Format(time.RFC3339)
 
 		// Check if node with the same ID and version already exists
+		// Only a process that names itself in X-Agent-Instance-ID joins the node's
+		// instance pool. SDKs that put instance_id in the body alone (Python) keep the
+		// single-slot behaviour: no pool, restart orphan cleanup below.
+		pooledInstance := newNode.InstanceID != "" && c.GetHeader("X-Agent-Instance-ID") == newNode.InstanceID
+		unlockRegistration := func() {}
+		if pooledInstance {
+			unlockRegistration = lockInstanceRegistration(newNode.ID)
+		}
+		defer unlockRegistration()
 		var existingNode *types.AgentNode
 		if newNode.Version != "" {
 			existingNode, _ = storageProvider.GetAgentVersion(ctx, newNode.ID, newNode.Version)
@@ -570,6 +593,14 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			}
 		}
 
+		if pooledInstance {
+			// An explicit boot joins the pool; only lease/link loss proves a sibling
+			// is gone. Registration must never arm replacement orphan cleanup.
+			if err := agenturl.RegisterInstance(ctx, &newNode); err != nil {
+				c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+				return
+			}
+		}
 		// Detect a mid-flight redeploy BEFORE storing the new row, so we can
 		// compare the *previously stored* instance_id against the one the new
 		// process is sending. If they're both non-empty and differ, the previous
@@ -583,7 +614,7 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		// the prior process was on an older SDK that didn't report instance_id;
 		// we can't safely conclude its work is dead, so we don't reap.
 		// The feature gate prevents the deferred reap goroutine from being armed.
-		shouldReapOrphans := AgentOrphanReapEnabled() &&
+		shouldReapOrphans := !pooledInstance && AgentOrphanReapEnabled() &&
 			isReRegistration &&
 			existingNode != nil &&
 			strings.TrimSpace(existingNode.InstanceID) != "" &&
@@ -606,6 +637,7 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store node: " + err.Error()})
 			return
 		}
+		unlockRegistration()
 		events.PublishNodeRegistered(newNode.ID, &newNode)
 		InvalidateDiscoveryCache()
 

@@ -142,6 +142,7 @@ type Hello struct {
 
 // Heartbeat renews the lease and keeps inflight executions alive.
 type Heartbeat struct {
+	Phase       string   `json:"phase,omitempty"`
 	Inflight    []string `json:"inflight,omitempty"`
 	HealthScore *int     `json:"health_score,omitempty"`
 }

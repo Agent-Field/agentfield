@@ -120,6 +120,7 @@ type BatchStatusRequest struct {
 type BatchStatusResponse map[string]ExecutionStatusResponse
 
 type executionStatusUpdateRequest struct {
+	InstanceID   string                 `json:"instance_id,omitempty"`
 	Status       string                 `json:"status" binding:"required"`
 	StatusReason *string                `json:"status_reason,omitempty"`
 	Result       map[string]interface{} `json:"result,omitempty"`
@@ -671,6 +672,22 @@ func (c *executionController) handleStatusUpdate(ctx *gin.Context) {
 		}
 	}
 
+	if req.InstanceID == "" {
+		req.InstanceID = ctx.GetHeader("X-Agent-Instance-ID")
+	}
+	if req.InstanceID != "" {
+		e, err := c.store.GetExecutionRecord(reqCtx, executionID)
+		if err == nil && e != nil {
+			if ownErr := agenturl.CheckInstance(e.AgentNodeID, req.InstanceID); ownErr != nil {
+				ctx.JSON(http.StatusConflict, gin.H{"error": ownErr.Error()})
+				return
+			}
+		}
+		if err == nil && e != nil && e.InstanceID != "" && e.InstanceID != req.InstanceID {
+			ctx.JSON(http.StatusConflict, gin.H{"error": "execution belongs to another node instance"})
+			return
+		}
+	}
 	resultURI := c.savePayload(reqCtx, resultBytes)
 	isTerminal := types.IsTerminalExecutionStatus(normalizedStatus)
 	var elapsed time.Duration

@@ -186,14 +186,21 @@ func (d *CancelDispatcher) dispatch(ctx context.Context, ev events.ExecutionEven
 		logger.Logger.Debug().Str("agent_node_id", agentNodeID).Str("execution_id", executionID).Msg("cancel-dispatcher: agent not registered, skipping")
 		return
 	}
-	if d.link != nil && (d.link.LiveFor(agent.ID, nodelink.KindCancel) || agent.BaseURL == "") {
+	instance := ""
+	if exec, err := d.store.GetExecutionRecord(ctx, executionID); err == nil && exec != nil {
+		instance = exec.InstanceID
+	}
+	if endpoint := agenturl.InstanceEndpoint(agent.ID, instance); endpoint != "" {
+		agent.BaseURL = endpoint
+	}
+	if d.link != nil && (d.link.LiveInstanceFor(agent.ID, instance, nodelink.KindCancel) || agent.BaseURL == "") {
 		reason := ""
 		if m, ok := ev.Data.(map[string]interface{}); ok {
 			if r, ok := m["reason"].(string); ok {
 				reason = r
 			}
 		}
-		d.link.Deliver(agent.ID, nodelink.Delivery{Kind: nodelink.KindCancel, ExecutionID: executionID, Reason: reason})
+		d.link.Deliver(agent.ID, nodelink.Delivery{InstanceID: instance, Kind: nodelink.KindCancel, ExecutionID: executionID, Reason: reason})
 		return
 	}
 	baseURL := agent.BaseURL
@@ -233,6 +240,7 @@ func (d *CancelDispatcher) dispatch(ctx context.Context, ev events.ExecutionEven
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Execution-ID", executionID)
+	req.Header.Set("X-Agent-Instance-ID", instance)
 	req.Header.Set("X-Workflow-ID", ev.WorkflowID)
 	req.Header.Set("X-AgentField-Source", "cancel-dispatcher")
 	if d.internalToken != "" {

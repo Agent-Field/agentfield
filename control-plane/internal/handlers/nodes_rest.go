@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
@@ -33,6 +34,7 @@ func NodeStatusLeaseHandler(storageProvider storage.StorageProvider, statusManag
 
 		var payload struct {
 			Phase       string `json:"phase"`
+			InstanceID  string `json:"instance_id"`
 			Version     string `json:"version"`
 			HealthScore *int   `json:"health_score"`
 			// Conditions are accepted for future use but currently ignored by the control plane.
@@ -61,6 +63,25 @@ func NodeStatusLeaseHandler(storageProvider storage.StorageProvider, statusManag
 			return
 		}
 
+		if payload.InstanceID == "" {
+			payload.InstanceID = c.GetHeader("X-Agent-Instance-ID")
+		}
+		if payload.InstanceID != "" && payload.InstanceID != nodeID {
+			phase := payload.Phase
+			if payload.HealthScore != nil && *payload.HealthScore == 0 {
+				phase = "degraded"
+			}
+			aggregate, renewErr := agenturl.RenewInstance(ctx, nodeID, payload.InstanceID, phase, leaseTTL)
+			if renewErr != nil {
+				c.JSON(http.StatusConflict, gin.H{"error": renewErr.Error()})
+				return
+			}
+			payload.Phase = aggregate
+			if aggregate == "ready" {
+				score := 100
+				payload.HealthScore = &score
+			}
+		}
 		// Protect pending_approval from being overwritten by agent status updates.
 		// Skip all status changes — only renew the lease heartbeat timestamp.
 		if agent.LifecycleStatus == types.AgentStatusPendingApproval {
@@ -85,7 +106,7 @@ func NodeStatusLeaseHandler(storageProvider storage.StorageProvider, statusManag
 		// monitoring — otherwise the monitor never polls them and their
 		// health_status never leaves "unknown". Serverless nodes are excluded
 		// for the same reason as in RecoverFromDatabase: no /status endpoint.
-		if healthMonitor != nil && agent.BaseURL != "" && agent.DeploymentType != "serverless" {
+		if healthMonitor != nil && agent.BaseURL != "" && agent.DeploymentType != "serverless" && !agenturl.HasInstances(nodeID) {
 			healthMonitor.RegisterAgent(nodeID, agent.BaseURL)
 		}
 
@@ -137,8 +158,11 @@ func NodeStatusLeaseHandler(storageProvider storage.StorageProvider, statusManag
 
 		// Settle what was held while the node was away before touching: a
 		// held execution it lists carries on, one it does not was lost.
-		released, lost := ResolveOfflineHolds(ctx, storageProvider, nodeID, payload.Inflight)
-		touched := TouchInflightExecutions(ctx, storageProvider, nodeID, payload.Inflight)
+		released, lost := 0, 0
+		if payload.Inflight != nil {
+			released, lost = ResolveOfflineHolds(ctx, storageProvider, nodeID, payload.Inflight, payload.InstanceID)
+		}
+		touched := TouchInflightExecutions(ctx, storageProvider, nodeID, payload.Inflight, payload.InstanceID)
 
 		c.JSON(http.StatusOK, gin.H{
 			"lease_seconds":      int(leaseTTL.Seconds()),
@@ -282,6 +306,7 @@ func NodeShutdownHandler(storageProvider storage.StorageProvider, statusManager 
 
 		var payload struct {
 			Reason          string `json:"reason"`
+			InstanceID      string `json:"instance_id"`
 			Version         string `json:"version"`
 			ExpectedRestart string `json:"expected_restart"`
 		}
@@ -299,6 +324,17 @@ func NodeShutdownHandler(storageProvider storage.StorageProvider, statusManager 
 			return
 		}
 
+		if payload.InstanceID == "" {
+			payload.InstanceID = c.GetHeader("X-Agent-Instance-ID")
+		}
+		if payload.InstanceID != "" && payload.InstanceID != nodeID {
+			if _, err := agenturl.RenewInstance(ctx, nodeID, payload.InstanceID, "draining", DefaultLeaseTTL); err != nil {
+				c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusAccepted, gin.H{"message": "instance draining"})
+			return
+		}
 		now := time.Now().UTC()
 		if presenceManager != nil {
 			presenceManager.Forget(nodeID)

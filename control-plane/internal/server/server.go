@@ -597,6 +597,7 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 	handlers.SetTriggerSourceManager(sourceManager)
 
 	cancelDispatcher := services.NewCancelDispatcher(storageProvider, services.CancelDispatcherConfig{
+		Bus:           storageProvider.GetExecutionEventBus(),
 		InternalToken: cfg.Features.DID.Authorization.InternalToken,
 		Link:          linkHub,
 	})

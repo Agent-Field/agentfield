@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
@@ -28,14 +29,18 @@ type cancelTreeStorage struct {
 	executionRecords   map[string]*types.Execution
 	workflowExecutions map[string]*types.WorkflowExecution
 	workflowEvents     []*types.WorkflowExecutionEvent
+	eventBus           *events.ExecutionEventBus
 }
 
 func newCancelTreeStorage() *cancelTreeStorage {
 	return &cancelTreeStorage{
 		executionRecords:   make(map[string]*types.Execution),
 		workflowExecutions: make(map[string]*types.WorkflowExecution),
+		eventBus:           events.NewExecutionEventBus(),
 	}
 }
+
+func (s *cancelTreeStorage) GetExecutionEventBus() *events.ExecutionEventBus { return s.eventBus }
 
 func (s *cancelTreeStorage) seedExecution(execID, runID, status string, parentID *string, startOffsetMs int) {
 	s.mu.Lock()
@@ -463,7 +468,6 @@ func TestComputeExecutionDepths_OrphanParent(t *testing.T) {
 	depths := computeExecutionDepths(executions)
 	require.Equal(t, 0, depths["orphan"])
 }
-
 
 // The tree cancel is held to the same rule: a Stop with no reason replaces
 // the approval reason the root carried.
