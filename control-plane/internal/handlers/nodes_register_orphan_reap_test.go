@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
+	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
@@ -54,8 +56,22 @@ func registerNodeWithBody(t *testing.T, router *gin.Engine, body string) *httpte
 	return rec
 }
 
-// Registering a sibling must never infer that the first process has died.
-func TestRegisterNodeHandler_DoesNotReapSiblingInstance(t *testing.T) {
+// TestRegisterNodeHandler_ReapsOrphansOnInstanceChange is the load-bearing
+// functional test for the redeploy-orphan fix. It simulates the exact
+// production scenario from run_1778004368903_9345a88f:
+//
+//  1. Agent boots with instance "alpha", registers, and (notionally) starts a
+//     long-running cross-agent call. The call is `running` in the DAG.
+//  2. The Python process is killed by a redeploy. The new process starts with
+//     a fresh instance "beta" and re-registers.
+//  3. The registration handler must detect alpha != beta and call
+//     MarkAgentExecutionsOrphaned so the DAG doesn't leave the parent
+//     reasoner stuck in `running` forever.
+//
+// Without this test the regression risk is severe: a refactor that drops the
+// instance comparison would silently restore the "stuck reasoner" bug, and the
+// bug only surfaces in production after a redeploy lands during real traffic.
+func TestRegisterNodeHandler_ReapsOrphansOnInstanceChange(t *testing.T) {
 	previous := AgentDrainGrace()
 	SetAgentDrainGrace(20 * time.Millisecond)
 	t.Cleanup(func() { SetAgentDrainGrace(previous) })
@@ -84,11 +100,26 @@ func TestRegisterNodeHandler_DoesNotReapSiblingInstance(t *testing.T) {
 		"callback_discovery":{"mode":"manual","preferred":"http://10.0.0.5:8080"}
 	}`
 
+	beforeRegistration := time.Now().UTC()
 	rec := registerNodeWithBody(t, router, body)
+	afterRegistration := time.Now().UTC()
 	require.Equal(t, http.StatusCreated, rec.Code,
 		"re-registration with new instance must succeed; instance mismatch is signal, not error")
 
-	require.Never(t, func() bool { return len(store.orphanCalls) > 0 }, 60*time.Millisecond, 5*time.Millisecond, "a sibling registration cannot reap the first instance")
+	assert.Empty(t, store.orphanCalls, "registration must return before deferred cleanup")
+	require.Eventually(t, func() bool { return len(store.orphanCalls) == 1 }, time.Second, 5*time.Millisecond,
+		"exactly one orphan-reap must fire when stored instance differs from incoming")
+	assert.Equal(t, "github-buddy", store.orphanCalls[0].agentNodeID,
+		"reap must target the re-registering agent only")
+	assert.Equal(t, "alpha", store.orphanCalls[0].instanceID)
+	assert.False(t, store.orphanCalls[0].createdBefore.IsZero())
+	assert.False(t, store.orphanCalls[0].createdBefore.Before(beforeRegistration))
+	assert.False(t, store.orphanCalls[0].createdBefore.After(afterRegistration))
+	assert.Contains(t, store.orphanCalls[0].reason, "agent_restart_orphaned",
+		"reason must lead with the audit token operators grep for")
+	assert.Contains(t, store.orphanCalls[0].reason, "alpha",
+		"reason must record the old instance for forensics")
+	assert.NotContains(t, store.orphanCalls[0].reason, "cannot be revived")
 }
 
 // TestRegisterNodeHandler_NoReapOnSameInstance pins that an idempotent
@@ -248,7 +279,9 @@ func TestRegisterNodeHandler_InstanceChangeWithNothingToReap(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code,
 		"instance change with nothing to reap is the common idle-agent "+
 			"restart case; registration must complete normally")
-	require.Empty(t, store.orphanCalls, "adding an idle sibling never triggers a reap")
+	require.Eventually(t, func() bool { return len(store.orphanCalls) == 1 }, time.Second, time.Millisecond,
+		"the reap is still invoked — the handler can't know in advance "+
+			"whether there's anything to reap")
 	require.NotNil(t, store.registeredAgent)
 	assert.Equal(t, "beta", store.registeredAgent.InstanceID)
 }
@@ -396,4 +429,64 @@ func TestReRegistrationSkipsOrphanReapWhenDisabled(t *testing.T) {
 	completed, err := executionStore.GetExecutionRecord(context.Background(), "exec-old-instance")
 	require.NoError(t, err)
 	require.Equal(t, types.ExecutionStatusSucceeded, completed.Status)
+}
+
+func registerNodeWithInstanceHeader(t *testing.T, router *gin.Engine, body, header string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/nodes/register", bytes.NewReader([]byte(body)))
+	req.Header.Set("Content-Type", "application/json")
+	if header != "" {
+		req.Header.Set("X-Agent-Instance-ID", header)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// A process that names itself in X-Agent-Instance-ID joins the node's pool, and
+// registering it must never infer that the first process has died.
+func TestRegisterNodeHandler_DoesNotReapSiblingInstance(t *testing.T) {
+	previous := AgentDrainGrace()
+	SetAgentDrainGrace(20 * time.Millisecond)
+	t.Cleanup(func() { SetAgentDrainGrace(previous) })
+	gin.SetMode(gin.TestMode)
+	store := &orphanReapStorageStub{
+		nodeRESTStorageStub: nodeRESTStorageStub{
+			agent: &types.AgentNode{
+				ID:              "github-buddy",
+				BaseURL:         "http://10.0.0.5:8080",
+				LifecycleStatus: types.AgentStatusReady,
+				HealthStatus:    types.HealthStatusActive,
+				InstanceID:      "alpha",
+			},
+		},
+	}
+	router := gin.New()
+	router.POST("/nodes/register", RegisterNodeHandler(store, nil, nil, nil, nil, nil))
+	body := `{"id":"github-buddy","base_url":"http://10.0.0.5:8080","instance_id":"beta",
+		"callback_discovery":{"mode":"manual","preferred":"http://10.0.0.5:8080"}}`
+	rec := registerNodeWithInstanceHeader(t, router, body, "beta")
+	require.Equal(t, http.StatusCreated, rec.Code)
+	require.Never(t, func() bool { return len(store.orphanCalls) > 0 }, 60*time.Millisecond, 5*time.Millisecond, "a sibling registration cannot reap the first instance")
+}
+
+// SDKs that send instance_id in the body alone (Python) never report readiness
+// per instance, so they must stay out of the pool: a pooled instance would never
+// be ready and every execute would be refused with "no healthy ready node instance".
+func TestRegisterNodeHandler_BodyOnlyInstanceIDStaysOutOfPool(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &orphanReapStorageStub{}
+	hub := &nodelink.Hub{Sweep: time.Hour}
+	agenturl.SetLinkCarrier(hub)
+	t.Cleanup(func() { agenturl.SetLinkCarrier(nil); hub.Close() })
+	router := gin.New()
+	router.POST("/nodes/register", RegisterNodeHandler(store, nil, nil, nil, nil, nil))
+	body := func(node string) string {
+		return `{"id":"` + node + `","base_url":"http://10.0.0.5:8080","instance_id":"boot-1",
+		"callback_discovery":{"mode":"manual","preferred":"http://10.0.0.5:8080"}}`
+	}
+	require.Equal(t, http.StatusCreated, registerNodeWithInstanceHeader(t, router, body("py-node"), "").Code)
+	require.False(t, agenturl.HasInstances("py-node"), "body-only instance_id must not create an instance pool")
+	require.Equal(t, http.StatusCreated, registerNodeWithInstanceHeader(t, router, body("go-node"), "boot-1").Code)
+	require.True(t, agenturl.HasInstances("go-node"), "an explicit X-Agent-Instance-ID joins the pool")
 }
