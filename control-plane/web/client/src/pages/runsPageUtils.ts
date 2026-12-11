@@ -78,9 +78,11 @@ export function formatDuration(ms: number | undefined, terminal?: boolean): stri
   const seconds = ms / 1000;
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
 
-  const minutes = Math.floor(seconds / 60);
+  // Round before splitting so the remainder never reads as "60s".
+  const totalSeconds = Math.round(seconds);
+  const minutes = Math.floor(totalSeconds / 60);
   if (minutes < 60) {
-    const remainingSeconds = Math.round(seconds % 60);
+    const remainingSeconds = totalSeconds % 60;
     return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
   }
 

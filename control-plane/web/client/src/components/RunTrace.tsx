@@ -62,19 +62,18 @@ export function formatDuration(ms: number | null | undefined): string {
   if (ms == null) return "—";
   if (ms < 1000) return `${ms}ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 3_600_000) {
-    const min = Math.floor(ms / 60_000);
-    const sec = Math.round((ms % 60_000) / 1000);
-    return `${min}m ${sec}s`;
+  // Round to the smallest displayed unit before splitting, so a remainder
+  // never reads as "60s", "60m" or "24h".
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 3600) {
+    return `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`;
   }
-  if (ms < 86_400_000) {
-    const hr = Math.floor(ms / 3_600_000);
-    const min = Math.round((ms % 3_600_000) / 60_000);
-    return `${hr}h ${min}m`;
+  const totalMin = Math.round(ms / 60_000);
+  if (totalMin < 1440) {
+    return `${Math.floor(totalMin / 60)}h ${totalMin % 60}m`;
   }
-  const days = Math.floor(ms / 86_400_000);
-  const hr = Math.round((ms % 86_400_000) / 3_600_000);
-  return `${days}d ${hr}h`;
+  const totalHr = Math.round(ms / 3_600_000);
+  return `${Math.floor(totalHr / 24)}d ${totalHr % 24}h`;
 }
 
 function formatRelativeStart(ms: number): string {
