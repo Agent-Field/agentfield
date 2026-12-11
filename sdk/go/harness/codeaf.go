@@ -311,6 +311,14 @@ func (p *CodeAFProvider) Execute(ctx context.Context, prompt string, options Opt
 			legacy.runCLI = p.runCLI
 		}
 		raw, err := legacy.Execute(runCtx, prompt, options)
+		var budgetErr *processBudgetWaitError
+		if errors.As(err, &budgetErr) {
+			return nil, err
+		}
+		if raw != nil && strings.Contains(raw.ErrorMessage, processBudgetWaitMessage) {
+			raw.Provider = ProviderAforge
+			return raw, err
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -416,6 +424,15 @@ func (p *CodeAFProvider) Execute(ctx context.Context, prompt string, options Opt
 		cli, err = runCLI(runCtx, cmd, env, "", int(math.Ceil(time.Until(deadline).Seconds())), 0, input)
 	}
 	elapsed := int(time.Since(started).Milliseconds())
+	// Keep admission's budget details when the outer deadline expired in queue.
+	var budgetErr *processBudgetWaitError
+	if errors.As(err, &budgetErr) {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return &RawResult{Provider: ProviderCodeAF, IsError: true, FailureType: FailureTimeout,
+				ErrorMessage: err.Error(), Metrics: Metrics{DurationMS: elapsed, DurationAPIMS: elapsed, Model: model}}, nil
+		}
+		return nil, err
+	}
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		return &RawResult{Provider: ProviderCodeAF, IsError: true, FailureType: FailureTimeout,
 			ErrorMessage: fmt.Sprintf("CodeAF timed out after %ds", outerTimeout),

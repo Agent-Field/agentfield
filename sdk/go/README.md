@@ -181,6 +181,42 @@ sub2, err := a.Memory().OnChange(ctx, "user_*.preferences", func(ev agent.Memory
 
 See the [environment-variable reference](../../docs/ENVIRONMENT_VARIABLES.md) for details.
 
+## Harness process budget
+
+Inside a cgroup with a known PID/thread limit of 4,096 or less (Railway's 1,000,
+a Kubernetes pod PID limit), every Go SDK harness provider gives children
+`GOMAXPROCS=2` when neither the parent nor the caller explicitly sets
+`GOMAXPROCS`. Elsewhere (no limit, a larger one, macOS, Windows) nothing is set:
+`GOMAXPROCS` reaches everything a child launches, and `go build` / `go test`
+take their `-p` and `-parallel` from it. Set
+`AGENTFIELD_HARNESS_CHILD_GOMAXPROCS` to a positive integer to apply that value
+everywhere, or `0` / `off` to disable the default. A per-call environment
+override takes precedence. Explicit empty/unset `GOMAXPROCS` values are also
+respected.
+
+On Linux, the launcher reads `pids.max` and `pids.current` in its own cgroup
+(v2, falling back to the v1 pids controller). At or above 70% usage, calls wait
+in a FIFO queue within this SDK process, rechecking usage every 100 ms. Set
+`AGENTFIELD_HARNESS_PID_WATERMARK` in the **node's environment** to an integer
+percentage from `1` to `100`, or `0` to disable admission. Invalid values use
+`70`. This setting is not taken from the child's per-call environment.
+The call's timeout and context include the admission wait. Each waiting call
+logs once with the budget, usage, waiting count and watermark; expiration
+reports `timed out waiting for process headroom (process budget=... in_use=...
+watermark=...%)` and is not retried by the harness runner.
+
+Unlimited (`max`) or unreadable budgets, macOS and Windows keep immediate
+launch behavior. Existing `AFORGE_MAX_CONCURRENT` / `CODEAF_MAX_CONCURRENT`
+semaphores still apply. This is a headroom check, not a reservation: other
+processes and children growing more threads after launch can consume the
+remaining capacity. Independent SDK processes do not share a FIFO queue.
+
+Operators can call `harness.ProcessBudget()` to read `Known`, `Budget`, `InUse`
+and `Waiting` without starting a sampler or exposing an endpoint. `Waiting`
+counts this SDK process's admission queue; cgroup usage includes threads and
+all processes in that cgroup. Unknown budgets report zero budget and usage.
+These SDK settings are environment variables, not control-plane YAML keys.
+
 ## Testing
 
 ```bash

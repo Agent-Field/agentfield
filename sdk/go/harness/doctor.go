@@ -220,22 +220,30 @@ func execVersionProbe(ctx context.Context, command []string) (string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(probeCtx, command[0], command[1:]...)
-	output, err := cmd.Output()
-	text := strings.TrimSpace(string(output))
-	if text == "" {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			text = strings.TrimSpace(string(exitErr.Stderr))
-		}
-	}
+	result, err := runCLIWithStdinIdle(probeCtx, command, nil, "", 0, 0, nil)
 	if err != nil {
+		// Preserve the named process-budget failure instead of replacing it
+		// with the generic probe deadline message.
+		if strings.Contains(err.Error(), processBudgetWaitMessage) {
+			return "", fmt.Errorf("version probe failed: %w", err)
+		}
+		if probeCtx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("version probe timed out after %s", versionProbeTimeout)
+		}
+		return "", fmt.Errorf("version probe failed: %w", err)
+	}
+	text := strings.TrimSpace(result.Stdout)
+	if result.ReturnCode != 0 {
+		if text == "" {
+			text = strings.TrimSpace(result.Stderr)
+		}
 		if probeCtx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("version probe timed out after %s", versionProbeTimeout)
 		}
 		if text != "" {
 			return "", fmt.Errorf("version probe failed: %s", firstLine(text))
 		}
-		return "", fmt.Errorf("version probe failed: %w", err)
+		return "", fmt.Errorf("version probe failed: exit status %d", result.ReturnCode)
 	}
 	if text == "" {
 		return "unknown", nil

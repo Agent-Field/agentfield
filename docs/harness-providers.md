@@ -91,6 +91,22 @@ adapter and its original protocol, select `provider="aforge"` and set
 binary option). `af aforge ensure` still installs the original pinned AForge
 binary; it is a separate command, installation and marker.
 
+## Go SDK process headroom
+
+Inside a cgroup with a known PID/thread limit of 4,096 or less, every Go harness
+child defaults to `GOMAXPROCS=2` unless explicitly configured by the parent or
+caller; elsewhere nothing is set, since it would also cap a child's own
+`go build` / `go test`. `AGENTFIELD_HARNESS_CHILD_GOMAXPROCS` sets a value that
+applies everywhere; `0` / `off` disables it. On Linux, admission waits at or above 70% of
+the own cgroup's PID/thread budget, within the call timeout, in FIFO order per
+SDK process. `AGENTFIELD_HARNESS_PID_WATERMARK` configures the integer percentage
+in the node environment (`0` disables). Unknown/unlimited budgets skip admission.
+Provider concurrency semaphores remain in force. The SDK logs each wait once
+and exports `harness.ProcessBudget()` for operators. See the
+[Go SDK contract](../sdk/go/README.md#harness-process-budget) for precedence,
+timeout wording and the limits of this headroom check. Python and TypeScript
+behavior is unchanged.
+
 ## Choosing a different provider
 
 Provider selection follows one precedence chain:
