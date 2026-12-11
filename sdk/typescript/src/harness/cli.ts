@@ -206,3 +206,76 @@ export function extractFinalText(events: Array<Record<string, unknown>>): string
   }
   return result;
 }
+
+export interface TokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  totalTokens?: number;
+  usage?: Record<string, unknown>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseIntField(obj: Record<string, unknown>, ...names: string[]): number | undefined {
+  for (const name of names) {
+    const val = obj[name];
+    if (val === undefined || val === null) {
+      continue;
+    }
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return Math.trunc(val);
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Best-effort token counts from JSONL events, when the CLI reports them.
+ *
+ * Scans events for a `usage` object (top-level or nested under `item`/`turn`)
+ * and normalizes OpenAI/Codex (`input_tokens`, `output_tokens`,
+ * `cached_input_tokens`) and Anthropic-native (`cache_read_input_tokens`,
+ * `cache_creation_input_tokens`) shapes. The last usage object seen wins.
+ */
+export function extractTokenUsage(events: Array<Record<string, unknown>>): TokenUsage {
+  let lastUsage: Record<string, unknown> | undefined;
+  for (const event of events) {
+    if (isRecord(event.usage)) {
+      lastUsage = event.usage;
+      continue;
+    }
+    const nested = isRecord(event.item) ? event.item : isRecord(event.turn) ? event.turn : undefined;
+    if (nested && isRecord(nested.usage)) {
+      lastUsage = nested.usage;
+    }
+  }
+
+  if (!lastUsage) {
+    return {};
+  }
+
+  const inputTokens = parseIntField(lastUsage, 'input_tokens', 'prompt_tokens');
+  const outputTokens = parseIntField(lastUsage, 'output_tokens', 'completion_tokens');
+  const cacheReadTokens = parseIntField(lastUsage, 'cache_read_input_tokens', 'cached_input_tokens');
+  const cacheCreationTokens = parseIntField(lastUsage, 'cache_creation_input_tokens');
+  const explicitTotal = parseIntField(lastUsage, 'total_tokens');
+  const totalTokens =
+    explicitTotal ??
+    (inputTokens !== undefined || outputTokens !== undefined
+      ? (inputTokens ?? 0) + (outputTokens ?? 0)
+      : undefined);
+
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    totalTokens,
+    usage: lastUsage,
+  };
+}

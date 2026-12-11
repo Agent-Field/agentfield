@@ -2,7 +2,7 @@ import type { HarnessProvider } from './base.js';
 import { argvSafe, resolveRoot, taskInput } from './base.js';
 import type { RawResult } from '../types.js';
 import { createRawResult, createMetrics } from '../types.js';
-import { markProviderCommand, runCli, parseJsonl, extractFinalText } from '../cli.js';
+import { markProviderCommand, runCli, parseJsonl, extractFinalText, extractTokenUsage } from '../cli.js';
 import { HarnessProviderUnavailable, providerUnavailable } from '../availability.js';
 import { resolveModelAndVariant } from '../modelVariant.js';
 
@@ -75,10 +75,18 @@ export class CodexProvider implements HarnessProvider {
         }
       }
 
+      const tokenUsage = extractTokenUsage(events);
+
       return createRawResult({
         result: resultText,
         messages: events,
-        metrics: createMetrics({ durationApiMs: Date.now() - startApi, numTurns, sessionId, model: modelValue }),
+        metrics: createMetrics({
+          durationApiMs: Date.now() - startApi,
+          numTurns,
+          sessionId,
+          model: modelValue,
+          ...tokenUsage,
+        }),
         isError,
         errorMessage,
         failureType: isError ? 'crash' : 'none',
