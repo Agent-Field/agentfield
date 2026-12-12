@@ -40,7 +40,7 @@ The install script performs:
 | Generate coverage     | `./scripts/coverage-summary.sh`                              |
 | Format Go code        | `make fmt`                                                   |
 | Tidy Go modules       | `make tidy`                                                  |
-| Run the control plane | `cd control-plane && go run cmd/server/main.go`              |
+| Run the backend API   | `cd control-plane && go run -tags sqlite_fts5 ./cmd/agentfield-server --backend-only` |
 | Run UI in development | `cd control-plane/web && npm run dev`                        |
 | Start local stack     | `docker compose -f deployments/docker/docker-compose.yml up` |
 
@@ -48,7 +48,7 @@ The install script performs:
 
 Copy `control-plane/config/.env.example` to `.env` (if available) and adjust:
 
-- `AGENTFIELD_DATABASE_URL` — PostgreSQL connection string.
+- `AGENTFIELD_DATABASE_URL` — PostgreSQL connection string for the Goose commands below.
 - `AGENTFIELD_JWT_SECRET` — Authentication secret (development only).
 
 ## Database Migrations
@@ -69,7 +69,7 @@ npm install
 npm run dev
 ```
 
-During development, run the Go server (`go run cmd/server/main.go`) for API endpoints. The UI uses environment variables in `.env.local`.
+In a second terminal at the repository root, run the backend API command in [Useful Commands](#useful-commands) to serve the UI’s API requests. The UI uses environment variables in `.env.local`.
 
 ## Testing
 
