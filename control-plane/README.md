@@ -4,7 +4,7 @@ The AgentField control plane orchestrates agent workflows, manages verifiable cr
 
 ## Requirements
 
-- Go 1.26+ (see [go.mod](go.mod))
+- Go 1.26+ (see [go.mod](go.mod)), with cgo enabled and a C compiler for local SQLite storage
 - Node.js for the web UI under `web/client` (the commands below were tested with Node.js 24)
 - PostgreSQL 15+ if using PostgreSQL storage
 
@@ -65,8 +65,7 @@ keep their existing port settings (admin defaults to HTTP port + 100).
 cd control-plane/web/client
 npm install
 npm run dev
-# Build production assets embedded in Go binaries
-cd ../..
+# After stopping the dev server, build the assets for embedding from this directory
 npm run build
 ```
 
