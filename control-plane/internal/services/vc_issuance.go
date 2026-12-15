@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
@@ -133,6 +134,22 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 		logger.Logger.Debug().Str("execution_id", ctx.ExecutionID).Msg("Execution VC persistence skipped by policy")
 	}
 
+	subjectDID := executionVC.TargetDID
+	if subjectDID == "" {
+		subjectDID = ctx.AgentNodeDID
+	}
+	if subjectDID == "" {
+		subjectDID = executionVC.CallerDID
+	}
+	events.PublishExecutionCredentialIssued(
+		executionVC.VCID,
+		executionVC.ExecutionID,
+		executionVC.WorkflowID,
+		executionVC.IssuerDID,
+		subjectDID,
+		executionVC.CreatedAt.UTC(),
+	)
+
 	return executionVC, nil
 }
 
@@ -173,6 +190,24 @@ func (s *VCService) CreateWorkflowVC(workflowID, sessionID string, executionVCID
 	} else {
 		logger.Logger.Debug().Str("workflow_id", workflowID).Msg("Workflow VC persistence skipped by policy")
 	}
+
+	issuerDID := workflowVC.IssuerDID
+	if issuerDID == "" && s.didService != nil {
+		if rootDID, err := s.didService.GetControlPlaneIssuerDID(); err == nil {
+			issuerDID = rootDID
+		}
+	}
+	issuedAt := time.Now().UTC()
+	if workflowVC.EndTime != nil {
+		issuedAt = workflowVC.EndTime.UTC()
+	}
+	events.PublishWorkflowCredentialIssued(
+		workflowVC.WorkflowVCID,
+		workflowVC.WorkflowID,
+		issuerDID,
+		"",
+		issuedAt,
+	)
 
 	return workflowVC, nil
 }

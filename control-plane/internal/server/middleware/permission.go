@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
@@ -101,16 +103,64 @@ func PermissionCheckMiddleware(
 		}
 
 		// Parse target (format: "agent_id.reasoner_name")
-		agentID, _, err := parseTargetParam(target)
+		agentID, functionName, err := parseTargetParam(target)
 		if err != nil {
 			c.Next()
 			return
 		}
 
-		// Resolve the target agent
 		ctx := c.Request.Context()
+
+		executionID := strings.TrimSpace(c.GetHeader("X-Execution-ID"))
+		workflowID := strings.TrimSpace(c.GetHeader("X-Workflow-ID"))
+		if workflowID == "" {
+			workflowID = strings.TrimSpace(c.GetHeader("X-Run-ID"))
+		}
+
+		// Extract verified caller DID and resolve caller agent identity from it.
+		// Caller identity headers are client-controlled and must not influence authorization.
+		callerDID := GetVerifiedCallerDID(c)
+		var callerAgentID string
+		if callerDID != "" && didResolver != nil {
+			callerAgentID = didResolver.ResolveAgentIDByDID(ctx, callerDID)
+			if callerAgentID == "" {
+				logger.Logger.Warn().
+					Str("caller_did", callerDID).
+					Msg("Permission middleware: verified caller DID did not resolve to an agent ID, treating caller as anonymous")
+			}
+		} else if callerDID == "" && (c.GetHeader("X-Caller-Agent-ID") != "" || c.GetHeader("X-Agent-Node-ID") != "") {
+			logger.Logger.Warn().
+				Bool("x_caller_agent_id_present", c.GetHeader("X-Caller-Agent-ID") != "").
+				Bool("x_agent_node_id_present", c.GetHeader("X-Agent-Node-ID") != "").
+				Msg("Permission middleware: caller identity headers ignored without a verified DID, treating caller as anonymous")
+		}
+
+		var targetDID string
+		if didResolver != nil {
+			targetDID = didResolver.GenerateDIDWeb(agentID)
+		}
+
+		emitDecision := func(decision string, policyID int64, policyName, reason string, failedConstraint *types.FailedConstraint) {
+			events.PublishAccessDecision(events.AccessEvent{
+				Decision:         decision,
+				PolicyID:         policyID,
+				PolicyName:       policyName,
+				Reason:           reason,
+				CallerNodeID:     callerAgentID,
+				CallerDID:        callerDID,
+				TargetNodeID:     agentID,
+				TargetDID:        targetDID,
+				Function:         functionName,
+				FailedConstraint: failedConstraint,
+				ExecutionID:      executionID,
+				WorkflowID:       workflowID,
+			})
+		}
+
+		// Resolve the target agent
 		agent, err := agentResolver.GetAgent(ctx, agentID)
 		if err != nil {
+			emitDecision("deny", 0, "", "target_resolution_failed", nil)
 			// Fail closed if target resolution fails to avoid bypass on transient backend errors.
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"error":           "target_resolution_failed",
@@ -130,6 +180,7 @@ func PermissionCheckMiddleware(
 
 		// Block calls to agents in pending_approval status
 		if agent.LifecycleStatus == types.AgentStatusPendingApproval {
+			emitDecision("deny", 0, "", "agent_pending_approval", nil)
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
 				"error":           "agent_pending_approval",
 				"message":         "Target agent is awaiting tag approval and cannot receive calls",
@@ -138,35 +189,11 @@ func PermissionCheckMiddleware(
 			return
 		}
 
-		// Generate target DID
-		targetDID := didResolver.GenerateDIDWeb(agentID)
+		// Store target DID in context
 		c.Set(string(TargetDIDKey), targetDID)
 
 		// Get canonical plain tags for permission matching.
 		tags := services.CanonicalAgentTags(agent)
-
-		// Extract caller DID (needed for policy evaluation).
-		callerDID := GetVerifiedCallerDID(c)
-
-		// Parse function name from target param for policy evaluation.
-		_, functionName, _ := parseTargetParam(target)
-
-		// Resolve caller agent identity from the verified DID only. Caller identity
-		// headers are client-controlled and must not influence authorization.
-		var callerAgentID string
-		if callerDID != "" {
-			callerAgentID = didResolver.ResolveAgentIDByDID(ctx, callerDID)
-			if callerAgentID == "" {
-				logger.Logger.Warn().
-					Str("caller_did", callerDID).
-					Msg("Permission middleware: verified caller DID did not resolve to an agent ID, treating caller as anonymous")
-			}
-		} else if c.GetHeader("X-Caller-Agent-ID") != "" || c.GetHeader("X-Agent-Node-ID") != "" {
-			logger.Logger.Warn().
-				Bool("x_caller_agent_id_present", c.GetHeader("X-Caller-Agent-ID") != "").
-				Bool("x_agent_node_id_present", c.GetHeader("X-Agent-Node-ID") != "").
-				Msg("Permission middleware: caller identity headers ignored without a verified DID, treating caller as anonymous")
-		}
 
 		// --- Tag-based policy evaluation ---
 		if policyService != nil {
@@ -234,6 +261,7 @@ func PermissionCheckMiddleware(
 				c.Set(string(PermissionCheckResultKey), result)
 
 				if !policyResult.Allowed {
+					emitDecision("deny", policyResult.PolicyID, policyResult.PolicyName, policyResult.Reason, policyResult.FailedConstraint)
 					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 						"error":   "access_denied",
 						"message": "Access denied by policy",
@@ -241,6 +269,7 @@ func PermissionCheckMiddleware(
 					return
 				}
 
+				emitDecision("allow", policyResult.PolicyID, policyResult.PolicyName, policyResult.Reason, nil)
 				// Policy allows — proceed
 				c.Next()
 				return
@@ -256,6 +285,7 @@ func PermissionCheckMiddleware(
 				Msg("Permission middleware: no policy matched")
 
 			if config.DefaultDeny {
+				emitDecision("deny", 0, "", "no_policy_matched", nil)
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 					"error":   "no_policy_matched",
 					"message": "no access policy matches this request; see server logs for the unmatched tuple",
@@ -265,6 +295,7 @@ func PermissionCheckMiddleware(
 		}
 
 		// No policy service configured, or no policy matched with DefaultDeny off.
+		emitDecision("allow", 0, "", "default_allow", nil)
 		c.Set(string(PermissionCheckResultKey), &PermissionCheckResult{Allowed: true})
 		c.Next()
 	}

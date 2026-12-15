@@ -1,12 +1,16 @@
 package events
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // EventBus provides a generic pub/sub channel for real-time updates.
 type EventBus[T any] struct {
 	subscribers map[string]chan T
 	mutex       sync.RWMutex
 	bufferSize  int
+	dropped     atomic.Int64
 }
 
 // NewEventBus constructs an EventBus with a default buffer for subscriber channels.
@@ -48,9 +52,15 @@ func (bus *EventBus[T]) Publish(event T) {
 		case ch <- event:
 		default:
 			// drop event for slow subscriber to avoid blocking
+			bus.dropped.Add(1)
 			_ = id
 		}
 	}
+}
+
+// DroppedCount returns the total number of events dropped due to full subscriber channels.
+func (bus *EventBus[T]) DroppedCount() int64 {
+	return bus.dropped.Load()
 }
 
 // SubscriberCount returns number of active subscribers.

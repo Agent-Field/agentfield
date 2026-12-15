@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
@@ -127,6 +128,8 @@ func (s *DIDWebService) CreateDIDDocument(ctx context.Context, agentID string, p
 		Str("did", did).
 		Str("agent_id", agentID).
 		Msg("Created DID document for agent")
+
+	events.PublishDIDRegistered(agentID, did, "web")
 
 	return didDoc, nil
 }
