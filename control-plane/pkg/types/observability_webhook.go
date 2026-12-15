@@ -25,14 +25,16 @@ type ObservabilityWebhookConfigRequest struct {
 
 // ObservabilityWebhookConfigResponse is the API response for webhook config.
 type ObservabilityWebhookConfigResponse struct {
-	Configured bool                        `json:"configured"`
-	Config     *ObservabilityWebhookConfig `json:"config,omitempty"`
+	Configured      bool                        `json:"configured"`
+	ManagedByConfig bool                        `json:"managed_by_config"`
+	Config          *ObservabilityWebhookConfig `json:"config,omitempty"`
 }
 
 // ObservabilityEvent is the normalized envelope for all events sent to the webhook.
 type ObservabilityEvent struct {
-	EventType   string      `json:"event_type"`   // e.g., "execution.completed", "node.online"
-	EventSource string      `json:"event_source"` // "execution", "node", "reasoner"
+	EventID     string      `json:"event_id"`     // Unique UUID per event, stable across retries/redrive
+	EventType   string      `json:"event_type"`   // e.g., "execution_completed", "node_online"
+	EventSource string      `json:"event_source"` // "execution", "node", "reasoner", "system", "access", "identity", "credential"
 	Timestamp   string      `json:"timestamp"`    // RFC3339
 	Data        interface{} `json:"data"`         // Event-specific payload
 }
@@ -52,6 +54,7 @@ type ObservabilityForwarderStatus struct {
 	QueueDepth       int        `json:"queue_depth"`
 	EventsForwarded  int64      `json:"events_forwarded"`
 	EventsDropped    int64      `json:"events_dropped"`
+	BusEventsDropped int64      `json:"bus_events_dropped"`
 	DeadLetterCount  int64      `json:"dead_letter_count"`
 	LastForwardedAt  *time.Time `json:"last_forwarded_at,omitempty"`
 	LastError        *string    `json:"last_error,omitempty"`
@@ -60,6 +63,7 @@ type ObservabilityForwarderStatus struct {
 // ObservabilityDeadLetterEntry represents an event that failed to deliver.
 type ObservabilityDeadLetterEntry struct {
 	ID             int64     `json:"id" db:"id"`
+	EventID        string    `json:"event_id,omitempty" db:"event_id"`
 	EventType      string    `json:"event_type" db:"event_type"`
 	EventSource    string    `json:"event_source" db:"event_source"`
 	EventTimestamp time.Time `json:"event_timestamp" db:"event_timestamp"`

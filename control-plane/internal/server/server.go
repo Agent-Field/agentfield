@@ -507,16 +507,22 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 		logger.Logger.Warn().Err(err).Msg("failed to start webhook dispatcher")
 	}
 
+	if err := cfg.Observability.Webhook.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid observability webhook configuration: %w", err)
+	}
+
 	// Initialize observability forwarder for external webhook integration
 	observabilityForwarder := services.NewObservabilityForwarder(storageProvider, services.ObservabilityForwarderConfig{
-		BatchSize:       10,
-		BatchTimeout:    time.Second,
-		HTTPTimeout:     10 * time.Second,
-		MaxAttempts:     3,
-		RetryBackoff:    time.Second,
-		MaxRetryBackoff: 30 * time.Second,
-		WorkerCount:     2,
-		QueueSize:       1000,
+		BatchSize:             10,
+		BatchTimeout:          time.Second,
+		HTTPTimeout:           10 * time.Second,
+		MaxAttempts:           3,
+		RetryBackoff:          time.Second,
+		MaxRetryBackoff:       30 * time.Second,
+		WorkerCount:           2,
+		QueueSize:             1000,
+		ConfigRefreshInterval: 15 * time.Second,
+		StaticConfig:          cfg.Observability.Webhook.ToTypesConfig(),
 	})
 	if err := observabilityForwarder.Start(context.Background()); err != nil {
 		logger.Logger.Warn().Err(err).Msg("failed to start observability forwarder")

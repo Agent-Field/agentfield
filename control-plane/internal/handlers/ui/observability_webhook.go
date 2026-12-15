@@ -14,8 +14,9 @@ import (
 
 // ObservabilityWebhookHandler provides handlers for observability webhook management.
 type ObservabilityWebhookHandler struct {
-	storage   storage.StorageProvider
-	forwarder services.ObservabilityForwarder
+	storage       storage.StorageProvider
+	forwarder     services.ObservabilityForwarder
+	managedConfig *types.ObservabilityWebhookConfig
 }
 
 // NewObservabilityWebhookHandler creates a new ObservabilityWebhookHandler.
@@ -26,9 +27,66 @@ func NewObservabilityWebhookHandler(storage storage.StorageProvider, forwarder s
 	}
 }
 
+// SetManagedConfig marks the observability webhook as managed by server configuration.
+// When set, GET reports managed_by_config: true (without exposing the secret) and
+// POST/DELETE return 409 Conflict.
+func (h *ObservabilityWebhookHandler) SetManagedConfig(cfg *types.ObservabilityWebhookConfig) {
+	if cfg == nil {
+		h.managedConfig = nil
+		return
+	}
+	cp := *cfg
+	if cfg.Secret != nil {
+		s := *cfg.Secret
+		cp.Secret = &s
+	}
+	if cfg.Headers != nil {
+		cp.Headers = make(map[string]string, len(cfg.Headers))
+		for k, v := range cfg.Headers {
+			cp.Headers[k] = v
+		}
+	}
+	h.managedConfig = &cp
+}
+
+// maskWebhookHeaders returns header names with masked values so credentials
+// stored in Authorization or custom headers are never leaked by API responses.
+const maskedWebhookHeaderValue = "***"
+
+func maskWebhookHeaders(headers map[string]string) map[string]string {
+	if len(headers) == 0 {
+		return nil
+	}
+	masked := make(map[string]string, len(headers))
+	for k := range headers {
+		if k != "" {
+			masked[k] = maskedWebhookHeaderValue
+		}
+	}
+	return masked
+}
+
 // GetWebhookHandler retrieves the current observability webhook configuration.
 // GET /api/v1/settings/observability-webhook
 func (h *ObservabilityWebhookHandler) GetWebhookHandler(c *gin.Context) {
+	if h.managedConfig != nil {
+		response := types.ObservabilityWebhookConfigResponse{
+			Configured:      true,
+			ManagedByConfig: true,
+			Config: &types.ObservabilityWebhookConfig{
+				ID:        "global",
+				URL:       h.managedConfig.URL,
+				HasSecret: h.managedConfig.HasSecret || (h.managedConfig.Secret != nil && *h.managedConfig.Secret != ""),
+				Headers:   maskWebhookHeaders(h.managedConfig.Headers),
+				Enabled:   h.managedConfig.Enabled,
+				CreatedAt: h.managedConfig.CreatedAt,
+				UpdatedAt: h.managedConfig.UpdatedAt,
+			},
+		}
+		c.JSON(http.StatusOK, response)
+		return
+	}
+
 	ctx := c.Request.Context()
 
 	config, err := h.storage.GetObservabilityWebhook(ctx)
@@ -42,12 +100,12 @@ func (h *ObservabilityWebhookHandler) GetWebhookHandler(c *gin.Context) {
 	}
 
 	if config != nil {
-		// Create a copy without the secret for the response
+		// Create a copy without the secret and with masked header values for the response
 		configResponse := &types.ObservabilityWebhookConfig{
 			ID:        config.ID,
 			URL:       config.URL,
 			HasSecret: config.Secret != nil && *config.Secret != "",
-			Headers:   config.Headers,
+			Headers:   maskWebhookHeaders(config.Headers),
 			Enabled:   config.Enabled,
 			CreatedAt: config.CreatedAt,
 			UpdatedAt: config.UpdatedAt,
@@ -61,6 +119,14 @@ func (h *ObservabilityWebhookHandler) GetWebhookHandler(c *gin.Context) {
 // SetWebhookHandler creates or updates the observability webhook configuration.
 // POST /api/v1/settings/observability-webhook
 func (h *ObservabilityWebhookHandler) SetWebhookHandler(c *gin.Context) {
+	if h.managedConfig != nil {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":   "managed_by_config",
+			"message": "observability webhook is managed by server configuration and cannot be modified via the API",
+		})
+		return
+	}
+
 	ctx := c.Request.Context()
 
 	var req types.ObservabilityWebhookConfigRequest
@@ -123,20 +189,22 @@ func (h *ObservabilityWebhookHandler) SetWebhookHandler(c *gin.Context) {
 	}
 
 	// Reload forwarder config
+	sanitizedConfig := types.ObservabilityWebhookConfig{
+		ID:        config.ID,
+		URL:       config.URL,
+		HasSecret: config.Secret != nil && *config.Secret != "",
+		Headers:   maskWebhookHeaders(config.Headers),
+		Enabled:   config.Enabled,
+		CreatedAt: config.CreatedAt,
+		UpdatedAt: config.UpdatedAt,
+	}
 	if h.forwarder != nil {
 		if err := h.forwarder.ReloadConfig(ctx); err != nil {
 			// Log but don't fail - config is saved
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
 				"message": "observability webhook configured successfully (forwarder reload pending)",
-				"config": types.ObservabilityWebhookConfig{
-					ID:        config.ID,
-					URL:       config.URL,
-					Headers:   config.Headers,
-					Enabled:   config.Enabled,
-					CreatedAt: config.CreatedAt,
-					UpdatedAt: config.UpdatedAt,
-				},
+				"config":  sanitizedConfig,
 			})
 			return
 		}
@@ -145,20 +213,21 @@ func (h *ObservabilityWebhookHandler) SetWebhookHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "observability webhook configured successfully",
-		"config": types.ObservabilityWebhookConfig{
-			ID:        config.ID,
-			URL:       config.URL,
-			Headers:   config.Headers,
-			Enabled:   config.Enabled,
-			CreatedAt: config.CreatedAt,
-			UpdatedAt: config.UpdatedAt,
-		},
+		"config":  sanitizedConfig,
 	})
 }
 
 // DeleteWebhookHandler removes the observability webhook configuration.
 // DELETE /api/v1/settings/observability-webhook
 func (h *ObservabilityWebhookHandler) DeleteWebhookHandler(c *gin.Context) {
+	if h.managedConfig != nil {
+		c.JSON(http.StatusConflict, gin.H{
+			"error":   "managed_by_config",
+			"message": "observability webhook is managed by server configuration and cannot be deleted via the API",
+		})
+		return
+	}
+
 	ctx := c.Request.Context()
 
 	if err := h.storage.DeleteObservabilityWebhook(ctx); err != nil {

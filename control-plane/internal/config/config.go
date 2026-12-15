@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt" // Added for fmt.Errorf
 	"log"
 	"os"            // Added for os.Stat, os.ReadFile
@@ -14,17 +15,85 @@ import (
 	"gopkg.in/yaml.v3" // Added for yaml.Unmarshal
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
+	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
 
 // Config holds the entire configuration for the AgentField server.
 type Config struct {
-	AgentField AgentFieldConfig `yaml:"agentfield" mapstructure:"agentfield"`
-	Features   FeatureConfig    `yaml:"features" mapstructure:"features"`
-	Storage    StorageConfig    `yaml:"storage" mapstructure:"storage"`
-	UI         UIConfig         `yaml:"ui" mapstructure:"ui"`
-	API        APIConfig        `yaml:"api" mapstructure:"api"`
-	Telemetry  TelemetryConfig  `yaml:"telemetry" mapstructure:"telemetry"`
-	Logging    LoggingConfig    `yaml:"logging" mapstructure:"logging"`
+	AgentField    AgentFieldConfig    `yaml:"agentfield" mapstructure:"agentfield"`
+	Features      FeatureConfig       `yaml:"features" mapstructure:"features"`
+	Storage       StorageConfig       `yaml:"storage" mapstructure:"storage"`
+	UI            UIConfig            `yaml:"ui" mapstructure:"ui"`
+	API           APIConfig           `yaml:"api" mapstructure:"api"`
+	Telemetry     TelemetryConfig     `yaml:"telemetry" mapstructure:"telemetry"`
+	Logging       LoggingConfig       `yaml:"logging" mapstructure:"logging"`
+	Observability ObservabilityConfig `yaml:"observability" mapstructure:"observability"`
+}
+
+// ObservabilityConfig holds configuration for outbound observability feeds.
+type ObservabilityConfig struct {
+	Webhook ObservabilityWebhookConfig `yaml:"webhook" mapstructure:"webhook"`
+}
+
+// ObservabilityWebhookConfig configures the global outbound observability webhook
+// from YAML or environment variables. When URL is set, the webhook is managed by
+// server configuration and API mutations are rejected with 409 Conflict.
+type ObservabilityWebhookConfig struct {
+	Enabled *bool             `yaml:"enabled" mapstructure:"enabled"`
+	URL     string            `yaml:"url" mapstructure:"url"`
+	Secret  string            `yaml:"secret" mapstructure:"secret"`
+	Headers map[string]string `yaml:"headers" mapstructure:"headers"`
+	envErr  error             `yaml:"-" mapstructure:"-"`
+}
+
+// Validate returns any configuration error recorded while parsing observability
+// webhook settings (such as malformed headers JSON or invalid enabled value).
+func (c ObservabilityWebhookConfig) Validate() error {
+	return c.envErr
+}
+
+// IsConfigured reports whether the observability webhook is configured via YAML/env.
+func (c ObservabilityWebhookConfig) IsConfigured() bool {
+	return strings.TrimSpace(c.URL) != ""
+}
+
+// IsEnabled reports whether the config-managed webhook is enabled.
+// Defaults to true when a URL is set and enabled is not explicitly false.
+func (c ObservabilityWebhookConfig) IsEnabled() bool {
+	if !c.IsConfigured() {
+		return false
+	}
+	return c.Enabled == nil || *c.Enabled
+}
+
+// ToTypesConfig converts a config-managed webhook into the runtime webhook config.
+// Returns nil when no URL is configured.
+func (c ObservabilityWebhookConfig) ToTypesConfig() *types.ObservabilityWebhookConfig {
+	url := strings.TrimSpace(c.URL)
+	if url == "" {
+		return nil
+	}
+	var secretPtr *string
+	hasSecret := false
+	if c.Secret != "" {
+		s := c.Secret
+		secretPtr = &s
+		hasSecret = true
+	}
+	headers := make(map[string]string, len(c.Headers))
+	for k, v := range c.Headers {
+		if k != "" {
+			headers[k] = v
+		}
+	}
+	return &types.ObservabilityWebhookConfig{
+		ID:        "global",
+		URL:       url,
+		Secret:    secretPtr,
+		HasSecret: hasSecret,
+		Headers:   headers,
+		Enabled:   c.IsEnabled(),
+	}
 }
 
 // LoggingConfig controls structured logging behavior.
@@ -659,6 +728,9 @@ func LoadConfig(configPath string) (*Config, error) {
 
 	// Apply environment variable overrides
 	ApplyEnvOverrides(&cfg)
+	if err := cfg.Observability.Webhook.Validate(); err != nil {
+		return nil, err
+	}
 
 	return &cfg, nil
 }
@@ -1181,6 +1253,46 @@ func ApplyEnvOverrides(cfg *Config) {
 	if val := os.Getenv("AGENTFIELD_LOG_REDACT_PAYLOADS"); val != "" {
 		b := parseEnvBool(val)
 		cfg.Logging.RedactPayloads = &b
+	}
+
+	// Observability webhook overrides
+	cfg.Observability.Webhook.envErr = nil
+	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_URL")); val != "" {
+		cfg.Observability.Webhook.URL = val
+	}
+	if val := os.Getenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET"); val != "" {
+		cfg.Observability.Webhook.Secret = val
+	}
+	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS")); val != "" {
+		var headers map[string]string
+		if err := json.Unmarshal([]byte(val), &headers); err != nil {
+			cfg.Observability.Webhook.envErr = fmt.Errorf("invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS JSON: %w", err)
+		} else if headers == nil {
+			cfg.Observability.Webhook.envErr = fmt.Errorf("invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS JSON: must be a JSON object")
+		} else {
+			cfg.Observability.Webhook.Headers = headers
+		}
+	}
+	if val := os.Getenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED"); val != "" {
+		b, err := parseStrictBoolEnv(val)
+		if err != nil {
+			if cfg.Observability.Webhook.envErr == nil {
+				cfg.Observability.Webhook.envErr = fmt.Errorf("invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED=%q: %w", val, err)
+			}
+		} else {
+			cfg.Observability.Webhook.Enabled = &b
+		}
+	}
+}
+
+func parseStrictBoolEnv(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1":
+		return true, nil
+	case "false", "0":
+		return false, nil
+	default:
+		return false, fmt.Errorf("must be one of true, false, 1, 0")
 	}
 }
 

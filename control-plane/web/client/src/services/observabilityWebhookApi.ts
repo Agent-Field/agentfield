@@ -1,4 +1,4 @@
-import { getGlobalApiKey } from './api';
+import { getGlobalApiKey, getGlobalAdminToken } from './api';
 
 const API_BASE = '/api/v1';
 
@@ -25,6 +25,7 @@ export interface ObservabilityWebhookConfig {
 
 export interface ObservabilityWebhookConfigResponse {
   configured: boolean;
+  managed_by_config?: boolean;
   config?: ObservabilityWebhookConfig;
 }
 
@@ -41,6 +42,7 @@ export interface ObservabilityForwarderStatus {
   queue_depth: number;
   events_forwarded: number;
   events_dropped: number;
+  bus_events_dropped?: number;
   dead_letter_count: number;
   last_forwarded_at?: string;
   last_error?: string;
@@ -86,6 +88,10 @@ const addAuthHeaders = (options: RequestInit = {}): RequestInit => {
   const apiKey = getGlobalApiKey();
   if (apiKey) {
     headers.set('X-API-Key', apiKey);
+  }
+  const adminToken = getGlobalAdminToken();
+  if (adminToken) {
+    headers.set('X-Admin-Token', adminToken);
   }
   headers.set('Content-Type', 'application/json');
   return { ...options, headers };

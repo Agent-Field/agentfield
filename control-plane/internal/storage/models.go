@@ -459,6 +459,7 @@ func (ObservabilityWebhookModel) TableName() string { return "observability_webh
 type ObservabilityDeadLetterQueueModel struct {
 	ID             int64     `gorm:"column:id;primaryKey;autoIncrement"`
 	Kind           string    `gorm:"column:kind;not null;default:'observability';index"`
+	EventID        string    `gorm:"column:event_id;not null;default:''"`
 	EventType      string    `gorm:"column:event_type;not null"`
 	EventSource    string    `gorm:"column:event_source;not null"`
 	EventTimestamp time.Time `gorm:"column:event_timestamp;not null"`
