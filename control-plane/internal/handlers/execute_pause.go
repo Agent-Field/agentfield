@@ -144,6 +144,17 @@ func handlePauseResume(c *gin.Context, store ExecutionStore, expectedFromStatuse
 	}
 
 	eventData := map[string]interface{}{"reason": reason}
+	if updatedExec.ParentExecutionID != nil && strings.TrimSpace(*updatedExec.ParentExecutionID) != "" {
+		eventData["parent_execution_id"] = strings.TrimSpace(*updatedExec.ParentExecutionID)
+	}
+	if callerDID, targetDID := lookupExecutionDIDs(executionID, false); callerDID != "" || targetDID != "" {
+		if callerDID != "" {
+			eventData["caller_did"] = callerDID
+		}
+		if targetDID != "" {
+			eventData["target_did"] = targetDID
+		}
+	}
 	if nextStatus == types.ExecutionStatusPaused {
 		events.PublishExecutionPaused(executionID, updatedExec.RunID, updatedExec.AgentNodeID, eventData)
 	} else {

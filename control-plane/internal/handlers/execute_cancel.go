@@ -166,6 +166,21 @@ func CancelExecutionHandler(store ExecutionStore) gin.HandlerFunc {
 // Cancellation must reach both storage-scoped consumers (the cancel dispatcher
 // and instance load accounting) and global consumers (the run owner's pipe).
 func publishExecutionCancelled(store ExecutionStore, exec *types.Execution, data map[string]interface{}) {
+	if data == nil {
+		data = make(map[string]interface{})
+	}
+	if exec != nil {
+		if exec.ParentExecutionID != nil && strings.TrimSpace(*exec.ParentExecutionID) != "" {
+			data["parent_execution_id"] = strings.TrimSpace(*exec.ParentExecutionID)
+		}
+		callerDID, targetDID := lookupExecutionDIDs(exec.ExecutionID, true)
+		if callerDID != "" {
+			data["caller_did"] = callerDID
+		}
+		if targetDID != "" {
+			data["target_did"] = targetDID
+		}
+	}
 	event := events.ExecutionEvent{
 		Type:        events.ExecutionCancelledEvent,
 		ExecutionID: exec.ExecutionID,

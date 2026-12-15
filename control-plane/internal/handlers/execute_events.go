@@ -1,15 +1,157 @@
 package handlers
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
+
+type executionDIDEntry struct {
+	executionID string
+	callerDID   string
+	targetDID   string
+	expiresAt   time.Time
+}
+
+// executionDIDCache is a bounded TTL cache with oldest-entry eviction so long-running
+// in-flight executions retain caller/target DIDs without unbounded growth or full clears.
+type executionDIDCache struct {
+	mu      sync.Mutex
+	maxSize int
+	ttl     time.Duration
+	now     func() time.Time
+	items   map[string]*list.Element
+	order   *list.List // front = oldest, back = newest
+}
+
+func newExecutionDIDCache(maxSize int, ttl time.Duration) *executionDIDCache {
+	if maxSize <= 0 {
+		maxSize = maxExecutionDIDMetaEntries
+	}
+	if ttl <= 0 {
+		ttl = defaultExecutionDIDMetaTTL
+	}
+	return &executionDIDCache{
+		maxSize: maxSize,
+		ttl:     ttl,
+		now:     time.Now,
+		items:   make(map[string]*list.Element),
+		order:   list.New(),
+	}
+}
+
+func (c *executionDIDCache) evictExpiredLocked(now time.Time) {
+	for {
+		front := c.order.Front()
+		if front == nil {
+			return
+		}
+		entry := front.Value.(*executionDIDEntry)
+		if now.Before(entry.expiresAt) {
+			return
+		}
+		c.order.Remove(front)
+		delete(c.items, entry.executionID)
+	}
+}
+
+func (c *executionDIDCache) Set(executionID, callerDID, targetDID string) {
+	if executionID == "" || (callerDID == "" && targetDID == "") {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	now := c.now()
+	c.evictExpiredLocked(now)
+
+	if elem, ok := c.items[executionID]; ok {
+		entry := elem.Value.(*executionDIDEntry)
+		entry.callerDID = callerDID
+		entry.targetDID = targetDID
+		entry.expiresAt = now.Add(c.ttl)
+		c.order.MoveToBack(elem)
+		return
+	}
+
+	for c.order.Len() >= c.maxSize {
+		oldest := c.order.Front()
+		if oldest == nil {
+			break
+		}
+		oldEntry := oldest.Value.(*executionDIDEntry)
+		c.order.Remove(oldest)
+		delete(c.items, oldEntry.executionID)
+	}
+
+	entry := &executionDIDEntry{
+		executionID: executionID,
+		callerDID:   callerDID,
+		targetDID:   targetDID,
+		expiresAt:   now.Add(c.ttl),
+	}
+	elem := c.order.PushBack(entry)
+	c.items[executionID] = elem
+}
+
+func (c *executionDIDCache) Get(executionID string, evict bool) (string, string) {
+	if executionID == "" {
+		return "", ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	elem, ok := c.items[executionID]
+	if !ok {
+		return "", ""
+	}
+	entry := elem.Value.(*executionDIDEntry)
+	if !c.now().Before(entry.expiresAt) {
+		c.order.Remove(elem)
+		delete(c.items, executionID)
+		return "", ""
+	}
+	callerDID, targetDID := entry.callerDID, entry.targetDID
+	if evict {
+		c.order.Remove(elem)
+		delete(c.items, executionID)
+	}
+	return callerDID, targetDID
+}
+
+const (
+	maxExecutionDIDMetaEntries = 10000
+	defaultExecutionDIDMetaTTL = time.Hour
+)
+
+var globalExecutionDIDCache = newExecutionDIDCache(maxExecutionDIDMetaEntries, defaultExecutionDIDMetaTTL)
+
+func recordExecutionDIDs(executionID, callerDID, targetDID string) {
+	globalExecutionDIDCache.Set(executionID, callerDID, targetDID)
+}
+
+func lookupExecutionDIDs(executionID string, evict bool) (string, string) {
+	return globalExecutionDIDCache.Get(executionID, evict)
+}
+
+func attachPlanDIDs(data map[string]interface{}, plan *preparedExecution) {
+	if data == nil || plan == nil {
+		return
+	}
+	if plan.callerDID != "" {
+		data["caller_did"] = plan.callerDID
+	}
+	if plan.targetDID != "" {
+		data["target_did"] = plan.targetDID
+	}
+}
 
 func (c *executionController) updateWorkflowExecutionStatus(
 	ctx context.Context,
@@ -70,7 +212,11 @@ func enrichExecutionLifecycleData(data map[string]interface{}, exec *types.Execu
 		return
 	}
 
-	data["is_root_execution"] = exec.ParentExecutionID == nil || strings.TrimSpace(*exec.ParentExecutionID) == ""
+	isRoot := exec.ParentExecutionID == nil || strings.TrimSpace(*exec.ParentExecutionID) == ""
+	data["is_root_execution"] = isRoot
+	if !isRoot {
+		data["parent_execution_id"] = strings.TrimSpace(*exec.ParentExecutionID)
+	}
 	if _, ok := data["workflow_depth"]; !ok {
 		if data["is_root_execution"] == true {
 			data["workflow_depth"] = 0
@@ -178,6 +324,17 @@ func (c *executionController) publishExecutionEventWithReasonerInfo(exec *types.
 	if exec.ActorID != nil && *exec.ActorID != "" {
 		data["actor_id"] = *exec.ActorID
 	}
+
+	// Populate caller_did and target_did from the in-memory execution cache when known.
+	// Missing target_did values are resolved asynchronously in the observability forwarder
+	// (only when the webhook is enabled) to keep the request hot path free of DB DID lookups.
+	cachedCallerDID, cachedTargetDID := lookupExecutionDIDs(exec.ExecutionID, types.IsTerminalExecutionStatus(status))
+	if _, exists := data["caller_did"]; !exists && cachedCallerDID != "" {
+		data["caller_did"] = cachedCallerDID
+	}
+	if _, exists := data["target_did"]; !exists && cachedTargetDID != "" {
+		data["target_did"] = cachedTargetDID
+	}
 	storedPayload := types.DecodeStoredExecutionPayload(exec.InputPayload)
 	if !c.redactPayloads && storedPayload.Context != nil {
 		data["context"] = storedPayload.Context
@@ -274,6 +431,7 @@ func (c *executionController) publishExecutionPlanStatusEvent(plan *preparedExec
 		"execution_mode":    plan.executionMode,
 		"transition_source": "execution_controller",
 	}
+	attachPlanDIDs(data, plan)
 
 	// Include input payload info (not the full payload, just metadata)
 	if len(plan.exec.InputPayload) > 0 {

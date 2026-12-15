@@ -352,6 +352,7 @@ func (c *executionController) completeExecution(ctx context.Context, plan *prepa
 				"execution_mode":    plan.executionMode,
 				"transition_source": "execution_controller",
 			}
+			attachPlanDIDs(eventData, plan)
 			if !c.redactPayloads {
 				if payload := decodeJSON(result); payload != nil {
 					eventData["result"] = payload
@@ -442,6 +443,7 @@ func (c *executionController) failExecution(ctx context.Context, plan *preparedE
 				"failure_category":  string(category),
 				"transition_source": "execution_controller",
 			}
+			attachPlanDIDs(eventData, plan)
 			if !c.redactPayloads {
 				if payload := decodeJSON(result); payload != nil {
 					eventData["result"] = payload
