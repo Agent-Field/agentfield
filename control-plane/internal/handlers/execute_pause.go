@@ -146,8 +146,30 @@ func handlePauseResume(c *gin.Context, store ExecutionStore, expectedFromStatuse
 	eventData := map[string]interface{}{"reason": reason}
 	if nextStatus == types.ExecutionStatusPaused {
 		events.PublishExecutionPaused(executionID, updatedExec.RunID, updatedExec.AgentNodeID, eventData)
+		if bus := store.GetExecutionEventBus(); bus != nil && bus != events.GlobalExecutionEventBus {
+			bus.Publish(events.ExecutionEvent{
+				Type:        events.ExecutionPaused,
+				ExecutionID: executionID,
+				WorkflowID:  updatedExec.RunID,
+				AgentNodeID: updatedExec.AgentNodeID,
+				Status:      types.ExecutionStatusPaused,
+				Timestamp:   now,
+				Data:        eventData,
+			})
+		}
 	} else {
 		events.PublishExecutionResumed(executionID, updatedExec.RunID, updatedExec.AgentNodeID, eventData)
+		if bus := store.GetExecutionEventBus(); bus != nil && bus != events.GlobalExecutionEventBus {
+			bus.Publish(events.ExecutionEvent{
+				Type:        events.ExecutionResumed,
+				ExecutionID: executionID,
+				WorkflowID:  updatedExec.RunID,
+				AgentNodeID: updatedExec.AgentNodeID,
+				Status:      types.ExecutionStatusRunning,
+				Timestamp:   now,
+				Data:        eventData,
+			})
+		}
 	}
 
 	// Derive event metadata from workflow_executions when available,

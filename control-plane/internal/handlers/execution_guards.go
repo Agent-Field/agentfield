@@ -167,6 +167,7 @@ type executionPreconditionError struct {
 	message    string
 	category   ErrorCategory
 	errorCode  string
+	nodeID     string
 	retryAfter int
 }
 
@@ -188,6 +189,11 @@ func (e *executionPreconditionError) Category() ErrorCategory {
 // Clients should key on this rather than the human-readable message.
 func (e *executionPreconditionError) ErrorCode() string {
 	return e.errorCode
+}
+
+// NodeID returns the node ID associated with the error, when applicable.
+func (e *executionPreconditionError) NodeID() string {
+	return e.nodeID
 }
 
 // PublishExecutionLog publishes a structured log event for an execution.

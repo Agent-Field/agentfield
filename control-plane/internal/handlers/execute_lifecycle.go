@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -249,8 +250,21 @@ func (c *executionController) callAgent(ctx context.Context, plan *preparedExecu
 		}
 	}
 
+	// Re-check persisted suspension state via primary-key lookup right before
+	// dispatch so queued, paused-then-resumed, or held executions cannot reach
+	// a node that was suspended after admission.
+	if plan.target != nil {
+		if suspErr := checkNodeSuspendedDirect(ctx, c.store, plan.target.NodeID); suspErr != nil {
+			return nil, time.Since(start), false, suspErr
+		}
+	}
+
 	resp, err := c.dispatchAgentRequest(ctx, plan)
 	if err != nil {
+		var pe *executionPreconditionError
+		if errors.As(err, &pe) {
+			return nil, time.Since(start), false, err
+		}
 		return nil, time.Since(start), false, fmt.Errorf("agent call failed: %w", err)
 	}
 	defer resp.Body.Close()
@@ -408,8 +422,12 @@ func (c *executionController) failExecution(ctx context.Context, plan *preparedE
 			now := time.Now().UTC()
 			current.Status = types.ExecutionStatusFailed
 			current.ErrorMessage = &errMsg
-			categoryStr := string(category)
-			current.StatusReason = &categoryStr
+			statusReason := string(category)
+			var pe *executionPreconditionError
+			if errors.As(callErr, &pe) && (pe.ErrorCode() == "agent_suspended" || pe.ErrorCode() == "suspension_check_failed") {
+				statusReason = pe.ErrorCode()
+			}
+			current.StatusReason = &statusReason
 			current.CompletedAt = pointerTime(now)
 			duration := elapsed.Milliseconds()
 			current.DurationMS = &duration
