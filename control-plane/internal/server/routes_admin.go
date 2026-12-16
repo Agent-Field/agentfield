@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http/pprof"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/handlers"
@@ -23,6 +24,11 @@ func (s *AgentFieldServer) registerAdminRoutes(agentAPI *gin.RouterGroup) {
 	// authorization is enabled.
 	adminToken := s.config.Features.DID.Authorization.AdminToken
 	nodeSuspensionHandlers := admin.NewNodeSuspensionHandlers(s.storage)
+	if s.approvalHoldManager != nil {
+		nodeSuspensionHandlers.SetOnSuspendCallback(func(_ context.Context, nodeID, reason string) {
+			s.approvalHoldManager.NotifySuspended(nodeID, reason)
+		})
+	}
 
 	nodeReadAdminGroup := agentAPI.Group("")
 	nodeReadAdminGroup.Use(middleware.AdminTokenAuth(adminToken))

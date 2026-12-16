@@ -91,7 +91,11 @@ func (s *AgentFieldServer) mcpAuthorizer() handlers.MCPAuthorizer {
 	}
 	permission := middleware.PermissionCheckMiddleware(
 		s.accessPolicyService, s.tagVCVerifier, s.storage, s.didWebService,
-		middleware.PermissionConfig{Enabled: true, DefaultDeny: s.config.Features.DID.Authorization.DefaultDeny},
+		middleware.PermissionConfig{
+			Enabled:             true,
+			DefaultDeny:         s.config.Features.DID.Authorization.DefaultDeny,
+			HoldPendingApproval: s.holdPendingApprovalEnabled(),
+		},
 	)
 	return func(ctx context.Context, callerDID, target string, input map[string]interface{}) (string, error) {
 		body, err := json.Marshal(map[string]interface{}{"input": input})

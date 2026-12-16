@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../../ui/card";
 import {
   type CanonicalStatus,
   getStatusLabel,
+  getWaitingReasonLabel,
   normalizeExecutionStatus,
 } from "../../../utils/status";
 
@@ -20,6 +21,7 @@ interface WorkflowNodeData {
   agent_node_id: string;
   reasoner_id: string;
   status: string;
+  status_reason?: string;
   started_at: string;
   completed_at?: string;
   duration_ms?: number;
@@ -32,6 +34,7 @@ interface NodeDetails {
   input?: any;
   output?: any;
   error_message?: string;
+  status_reason?: string;
   cost?: number;
   memory_updates?: any[];
   performance_metrics?: {
@@ -88,7 +91,10 @@ export function StatusSection({ node, details }: StatusSectionProps) {
           label: "Currently Running",
           description: "Execution is in progress",
         };
-      case "waiting":
+      case "waiting": {
+        const waitingCopy = getWaitingReasonLabel(
+          details?.status_reason ?? node.status_reason,
+        );
         return {
           icon: (
             <PauseFilled
@@ -96,9 +102,10 @@ export function StatusSection({ node, details }: StatusSectionProps) {
               className={cn(tone.accent, "animate-pulse")}
             />
           ),
-          label: "Awaiting Input",
-          description: "Execution is paused waiting for human input",
+          label: waitingCopy.label,
+          description: waitingCopy.description,
         };
+      }
       case "pending":
       case "queued":
         return {

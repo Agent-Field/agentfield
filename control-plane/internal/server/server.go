@@ -84,6 +84,7 @@ type AgentFieldServer struct {
 	llmHealthMonitor *services.LLMHealthMonitor
 	// Cleanup service
 	cleanupService         *handlers.ExecutionCleanupService
+	approvalHoldManager    *handlers.ApprovalHoldManager
 	payloadStore           services.PayloadStore
 	registryWatcherCancel  context.CancelFunc
 	adminGRPCServer        *grpc.Server
@@ -597,10 +598,46 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 	}
 	triggerDispatcher := services.NewTriggerDispatcher(storageProvider, vcService).
 		WithInternalToken(cfg.Features.DID.Authorization.InternalToken).
-		WithLink(linkHub)
+		WithLink(linkHub).
+		WithAuthorizationConfig(cfg.Features.DID.Authorization)
 	sourceManager := services.NewSourceManager(storageProvider, triggerDispatcher)
 	triggerHandlers := handlers.NewTriggerHandlers(storageProvider, triggerDispatcher, sourceManager)
 	handlers.SetTriggerSourceManager(sourceManager)
+
+	// Shared authorization evaluator and durable pending-approval hold manager.
+	var accessEvaluator *services.AccessEvaluator
+	if cfg.Features.DID.Authorization.Enabled && accessPolicyService != nil && didWebService != nil {
+		accessEvaluator = services.NewAccessEvaluator(
+			accessPolicyService,
+			tagVCVerifier,
+			storageProvider,
+			didWebService,
+			cfg.Features.DID.Authorization.DefaultDeny,
+		)
+	}
+	approvalHoldManager := handlers.NewApprovalHoldManager(handlers.ApprovalHoldManagerConfig{
+		Store:             storageProvider,
+		Payloads:          payloadStore,
+		Webhooks:          webhookDispatcher,
+		AccessEvaluator:   accessEvaluator,
+		TriggerDispatcher: triggerDispatcher,
+		AgentCallTimeout:  cfg.AgentField.ExecutionQueue.AgentCallTimeout,
+		InternalToken:     cfg.Features.DID.Authorization.InternalToken,
+		AuthConfig:        cfg.Features.DID.Authorization,
+	})
+	handlers.SetPendingApprovalConfig(cfg.Features.DID.Authorization)
+	handlers.SetApprovalHoldManager(approvalHoldManager)
+	triggerDispatcher.WithPendingApprovalSettleCallback(func(agentID string) {
+		approvalHoldManager.NotifyApproved(agentID)
+	})
+	if tagApprovalService != nil {
+		tagApprovalService.SetOnApproveCallback(func(_ context.Context, agentID string) {
+			approvalHoldManager.NotifyApproved(agentID)
+		})
+		tagApprovalService.SetOnRejectCallback(func(_ context.Context, agentID, reason string) {
+			approvalHoldManager.NotifyRejected(agentID, reason)
+		})
+	}
 
 	cancelDispatcher := services.NewCancelDispatcher(storageProvider, services.CancelDispatcherConfig{
 		Bus:           storageProvider.GetExecutionEventBus(),
@@ -666,6 +703,7 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 		agentfieldHome:         agentfieldHome,
 		llmHealthMonitor:       llmHealthMonitor,
 		cleanupService:         cleanupService,
+		approvalHoldManager:    approvalHoldManager,
 		payloadStore:           payloadStore,
 		webhookDispatcher:      webhookDispatcher,
 		observabilityForwarder: observabilityForwarder,
@@ -757,6 +795,13 @@ func (s *AgentFieldServer) Start() error {
 	if err := s.cleanupService.Start(ctx); err != nil {
 		logger.Logger.Error().Err(err).Msg("Failed to start execution cleanup service")
 		// Don't fail server startup if cleanup service fails to start
+	}
+
+	// Recover and start the pending-approval hold manager (runs unconditionally
+	// even if execution_cleanup.enabled is false).
+	if s.approvalHoldManager != nil {
+		s.approvalHoldManager.Recover(ctx)
+		s.approvalHoldManager.Start(ctx)
 	}
 
 	// Start cancel dispatcher: forwards bus ExecutionCancelledEvent to
@@ -1024,6 +1069,9 @@ func (s *AgentFieldServer) Stop() error {
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancelShutdown()
 	httpShutdownErr := s.shutdownHTTPServerWithContext(shutdownCtx)
+	if s.approvalHoldManager != nil {
+		s.approvalHoldManager.Stop()
+	}
 	asyncCtx, cancelAsync := asyncDrainContext(shutdownCtx)
 	handlers.StopAsyncWorkerPool(asyncCtx)
 	cancelAsync()

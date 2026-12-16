@@ -1,0 +1,196 @@
+package storage
+
+import (
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPendingApprovalCalls_CRUD_FIFOAndCapCount(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	defer ls.Close(ctx)
+
+	base := time.Now().UTC().Add(-10 * time.Minute)
+
+	// Insert calls out of alphabetical execution_id order, including ties on HeldAt
+	// to verify strict ORDER BY held_at ASC, id ASC.
+	calls := []*types.PendingApprovalCall{
+		{
+			ExecutionID:   "exec-z-first",
+			AgentNodeID:   "agent-a",
+			Kind:          types.PendingApprovalCallKindExecute,
+			CallerDID:     "did:web:localhost:agents:caller-1",
+			TargetDID:     "did:web:localhost:agents:agent-a",
+			TargetType:    "reasoner",
+			ExecutionMode: "async",
+			HeldAt:        base,
+			ExpiresAt:     base.Add(30 * time.Minute),
+		},
+		{
+			ExecutionID:   "exec-a-second",
+			AgentNodeID:   "agent-a",
+			Kind:          types.PendingApprovalCallKindExecute,
+			CallerDID:     "did:web:localhost:agents:caller-1",
+			TargetDID:     "did:web:localhost:agents:agent-a",
+			TargetType:    "reasoner",
+			ExecutionMode: "sync",
+			HeldAt:        base, // same timestamp -> tie-broken by id ASC
+			ExpiresAt:     base.Add(30 * time.Minute),
+		},
+		{
+			ExecutionID:    "exec-b-third",
+			AgentNodeID:    "agent-a",
+			Kind:           types.PendingApprovalCallKindTrigger,
+			InboundEventID: "ev-1",
+			TriggerID:      "trig-1",
+			ParentVCID:     "vc-1",
+			RequestID:      "req-1",
+			HeldAt:         base.Add(time.Second),
+			ExpiresAt:      base.Add(2 * time.Minute), // already expired relative to now
+		},
+		{
+			ExecutionID: "exec-other-agent",
+			AgentNodeID: "agent-b",
+			Kind:        types.PendingApprovalCallKindExecute,
+			HeldAt:      base.Add(2 * time.Second),
+			ExpiresAt:   base.Add(30 * time.Minute),
+		},
+	}
+
+	for _, c := range calls {
+		require.NoError(t, ls.CreatePendingApprovalCall(ctx, c))
+		require.NotZero(t, c.ID)
+	}
+
+	// Per-agent and total active counts.
+	cntA, err := ls.CountActivePendingApprovalCalls(ctx, "agent-a")
+	require.NoError(t, err)
+	require.Equal(t, 3, cntA)
+
+	cntB, err := ls.CountActivePendingApprovalCalls(ctx, "agent-b")
+	require.NoError(t, err)
+	require.Equal(t, 1, cntB)
+
+	total, err := ls.CountTotalActivePendingApprovalCalls(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 4, total)
+
+	// Distinct active node IDs.
+	nodes, err := ls.ListDistinctPendingApprovalNodeIDs(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"agent-a", "agent-b"}, nodes)
+
+	// Strict FIFO ordering.
+	listed, err := ls.ListPendingApprovalCalls(ctx, "agent-a", []string{types.PendingApprovalCallStateHeld}, 10)
+	require.NoError(t, err)
+	require.Len(t, listed, 3)
+	require.Equal(t, "exec-z-first", listed[0].ExecutionID)
+	require.Equal(t, "exec-a-second", listed[1].ExecutionID)
+	require.Equal(t, "exec-b-third", listed[2].ExecutionID)
+	require.Equal(t, "ev-1", listed[2].InboundEventID)
+	require.Equal(t, "trig-1", listed[2].TriggerID)
+	require.Equal(t, "vc-1", listed[2].ParentVCID)
+	require.Equal(t, "req-1", listed[2].RequestID)
+
+	// Expired listing.
+	expired, err := ls.ListExpiredPendingApprovalCalls(ctx, time.Now().UTC(), 10)
+	require.NoError(t, err)
+	require.Len(t, expired, 1)
+	require.Equal(t, "exec-b-third", expired[0].ExecutionID)
+
+	// Settle reduces active count and cleanup deletes old settled rows.
+	oldSettled := time.Now().UTC().Add(-2 * time.Hour)
+	require.NoError(t, ls.SettlePendingApprovalCall(ctx, "exec-z-first", types.PendingApprovalCallStateDispatched, oldSettled))
+
+	cntA, err = ls.CountActivePendingApprovalCalls(ctx, "agent-a")
+	require.NoError(t, err)
+	require.Equal(t, 2, cntA)
+
+	total, err = ls.CountTotalActivePendingApprovalCalls(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+
+	got, err := ls.GetPendingApprovalCall(ctx, "exec-z-first")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, types.PendingApprovalCallStateDispatched, got.State)
+	require.NotNil(t, got.SettledAt)
+
+	cleaned, err := ls.CleanupSettledPendingApprovalCalls(ctx, time.Hour, 10)
+	require.NoError(t, err)
+	require.Equal(t, 1, cleaned)
+
+	gone, err := ls.GetPendingApprovalCall(ctx, "exec-z-first")
+	require.NoError(t, err)
+	require.Nil(t, gone)
+}
+
+func TestPendingApprovalCalls_AtomicClaimSingleWinnerAndLeaseReclaim(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	defer ls.Close(ctx)
+
+	now := time.Now().UTC()
+	require.NoError(t, ls.CreatePendingApprovalCall(ctx, &types.PendingApprovalCall{
+		ExecutionID: "exec-race-1",
+		AgentNodeID: "agent-race",
+		Kind:        types.PendingApprovalCallKindExecute,
+		HeldAt:      now,
+		ExpiresAt:   now.Add(30 * time.Minute),
+	}))
+
+	const goroutines = 12
+	var winners atomic.Int32
+	var winningOwner atomic.Value
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		owner := "replica-" + string(rune('a'+i))
+		go func(ownerID string) {
+			defer wg.Done()
+			<-start
+			ok, err := ls.ClaimPendingApprovalCall(ctx, "exec-race-1", ownerID, time.Now().UTC().Add(30*time.Second))
+			if err == nil && ok {
+				winners.Add(1)
+				winningOwner.Store(ownerID)
+			}
+		}(owner)
+	}
+	close(start)
+	wg.Wait()
+
+	require.Equal(t, int32(1), winners.Load(), "exactly one contender must win the claim")
+	owner := winningOwner.Load().(string)
+
+	// Releasing the claim by a non-owner is a no-op; releasing by owner returns state to 'held'.
+	require.NoError(t, ls.ReleasePendingApprovalCallClaim(ctx, "exec-race-1", "other-replica"))
+	row, err := ls.GetPendingApprovalCall(ctx, "exec-race-1")
+	require.NoError(t, err)
+	require.Equal(t, types.PendingApprovalCallStateReleasing, row.State)
+
+	require.NoError(t, ls.ReleasePendingApprovalCallClaim(ctx, "exec-race-1", owner))
+	row, err = ls.GetPendingApprovalCall(ctx, "exec-race-1")
+	require.NoError(t, err)
+	require.Equal(t, types.PendingApprovalCallStateHeld, row.State)
+	require.Nil(t, row.LeaseOwner)
+
+	// Claim with an already-expired lease to simulate a crashed replica.
+	ok, err := ls.ClaimPendingApprovalCall(ctx, "exec-race-1", "crashed-replica", time.Now().UTC().Add(-time.Second))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Another replica must be able to reclaim the expired lease.
+	ok, err = ls.ClaimPendingApprovalCall(ctx, "exec-race-1", "healthy-replica", time.Now().UTC().Add(30*time.Second))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	row, err = ls.GetPendingApprovalCall(ctx, "exec-race-1")
+	require.NoError(t, err)
+	require.Equal(t, types.PendingApprovalCallStateReleasing, row.State)
+	require.NotNil(t, row.LeaseOwner)
+	require.Equal(t, "healthy-replica", *row.LeaseOwner)
+}

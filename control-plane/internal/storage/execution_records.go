@@ -1508,7 +1508,7 @@ func (ls *LocalStorage) markStaleExecutions(ctx context.Context, staleAfter time
 		      SELECT 1 FROM executions c
 		      WHERE c.parent_execution_id = e.execution_id
 		        AND (
-		            c.status IN ('running', 'pending', 'queued')
+		            c.status IN ('running', 'pending', 'queued', 'waiting')
 		            OR (c.status != 'timeout' AND `+childRecencyTSExpr+` > `+cutoffExpr+`)
 		        )
 		  )
@@ -1563,7 +1563,7 @@ func (ls *LocalStorage) markStaleExecutions(ctx context.Context, staleAfter time
 		      SELECT 1 FROM executions c
 		      WHERE c.parent_execution_id = e.execution_id
 		        AND (
-		            c.status IN ('running', 'pending', 'queued')
+		            c.status IN ('running', 'pending', 'queued', 'waiting')
 		            OR (c.status != 'timeout' AND `+childRecencyTSExpr+` > `+cutoffExpr+`)
 		        )
 		  )`)
@@ -1662,7 +1662,7 @@ func (ls *LocalStorage) markStaleWorkflowExecutions(ctx context.Context, staleAf
 		  AND `+workflowTSExpr+` <= `+cutoffExpr+`
 		  AND (e.execution_id IS NULL OR `+executionTSExpr+` <= `+cutoffExpr+`)
 		  AND COALESCE(w.approval_status, '') != 'pending'
-		  AND COALESCE(w.status_reason, '') <> `+heldReasonSQL+`
+		  AND COALESCE(w.status_reason, '') NOT IN (`+heldReasonSQL+`, '`+types.ExecutionReasonWaitingForAgentApproval+`')
 		  AND NOT EXISTS (
 		      SELECT 1 FROM workflow_executions c
 		      WHERE c.parent_execution_id = w.execution_id
@@ -1731,7 +1731,7 @@ func (ls *LocalStorage) markStaleWorkflowExecutions(ctx context.Context, staleAf
 		      )
 		  )
 		  AND COALESCE(w.approval_status, '') != 'pending'
-		  AND COALESCE(w.status_reason, '') <> `+heldReasonSQL+`
+		  AND COALESCE(w.status_reason, '') NOT IN (`+heldReasonSQL+`, '`+types.ExecutionReasonWaitingForAgentApproval+`')
 		  AND NOT EXISTS (
 		      SELECT 1 FROM workflow_executions c
 		      WHERE c.parent_execution_id = w.execution_id
@@ -1896,7 +1896,7 @@ func (ls *LocalStorage) markAgentExecutionsOrphaned(ctx context.Context, agentNo
 	}
 	workflowArgs := []interface{}{
 		types.ExecutionStatusFailed, reasonMessage, reasonMessage, now, now, agentNodeID, departingInstanceID, departingInstanceID,
-		types.ExecutionReasonAwaitingAgentRestart,
+		types.ExecutionReasonAwaitingAgentRestart, types.ExecutionReasonWaitingForAgentApproval,
 	}
 	if createdBeforeClause != "" {
 		workflowArgs = append(workflowArgs, createdBefore)
@@ -1908,7 +1908,7 @@ func (ls *LocalStorage) markAgentExecutionsOrphaned(ctx context.Context, agentNo
 		WHERE agent_node_id = ?
 		  AND (? = '*' OR COALESCE(instance_id, '') = '' OR instance_id = ?)
 		  AND status IN ('running', 'pending', 'queued', 'waiting')
-		  AND COALESCE(status_reason, '') <> ?`+createdBeforeClause,
+		  AND COALESCE(status_reason, '') NOT IN (?, ?)`+createdBeforeClause,
 		workflowArgs...)
 	if err != nil {
 		return 0, fmt.Errorf("update orphaned workflow executions: %w", err)
@@ -1926,7 +1926,7 @@ func (ls *LocalStorage) markAgentExecutionsOrphaned(ctx context.Context, agentNo
 		WHERE agent_node_id = ?
 		  AND (? = '*' OR COALESCE(instance_id, '') = '' OR instance_id = ?)
 		  AND status IN ('running', 'pending', 'queued', 'waiting')
-		  AND COALESCE(status_reason, '') <> ?`+createdBeforeClause,
+		  AND COALESCE(status_reason, '') NOT IN (?, ?)`+createdBeforeClause,
 		executionArgs...)
 
 	return int(affected), nil
@@ -1974,7 +1974,7 @@ func (ls *LocalStorage) retryStaleWorkflowExecutions(ctx context.Context, staleA
 		  AND `+workflowTSExpr+` <= `+cutoffExpr+`
 		  AND (e.execution_id IS NULL OR `+executionTSExpr+` <= `+cutoffExpr+`)
 		  AND COALESCE(w.approval_status, '') != 'pending'
-		  AND COALESCE(w.status_reason, '') <> `+heldReasonSQL+`
+		  AND COALESCE(w.status_reason, '') NOT IN (`+heldReasonSQL+`, '`+types.ExecutionReasonWaitingForAgentApproval+`')
 		  AND NOT EXISTS (
 		      SELECT 1 FROM workflow_executions c
 		      WHERE c.parent_execution_id = w.execution_id

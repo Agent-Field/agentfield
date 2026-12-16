@@ -14,7 +14,7 @@ import {
   GitBranch,
 } from "@/components/ui/icon-bridge";
 import { formatDurationHumanReadable } from "@/components/ui/data-formatters";
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import type { WorkflowExecution } from "../../types/executions";
 import { Button } from "../ui/button";
 import {
@@ -315,6 +315,21 @@ export function CompactExecutionHeader({
               >
                 {getStatusLabel(normalizedStatus)}
               </span>
+
+              {/* Agent tag approval waiting badge */}
+              {normalizedStatus === "waiting" &&
+                execution.status_reason === "waiting_for_agent_approval" && (
+                  <Link to="/access" className="inline-flex">
+                    <Badge
+                      variant="outline"
+                      size="sm"
+                      className="border-amber-500/40 text-amber-500 hover:bg-amber-500/10 cursor-pointer"
+                      showIcon={false}
+                    >
+                      Awaiting Agent Approval
+                    </Badge>
+                  </Link>
+                )}
 
               {/* Approval required badge */}
               {normalizedStatus === "waiting" &&

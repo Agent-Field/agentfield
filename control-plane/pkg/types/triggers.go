@@ -83,10 +83,11 @@ type InboundEvent struct {
 }
 
 const (
-	InboundEventStatusReceived   = "received"
-	InboundEventStatusDispatched = "dispatched"
-	InboundEventStatusFailed     = "failed"
-	InboundEventStatusReplayed   = "replayed"
+	InboundEventStatusReceived        = "received"
+	InboundEventStatusWaitingApproval = "waiting_approval"
+	InboundEventStatusDispatched      = "dispatched"
+	InboundEventStatusFailed          = "failed"
+	InboundEventStatusReplayed        = "replayed"
 )
 
 // TriggerBinding is the registration-time payload an agent sends to declare a
@@ -118,10 +119,10 @@ type TriggerMetrics struct {
 
 // TriggerEventMetadata describes a trigger event attached to an execution.
 type TriggerEventMetadata struct {
-	TriggerID       string `json:"trigger_id"`
-	SourceName      string `json:"source_name"`
-	EventType       string `json:"event_type"`
-	EventID         string `json:"event_id"`
-	ReceivedAt      string `json:"received_at"`
-	IdempotencyKey  string `json:"idempotency_key,omitempty"`
+	TriggerID      string `json:"trigger_id"`
+	SourceName     string `json:"source_name"`
+	EventType      string `json:"event_type"`
+	EventID        string `json:"event_id"`
+	ReceivedAt     string `json:"received_at"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }

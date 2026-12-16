@@ -631,3 +631,33 @@ type NodeSuspensionModel struct {
 }
 
 func (NodeSuspensionModel) TableName() string { return "node_suspensions" }
+
+// PendingApprovalCallModel stores durable metadata for calls held while their
+// target agent awaits manual tag approval.
+type PendingApprovalCallModel struct {
+	ID                      int64      `gorm:"column:id;primaryKey;autoIncrement"`
+	ExecutionID             string     `gorm:"column:execution_id;not null;uniqueIndex"`
+	AgentNodeID             string     `gorm:"column:agent_node_id;not null;index:idx_pending_approval_node_state,priority:1"`
+	Kind                    string     `gorm:"column:kind;not null;default:'execute'"`
+	State                   string     `gorm:"column:state;not null;default:'held';index:idx_pending_approval_node_state,priority:2;index:idx_pending_approval_state_exp,priority:1"`
+	CallerDID               string     `gorm:"column:caller_did;not null;default:''"`
+	TargetDID               string     `gorm:"column:target_did;not null;default:''"`
+	TargetType              string     `gorm:"column:target_type;not null;default:''"`
+	ExecutionMode           string     `gorm:"column:execution_mode;not null;default:'async'"`
+	RoutedVersion           string     `gorm:"column:routed_version;not null;default:''"`
+	ReplaySourceRunID       string     `gorm:"column:replay_source_run_id;not null;default:''"`
+	ReplayBeforeExecutionID string     `gorm:"column:replay_before_execution_id;not null;default:''"`
+	ReplayMode              string     `gorm:"column:replay_mode;not null;default:''"`
+	InboundEventID          string     `gorm:"column:inbound_event_id;not null;default:''"`
+	TriggerID               string     `gorm:"column:trigger_id;not null;default:''"`
+	ParentVCID              string     `gorm:"column:parent_vc_id;not null;default:''"`
+	RequestID               string     `gorm:"column:request_id;not null;default:''"`
+	HeldAt                  time.Time  `gorm:"column:held_at;not null"`
+	ExpiresAt               time.Time  `gorm:"column:expires_at;not null;index:idx_pending_approval_state_exp,priority:2"`
+	LeaseOwner              *string    `gorm:"column:lease_owner"`
+	LeaseExpiresAt          *time.Time `gorm:"column:lease_expires_at"`
+	SettledAt               *time.Time `gorm:"column:settled_at"`
+	UpdatedAt               time.Time  `gorm:"column:updated_at;autoUpdateTime"`
+}
+
+func (PendingApprovalCallModel) TableName() string { return "pending_approval_calls" }

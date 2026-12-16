@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -310,6 +311,9 @@ func (c *executionController) newAgentRequest(ctx context.Context, plan *prepare
 func (c *executionController) dispatchAgentRequest(ctx context.Context, plan *preparedExecution) (*http.Response, error) {
 	req, err := c.newAgentRequest(ctx, plan)
 	if err != nil {
+		if plan != nil && plan.fromApprovalHold && isApprovalReadinessRetryable(err) && c.agentMayRestart(plan) {
+			return c.retryAfterAgentRestart(ctx, plan, err)
+		}
 		return nil, err
 	}
 	resp, err := c.httpClient.Do(req)
@@ -317,10 +321,22 @@ func (c *executionController) dispatchAgentRequest(ctx context.Context, plan *pr
 	if err == nil {
 		return resp, nil
 	}
-	if !isDialFailure(err) || !c.agentMayRestart(plan) {
+	retryable := isDialFailure(err) || (plan != nil && plan.fromApprovalHold && isApprovalReadinessRetryable(err))
+	if !retryable || !c.agentMayRestart(plan) {
 		return nil, err
 	}
 	return c.retryAfterAgentRestart(ctx, plan, err)
+}
+
+func isApprovalReadinessRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no link") ||
+		strings.Contains(msg, "not connected") ||
+		strings.Contains(msg, "no endpoint") ||
+		strings.Contains(msg, "connection refused")
 }
 
 // agentMayRestart reports whether waiting for this target can ever help.
@@ -330,11 +346,14 @@ func (c *executionController) agentMayRestart(plan *preparedExecution) bool {
 	if plan == nil || plan.agent == nil || plan.target == nil {
 		return false
 	}
-	grace, _ := agentRestartGraceFor(plan.target.NodeID)
-	if grace <= 0 {
+	if plan.agent.DeploymentType == "serverless" {
 		return false
 	}
-	return plan.agent.DeploymentType != "serverless"
+	if plan.fromApprovalHold && GetPendingApprovalConfig().EffectivePostApprovalReadyGrace() > 0 {
+		return true
+	}
+	grace, _ := agentRestartGraceFor(plan.target.NodeID)
+	return grace > 0
 }
 
 // retryAfterAgentRestart waits for the target node to come back, then replays
@@ -361,7 +380,13 @@ func (c *executionController) retryAfterAgentRestart(ctx context.Context, plan *
 	observedInstance := plan.agent.InstanceID
 	observedHeartbeat := plan.agent.LastHeartbeat
 	startedWaiting := time.Now()
+	lastDialAttempt := startedWaiting
 	grace, _ := agentRestartGraceFor(plan.target.NodeID)
+	if plan.fromApprovalHold {
+		if approvalGrace := GetPendingApprovalConfig().EffectivePostApprovalReadyGrace(); approvalGrace > grace {
+			grace = approvalGrace
+		}
+	}
 	// Both are re-read on every poll below, where the extended flag matters.
 	var deadline time.Time
 	var updateGrace bool
@@ -396,6 +421,11 @@ func (c *executionController) retryAfterAgentRestart(ctx context.Context, plan *
 		// every poll so a failed restore/update falls back to the configured
 		// deadline instead of pinning a worker for the original ten minutes.
 		grace, updateGrace = agentRestartGraceFor(plan.target.NodeID)
+		if plan.fromApprovalHold {
+			if approvalGrace := GetPendingApprovalConfig().EffectivePostApprovalReadyGrace(); approvalGrace > grace {
+				grace = approvalGrace
+			}
+		}
 		deadline = startedWaiting.Add(grace)
 		if time.Now().After(deadline) {
 			break
@@ -409,16 +439,29 @@ func (c *executionController) retryAfterAgentRestart(ctx context.Context, plan *
 			c.clearExecutionAwaitingRestart(ctx, plan)
 			return nil, newAgentSuspendedError(plan.target.NodeID)
 		}
-		if !agentCameBack(agent, observedInstance, observedHeartbeat) {
-			// While we were waiting, the health checker (or another dispatch
-			// whose grace expired first) may have declared the node down.
-			// Waiting longer cannot help — it would only serialize behind a
-			// verdict that has already been reached — so surface the dial
-			// error now instead of burning the rest of the grace.
-			if !updateGrace && (agent.HealthStatus == types.HealthStatusInactive || agent.LifecycleStatus == types.AgentStatusOffline) {
-				break
+		if plan.fromApprovalHold && (agent.LifecycleStatus == types.AgentStatusOffline || agent.LifecycleStatus == types.AgentStatusPendingApproval) {
+			break
+		}
+		cameBack := agentCameBack(agent, observedInstance, observedHeartbeat)
+		if !cameBack {
+			if plan.fromApprovalHold {
+				// After tag approval, Python/TS SDKs exit waitForApproval and bind their
+				// HTTP server before sending their next heartbeat (and mock servers may
+				// never heartbeat). Periodically re-dial every 500ms during the grace window.
+				if time.Since(lastDialAttempt) < 500*time.Millisecond {
+					continue
+				}
+			} else {
+				// While we were waiting, the health checker (or another dispatch
+				// whose grace expired first) may have declared the node down.
+				// Waiting longer cannot help — it would only serialize behind a
+				// verdict that has already been reached — so surface the dial
+				// error now instead of burning the rest of the grace.
+				if !updateGrace && (agent.HealthStatus == types.HealthStatusInactive || agent.LifecycleStatus == types.AgentStatusOffline) {
+					break
+				}
+				continue
 			}
-			continue
 		}
 
 		// The node is back, but the execution may have moved on while we
@@ -442,8 +485,13 @@ func (c *executionController) retryAfterAgentRestart(ctx context.Context, plan *
 		}
 
 		plan.agent = agent
+		lastDialAttempt = time.Now()
 		req, reqErr := c.newAgentRequest(ctx, plan)
 		if reqErr != nil {
+			if plan.fromApprovalHold && isApprovalReadinessRetryable(reqErr) {
+				lastErr = reqErr
+				continue
+			}
 			c.clearExecutionAwaitingRestart(ctx, plan)
 			return nil, reqErr
 		}
@@ -457,7 +505,7 @@ func (c *executionController) retryAfterAgentRestart(ctx context.Context, plan *
 				Msg("agent node came back; execution resumed instead of failing")
 			return resp, nil
 		}
-		if !isDialFailure(callErr) {
+		if !isDialFailure(callErr) && !(plan.fromApprovalHold && isApprovalReadinessRetryable(callErr)) {
 			c.clearExecutionAwaitingRestart(ctx, plan)
 			return nil, callErr
 		}

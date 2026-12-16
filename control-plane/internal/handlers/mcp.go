@@ -415,7 +415,7 @@ func (s *mcpServer) toolExecuteReasoner(c *gin.Context, rawArgs json.RawMessage)
 	if callerDID != "" {
 		headers.actorID = &callerDID
 	}
-	runID, execID, err := s.startAsyncRun(ctx, target, input, headers, callerDID, targetDID)
+	runID, execID, status, statusReason, err := s.startAsyncRun(ctx, target, input, headers, callerDID, targetDID)
 	if err != nil {
 		var admissionErr *executionPreconditionError
 		if errors.As(err, &admissionErr) {
@@ -431,12 +431,16 @@ func (s *mcpServer) toolExecuteReasoner(c *gin.Context, rawArgs json.RawMessage)
 		return mcpToolError("failed to start execution: " + err.Error()), nil
 	}
 
-	return mcpToolText(map[string]interface{}{
+	result := map[string]interface{}{
 		"run_id":       runID,
 		"execution_id": execID,
-		"status":       "accepted",
+		"status":       status,
 		"target":       target,
-	}), nil
+	}
+	if statusReason != "" {
+		result["status_reason"] = statusReason
+	}
+	return mcpToolText(result), nil
 }
 
 func (s *mcpServer) toolGetRun(c *gin.Context, rawArgs json.RawMessage) (map[string]interface{}, error) {
@@ -521,14 +525,14 @@ func (s *mcpServer) toolWaitRun(c *gin.Context, rawArgs json.RawMessage) (map[st
 // startAsyncRun starts an asynchronous execution of target ("node.reasoner")
 // with the given input, mirroring the /execute/async handler but driven from
 // the MCP tool. It returns as soon as the job is enqueued.
-func (s *mcpServer) startAsyncRun(ctx context.Context, target string, input map[string]interface{}, headers executionHeaders, callerDID, targetDID string) (runID, execID string, err error) {
+func (s *mcpServer) startAsyncRun(ctx context.Context, target string, input map[string]interface{}, headers executionHeaders, callerDID, targetDID string) (runID, execID, status, statusReason string, err error) {
 	controller := newExecutionController(s.store, s.payloads, s.webhooks, s.timeout, s.internalToken)
 	pool := getAsyncWorkerPool()
 	if reserved, stopped := pool.reserveForAdmission(); !reserved {
 		if stopped {
-			return "", "", newControlPlaneShutdownError("async execution queue stopped; retry later")
+			return "", "", "", "", newControlPlaneShutdownError("async execution queue stopped; retry later")
 		}
-		return "", "", &executionPreconditionError{code: 503, message: "async execution queue is full; retry later", category: ErrorCategoryConcurrencyLimit}
+		return "", "", "", "", &executionPreconditionError{code: 503, message: "async execution queue is full; retry later", category: ErrorCategoryConcurrencyLimit}
 	}
 	reserved := true
 	defer func() {
@@ -538,11 +542,20 @@ func (s *mcpServer) startAsyncRun(ctx context.Context, target string, input map[
 	}()
 
 	// MCP creates an ordinary execution and deliberately leaves RunMetadata nil.
-	plan, err := controller.prepareExecutionForTargetWithAdmission(ctx, target, ExecuteRequest{Input: input}, headers, callerDID, targetDID, true)
+	plan, err := controller.prepareExecutionForTargetWithAdmissionAndStatus(ctx, target, ExecuteRequest{Input: input}, headers, callerDID, targetDID, true, types.ExecutionStatusQueued)
 	if err != nil {
-		return "", "", err
+		return "", "", "", "", err
 	}
 	defer plan.releaseSlot()
+
+	if plan.heldForApproval {
+		// Release pool reservation without submitting while waiting for agent tag approval.
+		reason := ""
+		if plan.exec.StatusReason != nil {
+			reason = *plan.exec.StatusReason
+		}
+		return plan.exec.RunID, plan.exec.ExecutionID, string(types.ExecutionStatusWaiting), reason, nil
+	}
 
 	controller.publishExecutionStartedEvent(plan)
 
@@ -557,12 +570,12 @@ func (s *mcpServer) startAsyncRun(ctx context.Context, target string, input map[
 	if ok := pool.submitReserved(job); !ok {
 		shutdownErr := newControlPlaneShutdownError("async execution queue stopped; retry later")
 		job.terminateForControlPlaneShutdown(shutdownErr)
-		return "", "", shutdownErr
+		return "", "", "", "", shutdownErr
 	}
 	submitted = true
 	reserved = false
 
-	return plan.exec.RunID, plan.exec.ExecutionID, nil
+	return plan.exec.RunID, plan.exec.ExecutionID, "accepted", "", nil
 }
 
 // buildRunViewForCaller limits DID-authenticated callers to runs they own. MCP

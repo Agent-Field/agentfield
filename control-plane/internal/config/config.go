@@ -577,6 +577,14 @@ type DIDConfig struct {
 	Authorization  AuthorizationConfig `yaml:"authorization" mapstructure:"authorization"`
 }
 
+const (
+	DefaultPendingApprovalPolicy           = "wait"
+	DefaultPendingApprovalWaitTimeout      = 30 * time.Minute
+	DefaultMaxPendingApprovalCallsPerAgent = 100
+	DefaultMaxPendingApprovalCallsTotal    = 1000
+	DefaultPostApprovalReadyGrace          = 15 * time.Second
+)
+
 // AuthorizationConfig holds configuration for VC-based authorization.
 type AuthorizationConfig struct {
 	// Enabled determines if the authorization system is active
@@ -606,6 +614,65 @@ type AuthorizationConfig struct {
 	// no access policy matches a request. Default false preserves the existing
 	// behavior of allowing unmatched requests (backward compat for untagged agents).
 	DefaultDeny bool `yaml:"default_deny" mapstructure:"default_deny" default:"false"`
+	// PendingApprovalPolicy controls how calls to agents in pending_approval status
+	// are handled: "wait" (default) holds calls until tag approval is decided, while
+	// "reject" immediately returns HTTP 503 agent_pending_approval.
+	PendingApprovalPolicy string `yaml:"pending_approval_policy" mapstructure:"pending_approval_policy"`
+	// PendingApprovalWaitTimeout bounds how long a call may wait for tag approval
+	// before timing out (default 30m; non-positive values normalize to 30m).
+	PendingApprovalWaitTimeout time.Duration `yaml:"pending_approval_wait_timeout" mapstructure:"pending_approval_wait_timeout"`
+	// MaxPendingApprovalCallsPerAgent caps the number of active held calls per target agent (default 100).
+	MaxPendingApprovalCallsPerAgent int `yaml:"max_pending_approval_calls_per_agent" mapstructure:"max_pending_approval_calls_per_agent"`
+	// MaxPendingApprovalCallsTotal caps the total number of active held calls across all agents (default 1000).
+	MaxPendingApprovalCallsTotal int `yaml:"max_pending_approval_calls_total" mapstructure:"max_pending_approval_calls_total"`
+	// PostApprovalReadyGrace is the dial-retry grace window after an agent's tags are
+	// approved, absorbing the SDK startup poll gap before its HTTP server binds (default 15s).
+	PostApprovalReadyGrace time.Duration `yaml:"post_approval_ready_grace" mapstructure:"post_approval_ready_grace"`
+}
+
+// EffectivePendingApprovalPolicy returns the normalized policy ("wait" or "reject").
+func (c AuthorizationConfig) EffectivePendingApprovalPolicy() string {
+	if strings.EqualFold(strings.TrimSpace(c.PendingApprovalPolicy), "reject") {
+		return "reject"
+	}
+	return DefaultPendingApprovalPolicy
+}
+
+// HoldPendingApprovalEnabled reports whether calls to pending_approval agents should be held.
+func (c AuthorizationConfig) HoldPendingApprovalEnabled() bool {
+	return c.EffectivePendingApprovalPolicy() != "reject"
+}
+
+// EffectivePendingApprovalWaitTimeout returns the bounded wait ceiling (<= 0 normalizes to 30m).
+func (c AuthorizationConfig) EffectivePendingApprovalWaitTimeout() time.Duration {
+	if c.PendingApprovalWaitTimeout <= 0 {
+		return DefaultPendingApprovalWaitTimeout
+	}
+	return c.PendingApprovalWaitTimeout
+}
+
+// EffectiveMaxPendingApprovalCallsPerAgent returns the per-agent hold queue cap (default 100).
+func (c AuthorizationConfig) EffectiveMaxPendingApprovalCallsPerAgent() int {
+	if c.MaxPendingApprovalCallsPerAgent <= 0 {
+		return DefaultMaxPendingApprovalCallsPerAgent
+	}
+	return c.MaxPendingApprovalCallsPerAgent
+}
+
+// EffectiveMaxPendingApprovalCallsTotal returns the global hold queue cap (default 1000).
+func (c AuthorizationConfig) EffectiveMaxPendingApprovalCallsTotal() int {
+	if c.MaxPendingApprovalCallsTotal <= 0 {
+		return DefaultMaxPendingApprovalCallsTotal
+	}
+	return c.MaxPendingApprovalCallsTotal
+}
+
+// EffectivePostApprovalReadyGrace returns the post-approval dial-retry grace window (default 15s).
+func (c AuthorizationConfig) EffectivePostApprovalReadyGrace() time.Duration {
+	if c.PostApprovalReadyGrace <= 0 {
+		return DefaultPostApprovalReadyGrace
+	}
+	return c.PostApprovalReadyGrace
 }
 
 // TagApprovalRulesConfig configures tag approval behavior at registration.
@@ -800,6 +867,12 @@ func ApplyDefaults(cfg *Config) {
 	if cfg.Logging.Level == "" {
 		cfg.Logging.Level = "info"
 	}
+	authCfg := &cfg.Features.DID.Authorization
+	authCfg.PendingApprovalPolicy = authCfg.EffectivePendingApprovalPolicy()
+	authCfg.PendingApprovalWaitTimeout = authCfg.EffectivePendingApprovalWaitTimeout()
+	authCfg.MaxPendingApprovalCallsPerAgent = authCfg.EffectiveMaxPendingApprovalCallsPerAgent()
+	authCfg.MaxPendingApprovalCallsTotal = authCfg.EffectiveMaxPendingApprovalCallsTotal()
+	authCfg.PostApprovalReadyGrace = authCfg.EffectivePostApprovalReadyGrace()
 }
 
 // ApplyEnvOverrides applies environment variable overrides to the config.
@@ -1107,6 +1180,25 @@ func ApplyEnvOverrides(cfg *Config) {
 	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_AUTHORIZATION_TAG_APPROVAL_MODE")); val != "" {
 		cfg.Features.DID.Authorization.TagApprovalRules.DefaultMode = strings.ToLower(val)
 	}
+	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_AUTHORIZATION_PENDING_APPROVAL_POLICY")); val != "" {
+		if strings.EqualFold(val, "reject") {
+			cfg.Features.DID.Authorization.PendingApprovalPolicy = "reject"
+		} else {
+			cfg.Features.DID.Authorization.PendingApprovalPolicy = DefaultPendingApprovalPolicy
+		}
+	}
+	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_AUTHORIZATION_PENDING_APPROVAL_WAIT_TIMEOUT")); val != "" {
+		if d, err := time.ParseDuration(val); err == nil {
+			if d <= 0 {
+				log.Printf("warning: pending_approval_wait_timeout %s is non-positive; using %s", d, DefaultPendingApprovalWaitTimeout)
+				d = DefaultPendingApprovalWaitTimeout
+			}
+			cfg.Features.DID.Authorization.PendingApprovalWaitTimeout = d
+		}
+	}
+	applyIntEnv("AGENTFIELD_AUTHORIZATION_MAX_PENDING_APPROVAL_CALLS_PER_AGENT", &cfg.Features.DID.Authorization.MaxPendingApprovalCallsPerAgent)
+	applyIntEnv("AGENTFIELD_AUTHORIZATION_MAX_PENDING_APPROVAL_CALLS_TOTAL", &cfg.Features.DID.Authorization.MaxPendingApprovalCallsTotal)
+	applyDurationEnv("AGENTFIELD_AUTHORIZATION_POST_APPROVAL_READY_GRACE", &cfg.Features.DID.Authorization.PostApprovalReadyGrace)
 
 	// Node log proxy (UI → agent NDJSON)
 	if val := os.Getenv("AGENTFIELD_NODE_LOG_PROXY_CONNECT_TIMEOUT"); val != "" {

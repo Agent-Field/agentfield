@@ -9,9 +9,13 @@ import (
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
+	"github.com/Agent-Field/agentfield/control-plane/internal/config"
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
 	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/internal/utils"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
@@ -104,8 +108,18 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		if suspErr := checkTargetSuspension(ctx, c.store, target.NodeID, versions[0]); suspErr != nil {
 			return nil, suspErr
 		}
-		// Filter to healthy nodes
+		// Filter to healthy nodes; if none are healthy, check if any version is pending_approval
+		// so multi-version targets awaiting tag approval enter the hold flow instead of 400.
 		agent, routedVersion = selectVersionedAgent(versions)
+		if agent == nil {
+			for _, v := range versions {
+				if v != nil && v.LifecycleStatus == types.AgentStatusPendingApproval {
+					agent = v
+					routedVersion = v.Version
+					break
+				}
+			}
+		}
 		if agent == nil {
 			return nil, fmt.Errorf("agent '%s' has no healthy versioned nodes", target.NodeID)
 		}
@@ -122,16 +136,19 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		return nil, suspErr
 	}
 
-	// Block calls to agents that are pending approval (e.g. tags revoked).
-	// Matches the contract used by reasoners.go / skills.go / permission
-	// middleware: stable machine code in `error`, friendly text in `message`.
+	// Handle agents that are pending tag approval: either reject immediately (reject policy or
+	// per-request X-AgentField-Pending-Approval: reject header) or hold in waiting status.
+	holdingForApproval := false
 	if agent.LifecycleStatus == types.AgentStatusPendingApproval {
-		return nil, &executionPreconditionError{
-			code:      http.StatusServiceUnavailable,
-			message:   fmt.Sprintf("agent node '%s' is awaiting tag approval and cannot execute", target.NodeID),
-			category:  ErrorCategoryAgentError,
-			errorCode: "agent_pending_approval",
+		if !shouldHoldPendingApproval(headers) {
+			return nil, &executionPreconditionError{
+				code:      http.StatusServiceUnavailable,
+				message:   fmt.Sprintf("agent node '%s' is awaiting tag approval and cannot execute", target.NodeID),
+				category:  ErrorCategoryAgentError,
+				errorCode: "agent_pending_approval",
+			}
 		}
+		holdingForApproval = true
 	}
 
 	if agent.DeploymentType == "" && agent.Metadata.Custom != nil {
@@ -145,6 +162,8 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	// then fail it, charging the caller for a failed execution when nothing
 	// was ever attempted. See execute_agent_restart.go.
 	//
+	// Pending-approval nodes are exempt because the agent SDK has not started
+	// its heartbeat loop yet while awaiting approval.
 	// Serverless nodes are exempt: they have no heartbeat loop and the health
 	// monitor never polls them, so the presence sweep marks every serverless
 	// node inactive shortly after registration — their recorded health says
@@ -152,7 +171,7 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	// also exempt: a replay hit is served from the recorded run without ever
 	// contacting the agent, so the node being down must not reject it (a
 	// replay miss simply dials and fails exactly as it did before this gate).
-	if agent.DeploymentType != "serverless" && strings.TrimSpace(headers.replaySourceRunID) == "" && !agenturl.HasInstances(agent.ID) {
+	if !holdingForApproval && agent.DeploymentType != "serverless" && strings.TrimSpace(headers.replaySourceRunID) == "" && !agenturl.HasInstances(agent.ID) {
 		if agentIsDraining(agent) {
 			agent, err = c.waitForDrainingAgent(ctx, agent, target.NodeID)
 			if err != nil {
@@ -194,11 +213,54 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	if err != nil {
 		return nil, err
 	}
-	// Replay hits are completed inline and never wait for a pool worker. Keep
-	// their existing running -> succeeded lifecycle instead of manufacturing a
-	// queued state that cannot legitimately dispatch.
+	// Replay hits are completed inline and never contact the target agent or wait for approval.
 	if hit != nil {
+		holdingForApproval = false
 		initialStatus = types.ExecutionStatusRunning
+	}
+
+	// Enforce per-agent and global hold queue caps before creating any execution record.
+	var (
+		authCfg       config.AuthorizationConfig
+		waitTimeout   time.Duration
+		requestedSync = initialStatus == types.ExecutionStatusRunning
+	)
+	if holdingForApproval {
+		authCfg = GetPendingApprovalConfig()
+		waitTimeout = authCfg.EffectivePendingApprovalWaitTimeout()
+		if holdStore, ok := c.store.(storage.PendingApprovalCallStore); ok {
+			maxPerAgent := authCfg.EffectiveMaxPendingApprovalCallsPerAgent()
+			cnt, cntErr := holdStore.CountActivePendingApprovalCalls(ctx, agent.ID)
+			if cntErr != nil {
+				return nil, fmt.Errorf("check pending approval queue cap: %w", cntErr)
+			}
+			if cnt >= maxPerAgent {
+				return nil, &executionPreconditionError{
+					code:       http.StatusServiceUnavailable,
+					message:    fmt.Sprintf("pending approval hold queue for agent '%s' is full (%d/%d); retry later", agent.ID, cnt, maxPerAgent),
+					category:   ErrorCategoryConcurrencyLimit,
+					errorCode:  "agent_approval_queue_full",
+					nodeID:     agent.ID,
+					retryAfter: 5,
+				}
+			}
+			maxTotal := authCfg.EffectiveMaxPendingApprovalCallsTotal()
+			totalCnt, totalErr := holdStore.CountTotalActivePendingApprovalCalls(ctx)
+			if totalErr != nil {
+				return nil, fmt.Errorf("check global pending approval queue cap: %w", totalErr)
+			}
+			if totalCnt >= maxTotal {
+				return nil, &executionPreconditionError{
+					code:       http.StatusServiceUnavailable,
+					message:    fmt.Sprintf("global pending approval hold queue is full (%d/%d); retry later", totalCnt, maxTotal),
+					category:   ErrorCategoryConcurrencyLimit,
+					errorCode:  "agent_approval_queue_full",
+					nodeID:     agent.ID,
+					retryAfter: 5,
+				}
+			}
+		}
+		initialStatus = types.ExecutionStatusWaiting
 	}
 
 	runID := headers.runID
@@ -209,7 +271,7 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	llmEndpoint := extractRequestedLLMEndpoint(req)
 	slotAcquired := false
 	slotTransferred := false
-	if acquireSlot && hit == nil {
+	if acquireSlot && hit == nil && !holdingForApproval {
 		if err := CheckExecutionPreconditions(target.NodeID, llmEndpoint); err != nil {
 			logger.Logger.Warn().
 				Str("node_id", target.NodeID).
@@ -231,6 +293,11 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	executionID := utils.GenerateExecutionID()
 	now := time.Now().UTC()
 
+	var statusReason *string
+	if holdingForApproval {
+		statusReason = pointerString(types.ExecutionReasonWaitingForAgentApproval)
+	}
+
 	exec := &types.Execution{
 		ExecutionID:       executionID,
 		RunID:             runID,
@@ -240,13 +307,14 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		ReasonerID:        target.TargetName,
 		NodeID:            target.NodeID,
 		Status:            initialStatus,
+		StatusReason:      statusReason,
 		InputPayload:      json.RawMessage(storedPayload),
 		StartedAt:         now,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
 
-	if hit == nil {
+	if hit == nil && !holdingForApproval {
 		instance, endpoint, assignErr := agenturl.AssignExecution(ctx, exec)
 		if assignErr != nil {
 			return nil, assignErr
@@ -342,6 +410,90 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	c.ensureWorkflowExecutionRecord(ctx, exec, target, storedPayload)
 	recordExecutionDIDs(exec.ExecutionID, callerDID, targetDID)
 
+	if holdingForApproval {
+		expiresAt := now.Add(waitTimeout)
+		holdKind := headers.pendingApprovalKind
+		if holdKind == "" {
+			holdKind = types.PendingApprovalCallKindExecute
+		}
+		execMode := "async"
+		if requestedSync {
+			execMode = "sync"
+		}
+		if holdStore, ok := c.store.(storage.PendingApprovalCallStore); ok {
+			hold := &types.PendingApprovalCall{
+				ExecutionID:             exec.ExecutionID,
+				AgentNodeID:             agent.ID,
+				Kind:                    holdKind,
+				State:                   types.PendingApprovalCallStateHeld,
+				CallerDID:               callerDID,
+				TargetDID:               targetDID,
+				TargetType:              targetType,
+				ExecutionMode:           execMode,
+				RoutedVersion:           routedVersion,
+				ReplaySourceRunID:       headers.replaySourceRunID,
+				ReplayBeforeExecutionID: headers.replayBeforeExecutionID,
+				ReplayMode:              headers.replayMode,
+				HeldAt:                  now,
+				ExpiresAt:               expiresAt,
+			}
+			if err := holdStore.CreatePendingApprovalCall(ctx, hold); err != nil {
+				return nil, fmt.Errorf("persist pending approval hold: %w", err)
+			}
+		}
+
+		pendingTags := services.CollectAllProposedTags(agent)
+		waitingReason := types.ExecutionReasonWaitingForAgentApproval
+		waitingStatus := types.ExecutionStatusWaiting
+		eventPayload, _ := json.Marshal(map[string]interface{}{
+			"status_reason":  waitingReason,
+			"wait_kind":      "agent_approval",
+			"target_node_id": agent.ID,
+			"pending_tags":   pendingTags,
+			"expires_at":     expiresAt.Format(time.RFC3339),
+		})
+		_ = c.store.StoreWorkflowExecutionEvent(ctx, &types.WorkflowExecutionEvent{
+			ExecutionID:  exec.ExecutionID,
+			WorkflowID:   exec.RunID,
+			RunID:        &exec.RunID,
+			EventType:    "execution.waiting",
+			Status:       &waitingStatus,
+			StatusReason: &waitingReason,
+			Payload:      eventPayload,
+			EmittedAt:    now,
+		})
+		busData := map[string]interface{}{
+			"status_reason":  waitingReason,
+			"wait_kind":      "agent_approval",
+			"target_node_id": agent.ID,
+			"pending_tags":   pendingTags,
+			"expires_at":     expiresAt.Format(time.RFC3339),
+		}
+		if callerDID != "" {
+			busData["caller_did"] = callerDID
+		}
+		if targetDID != "" {
+			busData["target_did"] = targetDID
+		}
+		if bus := c.store.GetExecutionEventBus(); bus != nil && bus != events.GlobalExecutionEventBus {
+			bus.Publish(events.ExecutionEvent{
+				Type:        events.ExecutionWaiting,
+				ExecutionID: exec.ExecutionID,
+				WorkflowID:  exec.RunID,
+				AgentNodeID: exec.AgentNodeID,
+				Status:      types.ExecutionStatusWaiting,
+				Timestamp:   now,
+				Data:        busData,
+			})
+		}
+		events.PublishExecutionWaiting(exec.ExecutionID, exec.RunID, exec.AgentNodeID, busData)
+
+		// TOCTOU post-insert re-check: if the agent left pending_approval while we
+		// were persisting the hold row, trigger settlement immediately so the call
+		// is never stranded.
+		c.recheckPendingApprovalTOCTOU(ctx, agent.ID)
+	}
+
 	plan := &preparedExecution{
 		exec:                    exec,
 		requestBody:             agentPayloadBytes,
@@ -359,9 +511,45 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		replayBeforeExecutionID: headers.replayBeforeExecutionID,
 		replayMode:              headers.replayMode,
 		replayHit:               hit,
+		heldForApproval:         holdingForApproval,
 	}
 	slotTransferred = true
 	return plan, nil
+}
+
+func shouldHoldPendingApproval(headers executionHeaders) bool {
+	if strings.EqualFold(strings.TrimSpace(headers.pendingApprovalHeader), "reject") {
+		return false
+	}
+	return GetPendingApprovalConfig().HoldPendingApprovalEnabled()
+}
+
+func (c *executionController) recheckPendingApprovalTOCTOU(ctx context.Context, agentID string) {
+	mgr := GetApprovalHoldManager()
+	if mgr == nil {
+		return
+	}
+	refreshed, err := c.store.GetAgent(ctx, agentID)
+	if err != nil || refreshed == nil {
+		if versions, listErr := c.store.ListAgentVersions(ctx, agentID); listErr == nil && len(versions) > 0 {
+			allPending := true
+			for _, v := range versions {
+				if v != nil && v.LifecycleStatus != types.AgentStatusPendingApproval {
+					allPending = false
+					break
+				}
+			}
+			if !allPending {
+				mgr.NotifyApproved(agentID)
+			}
+			return
+		}
+		mgr.NotifyApproved(agentID)
+		return
+	}
+	if refreshed.LifecycleStatus != types.AgentStatusPendingApproval || refreshed.Suspension != nil {
+		mgr.NotifyApproved(agentID)
+	}
 }
 
 // buildClientPayload builds the blob persisted as executions.input_payload,

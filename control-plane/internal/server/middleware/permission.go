@@ -15,17 +15,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// nodeSuspensionLookup is an optional extension implemented by storage backends
-// to check persisted node suspension state directly.
-type nodeSuspensionLookup interface {
-	GetNodeSuspension(ctx context.Context, nodeID string) (*types.SuspendedNode, error)
-}
-
-// executionLookup is an optional extension implemented by storage backends to
-// resolve caller node identity from a parent execution ID.
-type executionLookup interface {
-	GetExecutionRecord(ctx context.Context, executionID string) (*types.Execution, error)
-	GetWorkflowExecution(ctx context.Context, executionID string) (*types.WorkflowExecution, error)
+// agentVersionLister is an optional extension implemented by storage backends to
+// resolve versioned-only targets when GetAgent (version=”) returns not found.
+type agentVersionLister interface {
+	ListAgentVersions(ctx context.Context, agentID string) ([]*types.AgentNode, error)
 }
 
 // AgentResolverInterface provides methods for resolving agent information.
@@ -58,7 +51,15 @@ type PermissionConfig struct {
 	// DefaultDeny returns 403 instead of allowing fall-through when no
 	// access policy matches. Default false preserves backward compat.
 	DefaultDeny bool
+	// HoldPendingApproval defers tag-policy evaluation and allows calls targeting
+	// pending_approval agents to proceed into the handler's hold queue instead of
+	// immediately returning HTTP 503. Can be overridden per request with
+	// X-AgentField-Pending-Approval: reject.
+	HoldPendingApproval bool
 }
+
+// PendingApprovalHeader allows callers to opt out of waiting on a per-request basis.
+const PendingApprovalHeader = "X-AgentField-Pending-Approval"
 
 // PermissionCheckResult contains the result of a permission check.
 type PermissionCheckResult struct {
@@ -74,6 +75,9 @@ const (
 	TargetAgentKey ContextKey = "target_agent"
 	// TargetDIDKey is the context key for storing the target agent's DID.
 	TargetDIDKey ContextKey = "target_did"
+	// TargetPendingApprovalKey is set to true when the target agent is pending_approval
+	// and permission evaluation has been deferred to the approval hold manager.
+	TargetPendingApprovalKey ContextKey = "target_pending_approval"
 )
 
 // PermissionCheckMiddleware creates a middleware that checks permissions before allowing
@@ -107,8 +111,14 @@ func PermissionCheckMiddleware(
 			return
 		}
 
-		// Extract target from path parameter
+		// Extract target from path parameter (supports unified :target and legacy :reasoner_id / :skill_id)
 		target := c.Param("target")
+		if target == "" {
+			target = c.Param("reasoner_id")
+		}
+		if target == "" {
+			target = c.Param("skill_id")
+		}
 		if target == "" {
 			// No target specified - let the handler deal with it
 			c.Next()
@@ -133,36 +143,34 @@ func PermissionCheckMiddleware(
 		// Extract verified caller DID and resolve caller agent identity from it.
 		// Caller identity headers are client-controlled and must not influence authorization.
 		callerDID := GetVerifiedCallerDID(c)
-		var callerAgentID string
-		if callerDID != "" && didResolver != nil {
-			callerAgentID = didResolver.ResolveAgentIDByDID(ctx, callerDID)
-			if callerAgentID == "" {
-				logger.Logger.Warn().
-					Str("caller_did", callerDID).
-					Msg("Permission middleware: verified caller DID did not resolve to an agent ID, treating caller as anonymous")
-			}
-		} else if callerDID == "" && (c.GetHeader("X-Caller-Agent-ID") != "" || c.GetHeader("X-Agent-Node-ID") != "") {
+		if callerDID == "" && (c.GetHeader("X-Caller-Agent-ID") != "" || c.GetHeader("X-Agent-Node-ID") != "") {
 			logger.Logger.Warn().
 				Bool("x_caller_agent_id_present", c.GetHeader("X-Caller-Agent-ID") != "").
 				Bool("x_agent_node_id_present", c.GetHeader("X-Agent-Node-ID") != "").
 				Msg("Permission middleware: caller identity headers ignored without a verified DID, treating caller as anonymous")
 		}
 
-		var targetDID string
-		if didResolver != nil {
-			targetDID = didResolver.GenerateDIDWeb(agentID)
+		evaluator := services.NewAccessEvaluator(policyService, tagVCVerifier, agentResolver, didResolver, config.DefaultDeny)
+		baseInput := services.CallAuthInput{
+			CallerDID:         callerDID,
+			ParentExecutionID: strings.TrimSpace(c.GetHeader("X-Parent-Execution-ID")),
+			TargetAgentID:     agentID,
+			FunctionName:      functionName,
+			ExecutionID:       executionID,
+			WorkflowID:        workflowID,
 		}
+		callerAgentID, targetDID := evaluator.ResolveIdentities(ctx, baseInput)
+		baseInput.CallerNodeID = callerAgentID
+		baseInput.TargetDID = targetDID
 
-		// emitDecisionAs publishes the decision with an explicit caller; emitDecision uses the
-		// caller resolved from the verified DID.
-		emitDecisionAs := func(callerNode, callerNodeDID, decision string, policyID int64, policyName, reason string, failedConstraint *types.FailedConstraint) {
+		emitDecision := func(decision string, policyID int64, policyName, reason string, failedConstraint *types.FailedConstraint) {
 			events.PublishAccessDecision(events.AccessEvent{
 				Decision:         decision,
 				PolicyID:         policyID,
 				PolicyName:       policyName,
 				Reason:           reason,
-				CallerNodeID:     callerNode,
-				CallerDID:        callerNodeDID,
+				CallerNodeID:     callerAgentID,
+				CallerDID:        callerDID,
 				TargetNodeID:     agentID,
 				TargetDID:        targetDID,
 				Function:         functionName,
@@ -171,12 +179,17 @@ func PermissionCheckMiddleware(
 				WorkflowID:       workflowID,
 			})
 		}
-		emitDecision := func(decision string, policyID int64, policyName, reason string, failedConstraint *types.FailedConstraint) {
-			emitDecisionAs(callerAgentID, callerDID, decision, policyID, policyName, reason, failedConstraint)
-		}
 
-		// Resolve the target agent
+		// Resolve the target agent (with versioned-only fallback when supported by resolver).
 		agent, err := agentResolver.GetAgent(ctx, agentID)
+		if err != nil {
+			if vl, ok := agentResolver.(agentVersionLister); ok {
+				if versions, listErr := vl.ListAgentVersions(ctx, agentID); listErr == nil && len(versions) > 0 {
+					agent = selectVersionedAgentForPermission(versions)
+					err = nil
+				}
+			}
+		}
 		if err != nil {
 			emitDecision("deny", 0, "", "target_resolution_failed", nil)
 			// Fail closed if target resolution fails to avoid bypass on transient backend errors.
@@ -195,9 +208,9 @@ func PermissionCheckMiddleware(
 
 		// Store the resolved agent in context for downstream use
 		c.Set(string(TargetAgentKey), agent)
+		baseInput.TargetAgent = agent
 
-		// Block calls to suspended target agents before pending_approval or policy checks.
-		// The loaded agent already carries the joined suspension from storage, so no extra query is needed.
+		// Block calls to suspended target agents before caller/pending_approval/policy checks.
 		if agent.Suspension != nil {
 			emitDecision("deny", 0, "", "agent_suspended", nil)
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
@@ -208,185 +221,107 @@ func PermissionCheckMiddleware(
 			return
 		}
 
-		// Block calls to agents in pending_approval status
+		// Block calls from a known suspended caller (verified DID or parent execution context)
+		// BEFORE pending_approval handling so suspended callers always fail fast with 403.
+		if denied := evaluator.CheckCallerSuspension(ctx, baseInput); denied != nil {
+			body := gin.H{
+				"error":   denied.ErrorCode,
+				"message": denied.Message,
+			}
+			if denied.NodeID != "" {
+				body["node_id"] = denied.NodeID
+			}
+			c.AbortWithStatusJSON(denied.HTTPStatus, body)
+			return
+		}
+
+		// Handle agents in pending_approval status: either hold (deferring decision until
+		// approval settles) or reject immediately with 503.
 		if agent.LifecycleStatus == types.AgentStatusPendingApproval {
-			emitDecision("deny", 0, "", "agent_pending_approval", nil)
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
-				"error":           "agent_pending_approval",
-				"message":         "Target agent is awaiting tag approval and cannot receive calls",
-				"target_agent_id": agentID,
-			})
+			headerReject := strings.EqualFold(strings.TrimSpace(c.GetHeader(PendingApprovalHeader)), "reject")
+			if !config.HoldPendingApproval || headerReject {
+				emitDecision("deny", 0, "", "agent_pending_approval", nil)
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+					"error":           "agent_pending_approval",
+					"message":         "Target agent is awaiting tag approval and cannot receive calls",
+					"target_agent_id": agentID,
+				})
+				return
+			}
+			c.Set(string(TargetPendingApprovalKey), true)
+			c.Set(string(TargetDIDKey), targetDID)
+			c.Next()
 			return
 		}
 
 		// Store target DID in context
 		c.Set(string(TargetDIDKey), targetDID)
 
-		// Get canonical plain tags for permission matching.
-		tags := services.CanonicalAgentTags(agent)
-
-		// Block calls from a known suspended caller (verified DID or parent execution context).
-		if callerAgentID != "" {
-			if suspended, suspErr := checkAgentSuspended(ctx, agentResolver, callerAgentID, nil); suspErr != nil {
-				emitDecision("deny", 0, "", "suspension_check_failed", nil)
-				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
-					"error":   "suspension_check_failed",
-					"message": "unable to verify suspension state",
-				})
-				return
-			} else if suspended {
-				emitDecision("deny", 0, "", "agent_suspended", nil)
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-					"error":   "agent_suspended",
-					"node_id": callerAgentID,
-					"message": "agent is suspended",
-				})
-				return
+		// Peek input params from request body without consuming it.
+		var inputParams map[string]any
+		if policyService != nil && c.Request.Body != nil {
+			body, readErr := io.ReadAll(c.Request.Body)
+			if readErr == nil && len(body) > 0 {
+				c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
+				json.Unmarshal(body, &inputParams) //nolint:errcheck
+			} else if readErr == nil {
+				c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
 			}
 		}
-		if parentExecID := strings.TrimSpace(c.GetHeader("X-Parent-Execution-ID")); parentExecID != "" {
-			parentNodeID, parentErr := resolveParentExecutionNodeID(ctx, agentResolver, parentExecID)
-			if parentErr != nil {
-				emitDecision("deny", 0, "", "suspension_check_failed", nil)
-				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
-					"error":   "suspension_check_failed",
-					"message": "unable to verify suspension state",
-				})
-				return
-			}
-			if parentNodeID != "" && parentNodeID != callerAgentID {
-				// A call with no verified caller is attributed to the parent execution's agent;
-				// a verified caller is never replaced by the header-derived parent.
-				emitParentDecision := func(reason string) {
-					if callerAgentID == "" && callerDID == "" {
-						emitDecisionAs(parentNodeID, "", "deny", 0, "", reason, nil)
-						return
-					}
-					emitDecision("deny", 0, "", reason, nil)
-				}
-				if suspended, suspErr := checkAgentSuspended(ctx, agentResolver, parentNodeID, nil); suspErr != nil {
-					emitParentDecision("suspension_check_failed")
-					c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
-						"error":   "suspension_check_failed",
-						"message": "unable to verify suspension state",
-					})
-					return
-				} else if suspended {
-					emitParentDecision("agent_suspended")
-					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-						"error":   "agent_suspended",
-						"node_id": parentNodeID,
-						"message": "agent is suspended",
-					})
-					return
-				}
-			}
+		if nested, ok := inputParams["input"].(map[string]any); ok {
+			inputParams = nested
 		}
+		baseInput.InputParams = inputParams
 
-		// --- Tag-based policy evaluation ---
-		if policyService != nil {
-			var callerTags []string
-
-			if callerAgentID != "" {
-				// Try to get VC-verified tags first (cryptographic proof of approved tags)
-				vcChecked := false
-				if tagVCVerifier != nil {
-					tagVC, vcErr := tagVCVerifier.VerifyAgentTagVC(ctx, callerAgentID)
-					if vcErr == nil && tagVC != nil {
-						callerTags = tagVC.CredentialSubject.Permissions.Tags
-						vcChecked = true
-					} else if vcErr != nil {
-						// VC exists but verification failed (revoked, expired, invalid signature).
-						// Fail closed: use empty tags so policies requiring caller tags won't match.
-						logger.Logger.Warn().Err(vcErr).Str("caller_agent_id", callerAgentID).Msg("Caller tag VC verification failed, using empty tags (fail-closed)")
-						vcChecked = true
-					}
-				}
-				// Fall back to registration tags only when no VC was found at all.
-				// This covers auto-approved agents that haven't received a Tag VC yet.
-				if !vcChecked && len(callerTags) == 0 {
-					if callerAgent, agentErr := agentResolver.GetAgent(ctx, callerAgentID); agentErr == nil && callerAgent != nil {
-						callerTags = services.CanonicalAgentTags(callerAgent)
-					}
-				}
-			}
-
-			// Read input params from request body (peek without consuming).
-			// Always restore the body regardless of read success.
-			var inputParams map[string]any
-			if c.Request.Body != nil {
-				body, readErr := io.ReadAll(c.Request.Body)
-				if readErr == nil && len(body) > 0 {
-					c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
-					json.Unmarshal(body, &inputParams) //nolint:errcheck
-				} else if readErr == nil {
-					c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
-				}
-			}
-
-			// Unwrap the "input" envelope so constraint evaluation sees flat params.
-			// Execute requests send {"input": {"limit": 500, ...}} but constraints
-			// reference parameter names directly (e.g. "limit").
-			if nested, ok := inputParams["input"].(map[string]any); ok {
-				inputParams = nested
-			}
-
-			logger.Logger.Debug().
-				Str("target", target).
-				Str("function", functionName).
-				Str("caller_did", callerDID).
-				Str("caller_agent_id", callerAgentID).
-				Strs("caller_tags", callerTags).
-				Strs("target_tags", tags).
-				Msg("Permission middleware: evaluating policy")
-
-			policyResult := policyService.EvaluateAccess(callerTags, tags, functionName, inputParams)
-			if policyResult.Matched {
-				result := &PermissionCheckResult{
-					Allowed:            policyResult.Allowed,
-					RequiresPermission: true,
-				}
-				c.Set(string(PermissionCheckResultKey), result)
-
-				if !policyResult.Allowed {
-					emitDecision("deny", policyResult.PolicyID, policyResult.PolicyName, policyResult.Reason, policyResult.FailedConstraint)
-					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-						"error":   "access_denied",
-						"message": "Access denied by policy",
-					})
-					return
-				}
-
-				emitDecision("allow", policyResult.PolicyID, policyResult.PolicyName, policyResult.Reason, nil)
-				// Policy allows — proceed
-				c.Next()
-				return
-			}
-
-			// No policy matched. Log the tuple at DEBUG so operators can
-			// diagnose coverage gaps even when DefaultDeny is off.
-			logger.Logger.Debug().
-				Str("target", target).
-				Str("function", functionName).
-				Strs("caller_tags", callerTags).
-				Strs("target_tags", tags).
-				Msg("Permission middleware: no policy matched")
-
-			if config.DefaultDeny {
-				emitDecision("deny", 0, "", "no_policy_matched", nil)
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-					"error":   "no_policy_matched",
-					"message": "no access policy matches this request; see server logs for the unmatched tuple",
-				})
-				return
-			}
+		outcome := evaluator.EvaluatePolicy(ctx, baseInput)
+		c.Set(string(PermissionCheckResultKey), &PermissionCheckResult{
+			Allowed:            outcome.Allowed,
+			RequiresPermission: outcome.RequiresPermission,
+		})
+		if !outcome.Allowed {
+			c.AbortWithStatusJSON(outcome.HTTPStatus, gin.H{
+				"error":   outcome.ErrorCode,
+				"message": outcome.Message,
+			})
+			return
 		}
-
-		// No policy service configured, or no policy matched with DefaultDeny off.
-		emitDecision("allow", 0, "", "default_allow", nil)
-		c.Set(string(PermissionCheckResultKey), &PermissionCheckResult{Allowed: true})
 		c.Next()
 	}
+}
+
+// IsTargetPendingApproval reports whether the permission middleware deferred
+// evaluation because the target agent is awaiting tag approval.
+func IsTargetPendingApproval(c *gin.Context) bool {
+	if v, exists := c.Get(string(TargetPendingApprovalKey)); exists {
+		if b, ok := v.(bool); ok {
+			return b
+		}
+	}
+	return false
+}
+
+func selectVersionedAgentForPermission(versions []*types.AgentNode) *types.AgentNode {
+	for _, v := range versions {
+		if v != nil && v.Suspension != nil {
+			return v
+		}
+	}
+	for _, v := range versions {
+		if v != nil && v.HealthStatus == types.HealthStatusActive && v.LifecycleStatus == types.AgentStatusReady {
+			return v
+		}
+	}
+	for _, v := range versions {
+		if v != nil && v.LifecycleStatus != types.AgentStatusOffline && v.LifecycleStatus != types.AgentStatusPendingApproval {
+			return v
+		}
+	}
+	for _, v := range versions {
+		if v != nil && v.LifecycleStatus == types.AgentStatusPendingApproval {
+			return v
+		}
+	}
+	return versions[0]
 }
 
 // GetPermissionCheckResult extracts the permission check result from the gin context.
@@ -430,54 +365,9 @@ func parseTargetParam(target string) (agentID, reasonerName string, err error) {
 }
 
 func checkAgentSuspended(ctx context.Context, resolver AgentResolverInterface, nodeID string, agent *types.AgentNode) (bool, error) {
-	if nodeID == "" {
-		return false, nil
-	}
-	if agent != nil {
-		return agent.Suspension != nil, nil
-	}
-	if lookup, ok := resolver.(nodeSuspensionLookup); ok {
-		susp, err := lookup.GetNodeSuspension(ctx, nodeID)
-		if err != nil {
-			return false, err
-		}
-		return susp != nil, nil
-	}
-	if resolver != nil {
-		fetched, err := resolver.GetAgent(ctx, nodeID)
-		if err != nil {
-			return false, err
-		}
-		return fetched != nil && fetched.Suspension != nil, nil
-	}
-	return false, nil
+	return services.CheckAccessAgentSuspended(ctx, resolver, nodeID, agent)
 }
 
 func resolveParentExecutionNodeID(ctx context.Context, resolver AgentResolverInterface, parentExecID string) (string, error) {
-	lookup, ok := resolver.(executionLookup)
-	if !ok || parentExecID == "" {
-		return "", nil
-	}
-	exec, err := lookup.GetExecutionRecord(ctx, parentExecID)
-	if err != nil {
-		return "", err
-	}
-	if exec != nil {
-		if id := strings.TrimSpace(exec.AgentNodeID); id != "" {
-			return id, nil
-		}
-		if id := strings.TrimSpace(exec.NodeID); id != "" {
-			return id, nil
-		}
-	}
-	wfExec, err := lookup.GetWorkflowExecution(ctx, parentExecID)
-	if err != nil {
-		return "", err
-	}
-	if wfExec != nil {
-		if id := strings.TrimSpace(wfExec.AgentNodeID); id != "" {
-			return id, nil
-		}
-	}
-	return "", nil
+	return services.ResolveAccessParentExecutionNodeID(ctx, resolver, parentExecID)
 }

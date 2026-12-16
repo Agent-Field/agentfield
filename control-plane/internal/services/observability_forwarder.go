@@ -1293,6 +1293,9 @@ func (f *observabilityForwarder) transformIdentityEvent(e events.IdentityEvent) 
 		}
 		data["tags"] = tags
 		data["actor"] = e.Actor
+		if e.Reason != "" {
+			data["reason"] = e.Reason
+		}
 	case events.DIDRegistered:
 		data["did"] = e.DID
 		if e.Method != "" {
