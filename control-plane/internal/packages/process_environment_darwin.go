@@ -18,6 +18,8 @@ import (
 // values keep their spaces and backslashes exactly as the process received
 // them. The current process is read from os.Environ() instead, which is
 // cheaper and not subject to the sysctl's size limit.
+// kern.procargs2 shows the environment the process was started with, not later
+// setenv changes (same as Linux /proc/<pid>/environ).
 func processEnvironment(pid int) []string {
 	if pid <= 0 {
 		return nil
