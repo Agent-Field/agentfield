@@ -793,6 +793,24 @@ func (ls *LocalStorage) GetActiveAgentDID(ctx context.Context, serverID, nodeID 
 	return info, nil
 }
 
+// GetAgentNodeIDByDID resolves the agent_node_id for a stored DID via primary-key lookup on agent_dids.
+// Returns ("", nil) when no row matches.
+func (ls *LocalStorage) GetAgentNodeIDByDID(ctx context.Context, did string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("context cancelled during get agent node ID by DID: %w", err)
+	}
+
+	var agentNodeID string
+	err := ls.db.QueryRowContext(ctx, `SELECT agent_node_id FROM agent_dids WHERE did = ?`, did).Scan(&agentNodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve agent node ID for DID '%s': %w", did, err)
+	}
+	return agentNodeID, nil
+}
+
 func (ls *LocalStorage) ListAgentDIDs(ctx context.Context) ([]*types.AgentDIDInfo, error) {
 	// Check context cancellation early
 	if err := ctx.Err(); err != nil {

@@ -265,6 +265,21 @@ func (s *stubStorage) DeleteAgentVersion(ctx context.Context, id string, version
 func (s *stubStorage) UpdateAgentTrafficWeight(ctx context.Context, id string, version string, weight int) error {
 	return nil
 }
+func (s *stubStorage) SuspendNode(ctx context.Context, nodeID, reason, actor string) (*types.SuspendedNode, bool, error) {
+	return nil, false, nil
+}
+func (s *stubStorage) ResumeNode(ctx context.Context, nodeID string) (bool, error) {
+	return false, nil
+}
+func (s *stubStorage) GetNodeSuspension(ctx context.Context, nodeID string) (*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (s *stubStorage) ListSuspendedNodes(ctx context.Context) ([]*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (s *stubStorage) GetAgentNodeIDByDID(ctx context.Context, did string) (string, error) {
+	return "", nil
+}
 func (s *stubStorage) ListAgentsByGroup(ctx context.Context, groupID string) ([]*types.AgentNode, error) {
 	return nil, nil
 }

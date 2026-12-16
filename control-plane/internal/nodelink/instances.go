@@ -189,18 +189,21 @@ func (h *Hub) RenewInstance(ctx context.Context, node, id, phase string, ttl tim
 	h.init()
 	h.poolMu.Lock()
 	defer h.poolMu.Unlock()
+	if h.poolErr != nil || ctx.Err() != nil {
+		return "", refuse(http.StatusServiceUnavailable, "instance pool unavailable")
+	}
 	p := h.pools[node]
 	if p == nil || p.Instances[id] == nil {
 		if id != "" && id != node {
-			return "", fmt.Errorf("node instance is not registered")
+			return "", refuse(http.StatusConflict, "node instance is not registered")
 		}
 		return phase, nil
 	}
 	i := p.Instances[id]
 	if i.Lost || time.Now().After(i.LeaseExpiry) {
-		return "", fmt.Errorf("node instance lost")
+		return "", refuse(http.StatusConflict, "node instance lost")
 	}
-	i.LeaseExpiry = time.Now().Add(ttl)
+	previous := *i
 	switch phase {
 	case "draining":
 		i.Draining = true
@@ -213,7 +216,13 @@ func (h *Hub) RenewInstance(ctx context.Context, node, id, phase string, ttl tim
 	case "starting", "degraded":
 		i.Ready = false
 	default:
-		return "", fmt.Errorf("unsupported instance phase: %s", phase)
+		return "", refuse(http.StatusBadRequest, "unsupported instance phase: "+phase)
+	}
+	i.LeaseExpiry = time.Now().Add(ttl)
+	if err := h.savePool(ctx, node); err != nil {
+		// A failed drain or final heartbeat must also be safe to retry.
+		*i = previous
+		return "", refuse(http.StatusServiceUnavailable, "could not persist instance lease")
 	}
 	aggregate := "offline"
 	for _, s := range p.Instances {
@@ -222,7 +231,7 @@ func (h *Hub) RenewInstance(ctx context.Context, node, id, phase string, ttl tim
 			break
 		}
 	}
-	return aggregate, h.savePool(ctx, node)
+	return aggregate, nil
 }
 
 // AssignExecution reserves before delivery. Root execution IDs, rather than
@@ -355,6 +364,13 @@ func (h *Hub) ExecutionInstance(ctx context.Context, node, exec string) string {
 	return ""
 }
 
+type expiryKey struct{}
+
+// IsInstanceExpiry identifies status updates issued by the local lease sweeper.
+func IsInstanceExpiry(ctx context.Context) bool {
+	return ctx.Value(expiryKey{}) == true
+}
+
 // expireInstances uses the websocket's existing 45s reconnect allowance. Exact
 // stored ownership, including waiting approvals, is failed via normal status
 // transitions; legacy node slots retain their existing cleanup policy.
@@ -418,13 +434,16 @@ func (h *Hub) expireInstances() {
 	for _, id := range pendingIDs {
 		h.settle(id, Outcome{Outcome: OutcomeRejected, Error: "node instance lost"})
 	}
+	// Only the local sweeper can publish aggregate status and fail work
+	// on behalf of an expired boot. Wire headers cannot grant this authority.
+	ctx := context.WithValue(context.Background(), expiryKey{}, true)
 	for node, phase := range changedNodes {
 		raw, _ := json.Marshal(map[string]any{"phase": phase})
-		_, _ = h.reenter(http.MethodPatch, "/api/v1/nodes/"+node+"/status", raw)
+		_, _ = h.reenter(ctx, http.MethodPatch, "/api/v1/nodes/"+node+"/status", raw, "")
 	}
 	for _, e := range lost {
 		raw, _ := json.Marshal(map[string]any{"status": "failed", "error": "node instance lost: " + e.id, "status_reason": "node_instance_lost"})
-		code, _ := h.reenter(http.MethodPost, "/api/v1/executions/"+e.exec+"/status", raw)
+		code, _ := h.reenter(ctx, http.MethodPost, "/api/v1/executions/"+e.exec+"/status", raw, "")
 		terminal := false
 		if store, ok := h.Agents.(executionStore); ok {
 			if cur, err := store.GetExecutionRecord(context.Background(), e.exec); err == nil && cur != nil {

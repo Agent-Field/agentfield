@@ -211,6 +211,15 @@ func (h *Hub) Links() map[string]string {
 	return out
 }
 
+// A legacy execution can have a boot ID for restart cleanup, but its
+// deliveries still use the logical node's single socket.
+func (h *Hub) deliveryInstance(node, instance string) string {
+	if instance != "" && !h.HasInstances(node) {
+		return ""
+	}
+	return instance
+}
+
 // Deliver queues d for node and pushes it at once when the node is linked.
 // It returns the delivery id. A delivery is pushed again every
 // RedeliverAfter, and on every reconnect, until an ack settles it or it
@@ -227,6 +236,7 @@ func (h *Hub) Deliver(node string, d Delivery) string {
 	if d.InstanceID == "" {
 		d.InstanceID = h.ExecutionInstance(context.Background(), node, d.ExecutionID)
 	}
+	d.InstanceID = h.deliveryInstance(node, d.InstanceID)
 	p := &pending{id: newID("dlv_"), node: node, d: d, expires: time.Now().Add(ttl)}
 	h.mu.Lock()
 	key := instanceKey(node, d.InstanceID)
@@ -447,6 +457,10 @@ func (h *Hub) Handler() gin.HandlerFunc {
 }
 
 func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
+	// Naming the logical node is the legacy single-socket convention.
+	if instance == node {
+		instance = ""
+	}
 	l := &link{id: newID("lnk_"), node: node, instance: instance, conn: conn, done: make(chan struct{})}
 	defer close(l.done)
 	if err := l.send(Frame{T: TWelcome}, Welcome{LinkID: l.id, HeartbeatS: int(h.PingEvery.Seconds()), MaxFrame: MaxFrame}); err != nil {
@@ -496,9 +510,8 @@ func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
 		case THello:
 			var hello Hello
 			_ = json.Unmarshal(f.Body, &hello)
-			if hello.InstanceID != "" {
-				l.instance = hello.InstanceID
-			}
+			// The upgrade header opts into pooling. A legacy hello can also
+			// carry a boot ID and must keep the single socket for the node.
 			l.version = hello.Version
 			if len(hello.Accepts) > 0 {
 				l.accepts = map[string]bool{}
@@ -571,10 +584,10 @@ func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
 				status["instance_id"] = l.instance
 			}
 			body, _ = json.Marshal(status)
-			code, msg := h.reenter(http.MethodPost, "/api/v1/executions/"+url.PathEscape(f.Exec)+"/status", body)
+			code, msg := h.reenter(context.Background(), http.MethodPost, "/api/v1/executions/"+url.PathEscape(f.Exec)+"/status", body, l.instance)
 			_ = l.send(Frame{T: TOK, Seq: f.Seq, Exec: f.Exec}, OKBody{Code: code, Error: msg})
 		case TLog:
-			code, msg := h.reenter(http.MethodPost, "/api/v1/executions/"+url.PathEscape(f.Exec)+"/logs", f.Body)
+			code, msg := h.reenter(context.Background(), http.MethodPost, "/api/v1/executions/"+url.PathEscape(f.Exec)+"/logs", f.Body, "")
 			_ = l.send(Frame{T: TOK, Seq: f.Seq, Exec: f.Exec}, OKBody{Code: code, Error: msg})
 		default:
 			if h.Pipe == nil || !h.Pipe.frame(l, f) {
@@ -672,18 +685,20 @@ func (h *Hub) lease(l *link, inflight []string, score *int) (int, string) {
 		body["health_score"] = *score
 	}
 	raw, _ := json.Marshal(body)
-	return h.reenter(http.MethodPatch, "/api/v1/nodes/"+url.PathEscape(l.node)+"/status", raw)
+	return h.reenter(context.Background(), http.MethodPatch, "/api/v1/nodes/"+url.PathEscape(l.node)+"/status", raw, l.instance)
 }
 
-// reenter runs one up-frame through the control plane's own router as the
-// HTTP call it replaces, and answers that call's status and error.
-func (h *Hub) reenter(method, path string, body []byte) (int, string) {
+// reenter routes link frames and local expiry updates through the HTTP handlers.
+func (h *Hub) reenter(ctx context.Context, method, path string, body []byte, instance string) (int, string) {
 	if h.Router == nil {
 		return http.StatusServiceUnavailable, "no router"
 	}
-	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-AgentField-Source", "nodelink")
+	if instance != "" {
+		req.Header.Set("X-Agent-Instance-ID", instance)
+	}
 	if h.APIKey != "" {
 		req.Header.Set("X-API-Key", h.APIKey)
 	}
@@ -725,6 +740,7 @@ func linkAccepts(l *link, kind string) bool {
 }
 func (h *Hub) LiveInstanceFor(node, instance, kind string) bool {
 	h.init()
+	instance = h.deliveryInstance(node, instance)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if instance != "" {

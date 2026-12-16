@@ -130,7 +130,11 @@ type linkPeer struct {
 
 func (r *linkRig) dial(node string, accepts []string, serve func(nodelink.DeliverBody) *nodelink.Ack, instances ...string) *linkPeer {
 	r.t.Helper()
-	conn, _, err := websocket.DefaultDialer.Dial(r.ws+node+"/link", nil)
+	headers := http.Header{}
+	if len(instances) > 0 {
+		headers.Set("X-Agent-Instance-ID", instances[0])
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(r.ws+node+"/link", headers)
 	require.NoError(r.t, err)
 	p := &linkPeer{t: r.t, conn: conn, frames: make(chan nodelink.Frame, 256), serve: serve}
 	r.t.Cleanup(func() { _ = conn.Close() })

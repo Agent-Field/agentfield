@@ -77,27 +77,29 @@ func TestInstanceHandlersPersistPlacementRouteApprovalsAndDrainOneBoot(t *testin
 	g.POST("/nodes/:node_id/heartbeat", HeartbeatHandler(store, nil, nil, nil, nil))
 	g.PATCH("/nodes/:node_id/status", NodeStatusLeaseHandler(store, nil, nil, nil, time.Hour))
 	g.POST("/api/v1/executions/:execution_id/status", UpdateExecutionStatusHandler(store, services.NopPayloadStore{}, nil, time.Second))
-	request := func(method, path, body string) *httptest.ResponseRecorder {
+	request := func(method, path, body, instance string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Agent-Instance-ID", instance)
 		g.ServeHTTP(w, r)
 		return w
 	}
-	w := request(http.MethodPost, "/nodes/worker/shutdown", `{"instance_id":"boot-1","version":"1"}`)
+	w := request(http.MethodPost, "/nodes/worker/shutdown", `{"instance_id":"boot-1","version":"1"}`, "boot-1")
 	require.Equal(t, 202, w.Code, w.Body.String())
 	stillOnline, err := store.GetAgent(ctx, "worker")
 	require.NoError(t, err)
 	require.Equal(t, types.AgentStatusReady, stillOnline.LifecycleStatus)
-	w = request(http.MethodPost, "/nodes/worker/heartbeat", `{"instance_id":"boot-1","version":"1","phase":"draining"}`)
+	w = request(http.MethodPost, "/nodes/worker/heartbeat", `{"instance_id":"boot-1","version":"1","phase":"draining"}`, "boot-1")
 	require.Equal(t, 200, w.Code, w.Body.String())
-	w = request(http.MethodPost, "/nodes/worker/heartbeat", `{"instance_id":"unknown","version":"1","phase":"ready"}`)
+	w = request(http.MethodPost, "/nodes/worker/heartbeat", `{"instance_id":"unknown","version":"1","phase":"ready"}`, "unknown")
 	require.Equal(t, 409, w.Code)
 	require.Equal(t, "boot-2", prepare(nil).exec.InstanceID)
 	require.Equal(t, "boot-1", prepare(&a.exec.ExecutionID).exec.InstanceID, "draining build may create another child")
-	w = request(http.MethodPost, "/api/v1/executions/"+b.exec.ExecutionID+"/status", `{"instance_id":"boot-1","status":"succeeded"}`)
+	// A body-only callback must not bypass an existing pooled assignment.
+	w = request(http.MethodPost, "/api/v1/executions/"+b.exec.ExecutionID+"/status", `{"instance_id":"boot-1","status":"succeeded"}`, "")
 	require.Equal(t, 409, w.Code)
-	w = request(http.MethodPost, "/api/v1/executions/"+b.exec.ExecutionID+"/status", `{"instance_id":"boot-2","status":"succeeded"}`)
+	w = request(http.MethodPost, "/api/v1/executions/"+b.exec.ExecutionID+"/status", `{"instance_id":"boot-2","status":"succeeded"}`, "boot-2")
 	require.Equal(t, 200, w.Code, w.Body.String())
 	// Persisted leases/affinity work on a fresh hub, independently of node row InstanceID.
 	hub.Close()
@@ -237,7 +239,11 @@ func TestTwoInstanceBuildCallbacksReconnectCancelAndDrain(t *testing.T) {
 	g.POST("/nodes/:node_id/shutdown", NodeShutdownHandler(r.store, nil, nil))
 	request := func(path, body string) int {
 		w := httptest.NewRecorder()
-		g.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		if strings.HasSuffix(path, "/shutdown") {
+			req.Header.Set("X-Agent-Instance-ID", "boot-1")
+		}
+		g.ServeHTTP(w, req)
 		return w.Code
 	}
 	require.Equal(t, 200, request("/executions/"+a.exec.ExecutionID+"/cancel", `{}`))
@@ -273,4 +279,14 @@ func TestInstanceLossCannotBeUndoneByAConcurrentApproval(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, types.ExecutionStatusFailed, e.Status)
 	require.Equal(t, reason, *e.StatusReason)
+}
+
+func TestLegacyExecutionStatusWithBodyOnlyInstance(t *testing.T) {
+	store, ctx := setupTestStorage(t)
+	require.NoError(t, store.CreateExecutionRecord(ctx, &types.Execution{ExecutionID: "legacy", AgentNodeID: "worker", InstanceID: "old", Status: types.ExecutionStatusRunning}))
+	g := gin.New()
+	g.POST("/executions/:execution_id/status", UpdateExecutionStatusHandler(store, services.NopPayloadStore{}, nil, time.Second))
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/executions/legacy/status", strings.NewReader(`{"instance_id":"replacement","status":"succeeded"}`)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }

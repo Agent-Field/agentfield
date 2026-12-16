@@ -355,6 +355,73 @@ func TestObservabilityForwarder_TransformNodeEvent(t *testing.T) {
 	require.Equal(t, nodeEvent.Data, data["payload"])
 }
 
+// API contract:
+// Observability forwarder carries node_suspended and node_resumed events without filtering them out.
+func TestObservabilityForwarder_NodeSuspensionEventsForwarded(t *testing.T) {
+	store := newMockObservabilityStore()
+	forwarder := NewObservabilityForwarder(store, ObservabilityForwarderConfig{
+		QueueSize: 16,
+	}).(*observabilityForwarder)
+	forwarder.eventQueue = make(chan types.ObservabilityEvent, 16)
+	forwarder.webhookCfg = &types.ObservabilityWebhookConfig{
+		URL:     "https://example.com/webhook",
+		Enabled: true,
+	}
+	forwarder.ctx, forwarder.cancel = context.WithCancel(context.Background())
+	defer func() {
+		forwarder.cancel()
+		forwarder.wg.Wait()
+	}()
+
+	forwarder.wg.Add(1)
+	go forwarder.subscribeNodeEvents()
+
+	// Wait briefly until subscriber is attached.
+	require.Eventually(t, func() bool {
+		return events.GlobalNodeEventBus.GetSubscriberCount() > 0
+	}, time.Second, 10*time.Millisecond)
+
+	events.PublishNodeSuspended("node-obs-1", "maintenance", "alice")
+	events.PublishNodeResumed("node-obs-1", "all-clear", "bob")
+
+	readObs := func() types.ObservabilityEvent {
+		t.Helper()
+		select {
+		case ev := <-forwarder.eventQueue:
+			return ev
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for forwarded observability event")
+			return types.ObservabilityEvent{}
+		}
+	}
+
+	ev1 := readObs()
+	require.Equal(t, "node_suspended", ev1.EventType)
+	require.Equal(t, "node", ev1.EventSource)
+	d1, ok := ev1.Data.(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, "node-obs-1", d1["node_id"])
+	require.Equal(t, "maintenance", d1["reason"])
+	require.Equal(t, map[string]interface{}{
+		"node_id": "node-obs-1",
+		"reason":  "maintenance",
+		"actor":   "alice",
+	}, d1["payload"])
+
+	ev2 := readObs()
+	require.Equal(t, "node_resumed", ev2.EventType)
+	require.Equal(t, "node", ev2.EventSource)
+	d2, ok := ev2.Data.(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, "node-obs-1", d2["node_id"])
+	require.Equal(t, "all-clear", d2["reason"])
+	require.Equal(t, map[string]interface{}{
+		"node_id": "node-obs-1",
+		"reason":  "all-clear",
+		"actor":   "bob",
+	}, d2["payload"])
+}
+
 // Test event transformation - reasoner events
 func TestObservabilityForwarder_TransformReasonerEvent(t *testing.T) {
 	store := newMockObservabilityStore()

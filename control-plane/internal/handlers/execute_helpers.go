@@ -624,6 +624,9 @@ func renderExecutionPreconditionError(pe *executionPreconditionError) (gin.H, in
 		body["error"] = code
 		body["message"] = pe.Error()
 	}
+	if nodeID := pe.NodeID(); nodeID != "" {
+		body["node_id"] = nodeID
+	}
 	retryAfter := pe.retryAfter
 	if retryAfter <= 0 {
 		retryAfter = map[ErrorCategory]int{

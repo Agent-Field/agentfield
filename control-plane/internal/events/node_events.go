@@ -13,14 +13,14 @@ import (
 type NodeEventType string
 
 const (
-	NodeOnline           NodeEventType = "node_online"
-	NodeOffline          NodeEventType = "node_offline"
-	NodeRegistered       NodeEventType = "node_registered"
-	NodeStatusUpdated    NodeEventType = "node_status_changed"
-	NodeRemoved          NodeEventType = "node_removed"
-	NodeHealthChanged    NodeEventType = "node_health_changed"
-	NodesRefresh NodeEventType = "nodes_refresh"
-	NodeHeartbeat        NodeEventType = "node_heartbeat"
+	NodeOnline        NodeEventType = "node_online"
+	NodeOffline       NodeEventType = "node_offline"
+	NodeRegistered    NodeEventType = "node_registered"
+	NodeStatusUpdated NodeEventType = "node_status_changed"
+	NodeRemoved       NodeEventType = "node_removed"
+	NodeHealthChanged NodeEventType = "node_health_changed"
+	NodesRefresh      NodeEventType = "nodes_refresh"
+	NodeHeartbeat     NodeEventType = "node_heartbeat"
 
 	// New unified status events
 	NodeUnifiedStatusChanged NodeEventType = "node_unified_status_changed"
@@ -30,6 +30,10 @@ const (
 
 	// System state snapshot - periodic inventory of all agents and reasoners
 	SystemStateSnapshot NodeEventType = "system_state_snapshot"
+
+	// Administrative node suspension events
+	NodeSuspended NodeEventType = "node_suspended"
+	NodeResumed   NodeEventType = "node_resumed"
 )
 
 // NodeEvent represents a node state change event
@@ -484,6 +488,42 @@ func PublishSystemStateSnapshot(data interface{}) {
 	}
 
 	logger.Logger.Debug().Msg("[NodeEventBus] Publishing SystemStateSnapshot event")
+
+	GlobalNodeEventBus.Publish(event)
+}
+
+// PublishNodeSuspended publishes a node_suspended event with node_id, reason, and actor.
+func PublishNodeSuspended(nodeID, reason, actor string) {
+	event := NodeEvent{
+		Type:      NodeSuspended,
+		NodeID:    nodeID,
+		Status:    "suspended",
+		Timestamp: time.Now().UTC(),
+		Reason:    reason,
+		Data: map[string]interface{}{
+			"node_id": nodeID,
+			"reason":  reason,
+			"actor":   actor,
+		},
+	}
+
+	GlobalNodeEventBus.Publish(event)
+}
+
+// PublishNodeResumed publishes a node_resumed event with node_id, reason, and actor.
+func PublishNodeResumed(nodeID, reason, actor string) {
+	event := NodeEvent{
+		Type:      NodeResumed,
+		NodeID:    nodeID,
+		Status:    "resumed",
+		Timestamp: time.Now().UTC(),
+		Reason:    reason,
+		Data: map[string]interface{}{
+			"node_id": nodeID,
+			"reason":  reason,
+			"actor":   actor,
+		},
+	}
 
 	GlobalNodeEventBus.Publish(event)
 }

@@ -444,7 +444,7 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 
 		// Check if node with the same ID and version already exists
 		// Only a process that names itself in X-Agent-Instance-ID joins the node's
-		// instance pool. SDKs that put instance_id in the body alone (Python) keep the
+		// instance pool. SDKs that put instance_id in the body alone (older Python clients) keep the
 		// single-slot behaviour: no pool, restart orphan cleanup below.
 		pooledInstance := newNode.InstanceID != "" && c.GetHeader("X-Agent-Instance-ID") == newNode.InstanceID
 		unlockRegistration := func() {}

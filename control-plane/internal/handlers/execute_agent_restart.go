@@ -140,8 +140,13 @@ func (c *executionController) waitForDrainingAgent(ctx context.Context, observed
 			return observed, ensureAgentDispatchable(observed, nodeID)
 		case <-ticker.C:
 			agent, err := c.store.GetAgent(ctx, nodeID)
-			if err == nil && agent != nil && agentCameBack(agent, observed.InstanceID, observed.LastHeartbeat) && agent.LifecycleStatus != types.AgentStatusOffline {
-				return agent, nil
+			if err == nil && agent != nil {
+				if agent.Suspension != nil {
+					return agent, newAgentSuspendedError(nodeID)
+				}
+				if agentCameBack(agent, observed.InstanceID, observed.LastHeartbeat) && agent.LifecycleStatus != types.AgentStatusOffline {
+					return agent, nil
+				}
 			}
 		}
 	}
@@ -400,6 +405,10 @@ func (c *executionController) retryAfterAgentRestart(ctx context.Context, plan *
 		if err != nil || agent == nil {
 			continue
 		}
+		if agent.Suspension != nil {
+			c.clearExecutionAwaitingRestart(ctx, plan)
+			return nil, newAgentSuspendedError(plan.target.NodeID)
+		}
 		if !agentCameBack(agent, observedInstance, observedHeartbeat) {
 			// While we were waiting, the health checker (or another dispatch
 			// whose grace expired first) may have declared the node down.
@@ -425,6 +434,11 @@ func (c *executionController) retryAfterAgentRestart(ctx context.Context, plan *
 					return nil, fmt.Errorf("execution paused during agent restart and then cancelled or timed out: %w", resumeErr)
 				}
 			}
+		}
+
+		if suspErr := checkNodeSuspendedDirect(ctx, c.store, plan.target.NodeID); suspErr != nil {
+			c.clearExecutionAwaitingRestart(ctx, plan)
+			return nil, suspErr
 		}
 
 		plan.agent = agent

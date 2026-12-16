@@ -196,6 +196,21 @@ func (m *mockStatusStorage) UpdateAgentVersion(ctx context.Context, id string, v
 func (m *mockStatusStorage) UpdateAgentTrafficWeight(ctx context.Context, id string, version string, weight int) error {
 	return nil
 }
+func (m *mockStatusStorage) SuspendNode(ctx context.Context, nodeID, reason, actor string) (*types.SuspendedNode, bool, error) {
+	return nil, false, nil
+}
+func (m *mockStatusStorage) ResumeNode(ctx context.Context, nodeID string) (bool, error) {
+	return false, nil
+}
+func (m *mockStatusStorage) GetNodeSuspension(ctx context.Context, nodeID string) (*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (m *mockStatusStorage) ListSuspendedNodes(ctx context.Context) ([]*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (m *mockStatusStorage) GetAgentNodeIDByDID(ctx context.Context, did string) (string, error) {
+	return "", nil
+}
 func (m *mockStatusStorage) SetConfig(ctx context.Context, key string, value string, updatedBy string) error {
 	return nil
 }
