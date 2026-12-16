@@ -169,8 +169,25 @@ func NewSSRFSafeClient(timeout time.Duration) *http.Client {
 				}
 			}
 
-			// Connect to the first resolved IP to avoid TOCTOU with DNS rebinding.
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0], port))
+			// Connect to the validated IPs (never the hostname) to avoid TOCTOU
+			// with DNS rebinding. A name can resolve to an address family the
+			// target is not listening on (for example "localhost" resolving to
+			// ::1 before 127.0.0.1 on macOS), so fall through to the next
+			// validated address instead of failing on the first one.
+			var firstErr error
+			for _, ipStr := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipStr, port))
+				if err == nil {
+					return conn, nil
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			return nil, firstErr
 		},
 	}
 	return &http.Client{Timeout: timeout, Transport: transport}

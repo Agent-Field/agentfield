@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -34,6 +36,18 @@ func (f *forwarderStub) GetStatus() types.ObservabilityForwarderStatus {
 }
 func (f *forwarderStub) Redrive(context.Context) types.ObservabilityRedriveResponse {
 	return types.ObservabilityRedriveResponse{}
+}
+
+// TestMain keeps this package's server tests independent of the developer's
+// shell. storage.StorageFactory.CreateStorage lets AGENTFIELD_STORAGE_MODE
+// override the configured storage mode, and the tests here configure only the
+// local SQLite/Bolt backend, so a shell that exports the postgres mode (for
+// example one running a Postgres-backed control plane) made every
+// NewAgentFieldServer call fail with "failed to initialize postgres storage".
+func TestMain(m *testing.M) {
+	// The tests in this package configure the local SQLite/Bolt backend only.
+	_ = os.Setenv("AGENTFIELD_STORAGE_MODE", "local")
+	os.Exit(m.Run())
 }
 
 func TestNewAgentFieldServerCoversFallbacksAndOptionalServices(t *testing.T) {
@@ -130,6 +144,14 @@ func TestStartAndStopCoverAdditionalBranches(t *testing.T) {
 	cfg.Storage.Local.DatabasePath = filepath.Join(home, "server.db")
 	cfg.Storage.Local.KVStorePath = filepath.Join(home, "server.bolt")
 
+	// The admin gRPC port defaults to the HTTP port + 100 (8180), which another
+	// process on a developer machine may already hold; reserve a free port so
+	// the Start error below comes from the HTTP listener, as on CI.
+	adminListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = adminListener.Close() })
+	t.Setenv("AGENTFIELD_ADMIN_GRPC_PORT", strconv.Itoa(adminListener.Addr().(*net.TCPAddr).Port))
+	_ = adminListener.Close()
 	t.Setenv("AGENTFIELD_HOME", home)
 	t.Setenv("AGENTFIELD_CONFIG_SOURCE", "")
 
