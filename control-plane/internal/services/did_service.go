@@ -1137,6 +1137,11 @@ func (s *DIDService) ListAllAgentDIDs() ([]string, error) {
 // It is idempotent: if the agent already has a DID in the registry, it returns
 // the existing identity without mutating storage. Otherwise it derives and
 // stores a DID using the supplied reasoners and skills.
+//
+// The common case (the identity already exists) is served by a lock-free
+// read, so callers that merely need an existing DID never queue behind an
+// allocation in progress. A quarantined identity is refused exactly as
+// RegisterAgent refuses it, never returned as healthy.
 func (s *DIDService) EnsureAgentDID(ctx context.Context, nodeID string, reasoners []types.ReasonerDefinition, skills []types.SkillDefinition) (*types.AgentDIDInfo, error) {
 	if s == nil || !s.config.Enabled {
 		return nil, fmt.Errorf("DID system is disabled")
@@ -1148,11 +1153,24 @@ func (s *DIDService) EnsureAgentDID(ctx context.Context, nodeID string, reasoner
 		ctx = context.Background()
 	}
 
+	// Lock-free fast path: an existing usable identity needs no allocation.
+	if existing, err := s.getExistingAgentDID(ctx, nodeID); err == nil && existing != nil && existing.DID != "" {
+		if reason := s.quarantinedIdentityReason(existing); reason != "" {
+			return nil, errors.New(quarantinedAgentError(nodeID, reason))
+		}
+		return existing, nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Re-read under the lock: another caller may have issued the identity
+	// between the lock-free read and acquiring the lock.
 	existing, err := s.getExistingAgentDID(ctx, nodeID)
 	if err == nil && existing != nil && existing.DID != "" {
+		if reason := s.quarantinedIdentityReason(existing); reason != "" {
+			return nil, errors.New(quarantinedAgentError(nodeID, reason))
+		}
 		return existing, nil
 	}
 	if err != nil && err.Error() != fmt.Sprintf("agent not found: %s", nodeID) {
@@ -1197,10 +1215,18 @@ func (s *DIDService) BackfillExistingNodes(ctx context.Context, storageProvider 
 
 	logger.Logger.Debug().Msg("🔍 Starting DID backfill for existing nodes...")
 
+	// Every failure before a node is processed is logged here exactly once:
+	// the caller (server startup) discards the returned error so that it is
+	// not logged a second time.
+	fail := func(err error) error {
+		logger.Logger.Warn().Err(err).Msg("DID backfill did not run")
+		return err
+	}
+
 	// Get all registered nodes
 	nodes, err := storageProvider.ListAgents(ctx, types.AgentFilters{})
 	if err != nil {
-		return fmt.Errorf("failed to list agents: %w", err)
+		return fail(fmt.Errorf("failed to list agents: %w", err))
 	}
 
 	if len(nodes) == 0 {
@@ -1210,19 +1236,19 @@ func (s *DIDService) BackfillExistingNodes(ctx context.Context, storageProvider 
 
 	// Validate af server registry exists
 	if err := s.validateAgentFieldServerRegistry(); err != nil {
-		return fmt.Errorf("af server registry validation failed: %w", err)
+		return fail(fmt.Errorf("af server registry validation failed: %w", err))
 	}
 
 	// Get af server ID dynamically
 	agentfieldServerID, err := s.getAgentFieldServerID()
 	if err != nil {
-		return fmt.Errorf("failed to get af server ID: %w", err)
+		return fail(fmt.Errorf("failed to get af server ID: %w", err))
 	}
 
 	// Get current DID registry using dynamic ID
 	registry, err := s.GetRegistry(agentfieldServerID)
 	if err != nil {
-		return fmt.Errorf("failed to get DID registry: %w", err)
+		return fail(fmt.Errorf("failed to get DID registry: %w", err))
 	}
 
 	backfillCount := 0
@@ -1237,9 +1263,19 @@ func (s *DIDService) BackfillExistingNodes(ctx context.Context, storageProvider 
 			}
 		}
 
+		// A node that already has a DID needs nothing from EnsureAgentDID unless
+		// a did:web service is attached, in which case the identity is still
+		// read so its document can be ensured below.
+		if hadDID && s.didWebService == nil {
+			skippedCount++
+			continue
+		}
+
 		agentDIDInfo, err := s.EnsureAgentDID(ctx, node.ID, node.Reasoners, node.Skills)
 		if err != nil {
 			errorCount++
+			// The only place a per-node backfill failure is logged; the
+			// summary below is the only other, so each failure is logged once.
 			logger.Logger.Warn().
 				Err(err).
 				Str("node_id", node.ID).

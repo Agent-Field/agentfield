@@ -384,9 +384,11 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 		// Backfill existing nodes with DIDs and did:web documents
 		fmt.Println("🔄 Starting DID backfill for existing nodes...")
 		ctx := context.Background()
-		if err := didService.BackfillExistingNodes(ctx, storageProvider); err != nil {
-			logger.Logger.Warn().Err(err).Msg("DID backfill completed with errors")
-		}
+		// BackfillExistingNodes logs every failure itself exactly once: each
+		// failed node, a summary with the error count, and an early failure
+		// before any node is processed. The error is discarded here so it is
+		// not logged a second time; startup continues either way.
+		_ = didService.BackfillExistingNodes(ctx, storageProvider)
 
 		fmt.Println("✅ DID and VC services initialized successfully!")
 	} else {

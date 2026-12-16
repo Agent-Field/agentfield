@@ -12,7 +12,9 @@ Verifiable Credentials provide:
 
 ## Prerequisites
 
-1. **Control Plane Running** with DID enabled:
+1. **Control Plane Running** with DID enabled (the default for `af server` and
+   `agentfield-server`; nothing to set unless you opted out). The example relies on
+   these two settings, shown with their default values:
    ```yaml
    # agentfield.yaml
    features:
@@ -21,10 +23,15 @@ Verifiable Credentials provide:
        vc_requirements:
          persist_execution_vc: true
    ```
+   To check, `curl http://localhost:8080/api/ui/v1/config | jq '.features.did'` should
+   show `enabled: true`.
 
-2. **Keystore Directory** exists on control plane:
+2. **Keystore Directory** exists on the control plane. The server creates it under the
+   AgentField home on startup (`$AGENTFIELD_HOME/data/keys`, or `~/.agentfield/data/keys`
+   when `AGENTFIELD_HOME` is unset); create it yourself only if you run the control
+   plane as a different user:
    ```bash
-   mkdir -p ./data/keys
+   mkdir -p "${AGENTFIELD_HOME:-$HOME/.agentfield}/data/keys"
    ```
 
 ## Quick Start
@@ -260,9 +267,9 @@ Each generated VC follows W3C Verifiable Credentials format:
    curl http://localhost:8080/api/ui/v1/config | jq '.features.did'
    ```
 
-3. **Check keystore:**
+3. **Check keystore** (the directory the control plane created under the AgentField home):
    ```bash
-   ls -la ./data/keys
+   ls -la "${AGENTFIELD_HOME:-$HOME/.agentfield}/data/keys"
    ```
 
 ### VC Generated But Verification Fails

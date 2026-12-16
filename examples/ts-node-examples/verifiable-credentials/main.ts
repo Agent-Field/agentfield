@@ -16,8 +16,10 @@ import { reasonersRouter } from './reasoners.js';
  * - Can be verified independently for compliance/audit
  *
  * Prerequisites:
- * 1. Control plane running with DID enabled (features.did.enabled: true)
- * 2. Keystore directory exists (./data/keys on control plane)
+ * 1. Control plane running with DID enabled (features.did.enabled: true; this is
+ *    the default for af server and agentfield-server)
+ * 2. Keystore directory exists on the control plane ($AGENTFIELD_HOME/data/keys, or
+ *    ~/.agentfield/data/keys when AGENTFIELD_HOME is unset; the server creates it)
  *
  * Usage:
  *   pnpm dev:vc

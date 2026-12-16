@@ -81,7 +81,7 @@ func loadServerConfig(cmd *cobra.Command) (*config.Config, error) {
 			cfg.Features.DID.Enabled = true
 			cfg.Features.DID.VCRequirements.RequireVCForExecution = true
 			cfg.Features.DID.VCRequirements.PersistExecutionVC = true
-			config.ApplyDefaults(cfg)
+			config.ApplyDIDDefaults(cfg)
 		}
 	}
 	return cfg, nil

@@ -745,7 +745,6 @@ func BindDIDEnvVars(v *viper.Viper) {
 		{"features.did.key_algorithm", "AGENTFIELD_FEATURES_DID_KEY_ALGORITHM"},
 		{"features.did.derivation_method", "AGENTFIELD_FEATURES_DID_DERIVATION_METHOD"},
 		{"features.did.key_rotation_days", "AGENTFIELD_FEATURES_DID_KEY_ROTATION_DAYS"},
-		{"features.did.server_id", "AGENTFIELD_FEATURES_DID_SERVER_ID"},
 		{"features.did.vc_requirements.require_vc_registration", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_REGISTRATION"},
 		{"features.did.vc_requirements.require_vc_execution", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_EXECUTION"},
 		{"features.did.vc_requirements.require_vc_cross_agent", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_CROSS_AGENT"},
@@ -931,6 +930,18 @@ func ApplyDefaults(cfg *Config) {
 	}
 	if cfg.Logging.Level == "" {
 		cfg.Logging.Level = "info"
+	}
+	applyDIDDefaults(&cfg.Features.DID)
+}
+
+// ApplyDIDDefaults fills only the DID / VC-requirement / keystore defaults,
+// leaving every other field of cfg untouched. Callers that have already
+// settled the rest of their configuration (the --vc-execution flag branches
+// of the server entry points) use it instead of ApplyDefaults so that an
+// explicit zero or false elsewhere in the config is not reset. It is nil-safe.
+func ApplyDIDDefaults(cfg *Config) {
+	if cfg == nil {
+		return
 	}
 	applyDIDDefaults(&cfg.Features.DID)
 }
@@ -1293,9 +1304,6 @@ func ApplyEnvOverrides(cfg *Config) {
 		cfg.Features.DID.DerivationMethod = val
 	}
 	applyIntEnv("AGENTFIELD_FEATURES_DID_KEY_ROTATION_DAYS", &cfg.Features.DID.KeyRotationDays)
-	if val := os.Getenv("AGENTFIELD_FEATURES_DID_SERVER_ID"); val != "" {
-		cfg.Features.DID.ServerID = val
-	}
 	if applyBoolEnv("AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_REGISTRATION", &cfg.Features.DID.VCRequirements.RequireVCForRegistration) {
 		cfg.Features.DID.VCRequirements.requireVCForRegistrationSet = true
 	}

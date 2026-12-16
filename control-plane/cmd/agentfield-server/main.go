@@ -186,7 +186,7 @@ func runServer(cmd *cobra.Command, args []string) {
 				cfg.Features.DID.Enabled = true
 				cfg.Features.DID.VCRequirements.RequireVCForExecution = true
 				cfg.Features.DID.VCRequirements.PersistExecutionVC = true
-				config.ApplyDefaults(cfg)
+				config.ApplyDIDDefaults(cfg)
 				fmt.Println("✅ Execution VC generation enabled via --vc-execution flag")
 			}
 		}

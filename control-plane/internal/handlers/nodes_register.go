@@ -635,49 +635,6 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			reapCreatedBefore = time.Now().UTC()
 		}
 
-		// Ensure the node gets a DID BEFORE persisting the node row, so a DID
-		// registration failure never leaves an orphan DID-less node in storage.
-		var agentDID string
-		if didService != nil {
-			didReq := &types.DIDRegistrationRequest{
-				AgentNodeID: newNode.ID,
-				Reasoners:   newNode.Reasoners,
-				Skills:      newNode.Skills,
-			}
-
-			didResponse, err := didService.RegisterAgent(didReq)
-			if err != nil {
-				logger.Logger.Error().Err(err).Msgf("❌ DID registration failed for node %s", newNode.ID)
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"success": false,
-					"error":   "DID registration failed",
-					"details": fmt.Sprintf("Failed to register node %s with DID system: %v", newNode.ID, err),
-				})
-				return
-			}
-
-			if didResponse == nil || !didResponse.Success {
-				errMsg := "unknown error"
-				if didResponse != nil && didResponse.Error != "" {
-					errMsg = didResponse.Error
-				}
-				logger.Logger.Error().Msgf("❌ DID registration unsuccessful for node %s: %s", newNode.ID, errMsg)
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"success": false,
-					"error":   "DID registration unsuccessful",
-					"details": fmt.Sprintf("DID registration failed for node %s: %s", newNode.ID, errMsg),
-				})
-				return
-			}
-
-			agentDID = didResponse.IdentityPackage.AgentDID.DID
-			if isReRegistration {
-				logger.Logger.Debug().Msgf("✅ Node %s re-registered with DID service: %s", newNode.ID, didResponse.Message)
-			} else {
-				logger.Logger.Debug().Msgf("✅ Node %s registered with DID: %s", newNode.ID, agentDID)
-			}
-		}
-
 		// Store the new node
 		if err := storageProvider.RegisterAgent(ctx, &newNode); err != nil {
 			logger.Logger.Error().Err(err).Msg("❌ Storage error")
@@ -751,6 +708,49 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		}
 
 		logger.Logger.Debug().Msgf("✅ Successfully registered node: %s", newNode.ID)
+
+		// Enhanced DID registration integration
+		// The enhanced DID service handles all scenarios automatically (new, re-registration, partial updates)
+		var agentDID string
+		if didService != nil {
+			didReq := &types.DIDRegistrationRequest{
+				AgentNodeID: newNode.ID,
+				Reasoners:   newNode.Reasoners,
+				Skills:      newNode.Skills,
+			}
+
+			didResponse, err := didService.RegisterAgent(didReq)
+			if err != nil {
+				logger.Logger.Error().Err(err).Msgf("❌ DID registration failed for node %s", newNode.ID)
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"success": false,
+					"error":   "DID registration failed",
+					"details": fmt.Sprintf("Failed to register node %s with DID system: %v", newNode.ID, err),
+				})
+				return
+			}
+
+			if didResponse == nil || !didResponse.Success {
+				errMsg := "unknown error"
+				if didResponse != nil && didResponse.Error != "" {
+					errMsg = didResponse.Error
+				}
+				logger.Logger.Error().Msgf("❌ DID registration unsuccessful for node %s: %s", newNode.ID, errMsg)
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"success": false,
+					"error":   "DID registration unsuccessful",
+					"details": fmt.Sprintf("DID registration failed for node %s: %s", newNode.ID, errMsg),
+				})
+				return
+			}
+
+			agentDID = didResponse.IdentityPackage.AgentDID.DID
+			if isReRegistration {
+				logger.Logger.Debug().Msgf("✅ Node %s re-registered with DID service: %s", newNode.ID, didResponse.Message)
+			} else {
+				logger.Logger.Debug().Msgf("✅ Node %s registered with DID: %s", newNode.ID, agentDID)
+			}
+		}
 
 		// Create DID:web document so the DID auth middleware can verify this agent.
 		// This is non-fatal — DID:key registration above is the critical path.

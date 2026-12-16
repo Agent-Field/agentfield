@@ -114,3 +114,53 @@ func TestLoadConfig_DIDEnvVars(t *testing.T) {
 		require.True(t, cfg.Features.DID.VCRequirements.RequireVCForExecution)
 	})
 }
+
+// ApplyDIDDefaults must fill only the DID block: a caller that has already
+// decided the rest of its configuration (the --vc-execution flag branches of
+// both server entry points) must not have unrelated zero values rewritten the
+// way ApplyDefaults would rewrite them.
+func TestApplyDIDDefaults_FillsOnlyDIDBlock(t *testing.T) {
+	cfg := &Config{}
+	cfg.AgentField.ExecutionQueue.AgentCallTimeout = 0
+
+	ApplyDIDDefaults(cfg)
+
+	require.Zero(t, cfg.AgentField.ExecutionQueue.AgentCallTimeout,
+		"an explicit agent_call_timeout of 0 must be kept, not reset to the default")
+	require.Empty(t, cfg.Logging.Level, "non-DID defaults must not be applied")
+	require.Nil(t, cfg.AgentField.NodeHealth.AgentOrphanReapEnabled, "non-DID defaults must not be applied")
+
+	require.True(t, cfg.Features.DID.Enabled)
+	require.Equal(t, "did:key", cfg.Features.DID.Method)
+	require.Equal(t, "Ed25519", cfg.Features.DID.KeyAlgorithm)
+	require.Equal(t, "BIP32", cfg.Features.DID.DerivationMethod)
+	require.Equal(t, 90, cfg.Features.DID.KeyRotationDays)
+	require.Equal(t, "local", cfg.Features.DID.Keystore.Type)
+	require.Equal(t, "./data/keys", cfg.Features.DID.Keystore.Path)
+	require.Equal(t, "AES-256-GCM", cfg.Features.DID.Keystore.Encryption)
+	require.True(t, cfg.Features.DID.Keystore.BackupEnabled)
+	require.Equal(t, "24h", cfg.Features.DID.Keystore.BackupInterval)
+	require.True(t, cfg.Features.DID.VCRequirements.RequireVCForRegistration)
+	require.True(t, cfg.Features.DID.VCRequirements.RequireVCForExecution)
+	require.True(t, cfg.Features.DID.VCRequirements.RequireVCForCrossAgent)
+	require.True(t, cfg.Features.DID.VCRequirements.HashSensitiveData)
+	require.True(t, cfg.Features.DID.VCRequirements.PersistExecutionVC)
+}
+
+func TestApplyDIDDefaults_ExplicitlyDisabledStaysOff(t *testing.T) {
+	cfg := &Config{}
+	cfg.Features.DID.enabledSet = true
+	cfg.Features.DID.Enabled = false
+
+	ApplyDIDDefaults(cfg)
+
+	require.False(t, cfg.Features.DID.Enabled, "an explicit enabled: false must stay off")
+	require.Empty(t, cfg.Features.DID.Method, "sub-defaults must not be filled for a disabled DID block")
+	require.Empty(t, cfg.Features.DID.Keystore.Path)
+	require.False(t, cfg.Features.DID.VCRequirements.RequireVCForExecution)
+	require.False(t, cfg.Features.DID.VCRequirements.PersistExecutionVC)
+}
+
+func TestApplyDIDDefaults_NilSafe(t *testing.T) {
+	require.NotPanics(t, func() { ApplyDIDDefaults(nil) })
+}

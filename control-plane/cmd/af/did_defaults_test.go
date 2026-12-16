@@ -92,3 +92,23 @@ func TestAFServer_NoVCExecutionFlag(t *testing.T) {
 	require.False(t, cfg.Features.DID.VCRequirements.RequireVCForExecution)
 	require.False(t, cfg.Features.DID.VCRequirements.PersistExecutionVC)
 }
+
+// --vc-execution re-apply must touch only the DID block: a value that
+// ApplyDefaults would reset (an explicit agent call timeout of 0) is kept.
+func TestAFServer_VCExecutionFlagKeepsNonDIDValues(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	t.Setenv("AGENTFIELD_HOME", t.TempDir())
+	t.Setenv("AGENTFIELD_CONFIG_FILE", "")
+	t.Setenv("AGENTFIELD_AGENT_CALL_TIMEOUT", "0")
+
+	cmd := serverCommandWithConfig(t, "agentfield:\n  port: 8080\n", "--vc-execution")
+	cfg, err := loadServerConfig(cmd)
+	require.NoError(t, err)
+
+	require.Zero(t, cfg.AgentField.ExecutionQueue.AgentCallTimeout,
+		"--vc-execution must not reset the agent call timeout to the default")
+	require.True(t, cfg.Features.DID.Enabled)
+	require.True(t, cfg.Features.DID.VCRequirements.RequireVCForExecution)
+	require.True(t, cfg.Features.DID.VCRequirements.PersistExecutionVC)
+}
