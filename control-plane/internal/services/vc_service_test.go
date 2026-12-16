@@ -1420,7 +1420,47 @@ func TestVCService_VerifyWorkflowVCComprehensive_NoVCs(t *testing.T) {
 	result, err := vcService.VerifyWorkflowVCComprehensive("workflow-nonexistent")
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	// Should handle gracefully when workflow has no VCs
+	require.False(t, result.Valid)
+	require.Equal(t, 0.0, result.OverallScore)
+	require.Equal(t, 0.0, result.SecurityAnalysis.SecurityScore)
+	require.False(t, result.IntegrityChecks.MetadataConsistency)
+	require.False(t, result.SecurityAnalysis.KeyValidation)
+	require.False(t, result.ComplianceChecks.W3CCompliance)
+	require.Len(t, result.CriticalIssues, 1)
+	require.Equal(t, VerificationIssue{
+		Type:        "no_vcs_found",
+		Severity:    "critical",
+		Description: "No verifiable credentials found for this workflow",
+	}, result.CriticalIssues[0])
+}
+
+func TestVCService_VerifyWorkflowVCComprehensive_SingleComponentVCValid(t *testing.T) {
+	vcService, didService, _, _ := setupVCTestEnvironment(t)
+
+	regResp, err := didService.RegisterAgent(&types.DIDRegistrationRequest{
+		AgentNodeID: "agent-single-vc",
+		Reasoners:   []types.ReasonerDefinition{{ID: "reasoner-1"}},
+	})
+	require.NoError(t, err)
+
+	execCtx := &types.ExecutionContext{
+		ExecutionID:  "exec-single-1",
+		WorkflowID:   "workflow-single-vc",
+		SessionID:    "session-single-1",
+		CallerDID:    regResp.IdentityPackage.ReasonerDIDs["reasoner-1"].DID,
+		AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
+		Timestamp:    time.Now(),
+	}
+
+	_, err = vcService.GenerateExecutionVC(execCtx, []byte(`{"input":"a"}`), []byte(`{"output":"b"}`), "succeeded", nil, 15)
+	require.NoError(t, err)
+
+	result, err := vcService.VerifyWorkflowVCComprehensive("workflow-single-vc")
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.True(t, result.Valid)
+	require.Empty(t, result.CriticalIssues)
+	require.Greater(t, result.OverallScore, 0.0)
 }
 
 func TestVCService_DetermineWorkflowStatus(t *testing.T) {

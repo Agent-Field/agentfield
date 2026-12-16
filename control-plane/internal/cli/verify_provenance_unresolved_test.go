@@ -9,12 +9,27 @@ import (
 )
 
 func TestVerifyProvenanceJSON_UnresolvedDIDsFailVerification(t *testing.T) {
+	execVC, _, resolution := signedExecutionVC(t, "did:key:issuer")
+	jwkBytes, err := json.Marshal(resolution.PublicKeyJWK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := map[string]types.DIDResolutionEntry{
+		"did:key:issuer": {
+			Method:       resolution.Method,
+			PublicKeyJWK: jwkBytes,
+			ResolvedFrom: "bundled",
+			ResolvedAt:   "2026-01-01T00:00:00Z",
+		},
+	}
+
 	chain := types.WorkflowVCChainResponse{
-		WorkflowID:     "wf-unresolved",
-		ComponentVCs:   []types.ExecutionVC{},
-		WorkflowVC:     types.WorkflowVC{WorkflowID: "wf-unresolved"},
-		Status:         "completed",
-		UnresolvedDIDs: []string{"did:web:example.com:agents:gone"},
+		WorkflowID:          "wf-unresolved",
+		ComponentVCs:        []types.ExecutionVC{execVC},
+		WorkflowVC:          types.WorkflowVC{WorkflowID: "wf-unresolved"},
+		Status:              "completed",
+		DIDResolutionBundle: bundle,
+		UnresolvedDIDs:      []string{"did:web:example.com:agents:gone"},
 	}
 	raw, err := json.Marshal(chain)
 	if err != nil {
@@ -54,11 +69,38 @@ func TestVerifyProvenanceJSON_UnresolvedDIDsFailVerification(t *testing.T) {
 		t.Fatalf("expected no unresolved DID warning, got %v", res.UnresolvedDIDs)
 	}
 	if !res.Valid {
-		t.Fatalf("expected empty verifiable chain to be valid, got %+v", res.Comprehensive.CriticalIssues)
+		t.Fatalf("expected verifiable chain to be valid, got %+v", res.Comprehensive.CriticalIssues)
 	}
 }
 
 func TestC8F8VerifiabilityCompatibility(t *testing.T) {
+	execVC, _, resolution := signedExecutionVC(t, "did:key:issuer")
+	jwkBytes, err := json.Marshal(resolution.PublicKeyJWK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseChain := EnhancedVCChain{
+		WorkflowID:     "wf",
+		WorkflowStatus: "completed",
+		ExecutionVCs:   []types.ExecutionVC{execVC},
+		ComponentVCs:   []types.ExecutionVC{execVC},
+		WorkflowVC:     types.WorkflowVC{WorkflowID: "wf"},
+		DIDResolutionBundle: map[string]DIDResolutionInfo{
+			"did:key:issuer": {
+				DID:          "did:key:issuer",
+				Method:       resolution.Method,
+				PublicKeyJWK: map[string]interface{}{"x": resolution.PublicKeyJWK["x"]},
+				ResolvedFrom: "bundled",
+			},
+		},
+	}
+	_ = jwkBytes
+	baseJSON, err := json.Marshal(baseChain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basePrefix := strings.TrimSuffix(string(baseJSON), "}")
+
 	for _, tc := range []struct {
 		name, fields string
 		valid        bool
@@ -70,7 +112,7 @@ func TestC8F8VerifiabilityCompatibility(t *testing.T) {
 		{"whitespace required issuer", `,"unresolved_dids":[" "]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := `{"workflow_id":"wf","component_vcs":[],"workflow_vc":{"workflow_id":"wf"},"status":"completed"` + tc.fields + `}`
+			raw := basePrefix + tc.fields + `}`
 			result := VerifyProvenanceJSON([]byte(raw), VerifyOptions{})
 			if result.Valid != tc.valid {
 				t.Fatalf("valid=%v want=%v: %+v", result.Valid, tc.valid, result.Comprehensive)

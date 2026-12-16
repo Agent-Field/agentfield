@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -838,6 +839,23 @@ func (s *VCService) VerifyWorkflowVCComprehensive(workflowID string) (*Comprehen
 		}, nil
 	}
 
+	if len(vcChain.ComponentVCs) == 0 && !hasVCDocument(vcChain.WorkflowVC.VCDocument) {
+		return &ComprehensiveVCVerificationResult{
+			Valid:        false,
+			OverallScore: 0,
+			CriticalIssues: []VerificationIssue{{
+				Type:        "no_vcs_found",
+				Severity:    "critical",
+				Description: "No verifiable credentials found for this workflow",
+			}},
+			Warnings:              []VerificationIssue{},
+			IntegrityChecks:       IntegrityCheckResults{Issues: []VerificationIssue{}},
+			SecurityAnalysis:      SecurityAnalysis{TamperEvidence: []string{}, Issues: []VerificationIssue{}},
+			ComplianceChecks:      ComplianceChecks{Issues: []VerificationIssue{}},
+			VerificationTimestamp: time.Now().UTC().Format(time.RFC3339),
+		}, nil
+	}
+
 	result := &ComprehensiveVCVerificationResult{
 		VerificationTimestamp: time.Now().UTC().Format(time.RFC3339),
 		CriticalIssues:        []VerificationIssue{},
@@ -1079,4 +1097,9 @@ func (s *VCService) checkWorkflowVCCompliance(vcDoc *types.WorkflowVCDocument) b
 		}
 	}
 	return true
+}
+
+func hasVCDocument(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && string(trimmed) != "null"
 }
