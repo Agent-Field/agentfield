@@ -23,6 +23,9 @@ type Handlers struct {
 	accessPolicyService *services.AccessPolicyService
 	tagApprovalService  *services.TagApprovalService
 	didService          *services.DIDService
+	// defaultDeny is the permission middleware setting for unmatched calls;
+	// the dry-run endpoint reports it so proxied results match enforcement.
+	defaultDeny bool
 }
 
 // NewHandlers creates connector handlers with injected dependencies.
@@ -33,6 +36,7 @@ func NewHandlers(
 	accessPolicyService *services.AccessPolicyService,
 	tagApprovalService *services.TagApprovalService,
 	didService *services.DIDService,
+	defaultDeny bool,
 ) *Handlers {
 	return &Handlers{
 		connectorConfig:     cfg,
@@ -41,6 +45,7 @@ func NewHandlers(
 		accessPolicyService: accessPolicyService,
 		tagApprovalService:  tagApprovalService,
 		didService:          didService,
+		defaultDeny:         defaultDeny,
 	}
 }
 
@@ -85,7 +90,7 @@ func (h *Handlers) RegisterRoutes(group gin.IRouter) {
 	if h.accessPolicyService != nil {
 		policyGroup := group.Group("")
 		policyGroup.Use(middleware.ConnectorCapabilityCheck("policy_management", caps))
-		policyHandlers := admin.NewAccessPolicyHandlers(h.accessPolicyService)
+		policyHandlers := admin.NewAccessPolicyHandlers(h.accessPolicyService, h.defaultDeny)
 		policyHandlers.RegisterRoutes(policyGroup)
 	}
 

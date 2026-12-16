@@ -190,3 +190,30 @@ func AdminTokenAuth(adminToken string) gin.HandlerFunc {
 		c.Next()
 	}
 }
+
+// RequireAdminToken enforces that a dedicated admin token is configured and
+// matches the X-Admin-Token header. Unlike AdminTokenAuth, an empty adminToken
+// fails closed with 403 {"error":"admin_token_required"} instead of falling
+// back to the global API key.
+func RequireAdminToken(adminToken string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if adminToken == "" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error":   "admin_token_required",
+				"message": "an admin token must be configured for this operation",
+			})
+			return
+		}
+
+		token := c.GetHeader("X-Admin-Token")
+		if subtle.ConstantTimeCompare([]byte(token), []byte(adminToken)) != 1 {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error":   "forbidden",
+				"message": "admin token required for this operation (use X-Admin-Token header)",
+			})
+			return
+		}
+
+		c.Next()
+	}
+}

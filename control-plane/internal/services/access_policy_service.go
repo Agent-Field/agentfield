@@ -44,13 +44,7 @@ func (s *AccessPolicyService) Initialize(ctx context.Context) error {
 		return fmt.Errorf("failed to load access policies: %w", err)
 	}
 
-	// Sort by priority descending (highest first), stable to ensure deterministic ordering
-	sort.SliceStable(policies, func(i, j int) bool {
-		if policies[i].Priority != policies[j].Priority {
-			return policies[i].Priority > policies[j].Priority
-		}
-		return policies[i].ID < policies[j].ID // tie-break by ID for determinism
-	})
+	sortAccessPolicies(policies)
 
 	s.mu.Lock()
 	s.policies = policies
@@ -63,17 +57,31 @@ func (s *AccessPolicyService) Initialize(ctx context.Context) error {
 	return nil
 }
 
-// EvaluateAccess evaluates access policies for a cross-agent call.
+// EvaluateAccess evaluates the loaded access policies for a cross-agent call.
 // Returns a PolicyEvaluationResult indicating whether access is allowed, denied, or no policy matched.
 func (s *AccessPolicyService) EvaluateAccess(
 	callerTags, targetTags []string,
 	functionName string,
 	inputParams map[string]any,
 ) *types.PolicyEvaluationResult {
-	s.mu.RLock()
-	policies := s.policies
-	s.mu.RUnlock()
+	return EvaluatePolicies(s.CurrentPolicies(), callerTags, targetTags, functionName, inputParams)
+}
 
+// CurrentPolicies returns the loaded policy set in evaluation order (highest
+// priority first). Initialize replaces the slice rather than mutating it, so
+// callers may hold the returned slice while evaluating.
+func (s *AccessPolicyService) CurrentPolicies() []*types.AccessPolicy {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.policies
+}
+
+// EvaluatePolicies is the pure, first-match-wins evaluation shared by the live
+// permission check and the admin dry-run endpoint. policies must already be in
+// evaluation order (see sortAccessPolicies); nothing passed in is modified.
+// It reports which policy matched and why, but has no opinion about unmatched
+// calls — callers decide what an unmatched call means (default_deny).
+func EvaluatePolicies(policies []*types.AccessPolicy, callerTags, targetTags []string, functionName string, inputParams map[string]any) *types.PolicyEvaluationResult {
 	// Normalize tags for comparison
 	normalizedCallerTags := normalizeTags(callerTags)
 	normalizedTargetTags := normalizeTags(targetTags)
@@ -163,9 +171,94 @@ func (s *AccessPolicyService) EvaluateAccess(
 	}
 }
 
+// PoliciesFromDrafts turns draft policies into the AccessPolicy values a dry
+// run evaluates. Drafts get synthetic negative IDs (-1, -2, ... in the given
+// order), pass the same validation a create request does, and come back in
+// evaluation order so EvaluatePolicies treats them exactly like the stored set.
+// Ordering is priority descending with a stable sort: like stored policies,
+// where the lowest id (= earliest created) wins a tie, the FIRST listed draft
+// wins a tie on equal priority.
+func PoliciesFromDrafts(drafts []types.AccessPolicyDraft) ([]*types.AccessPolicy, error) {
+	policies := make([]*types.AccessPolicy, 0, len(drafts))
+	for i, draft := range drafts {
+		if err := validatePolicyDraft(&draft); err != nil {
+			return nil, fmt.Errorf("draft policy %d: %w", i, err)
+		}
+		req := types.AccessPolicyRequest{
+			Name:           draft.Name,
+			CallerTags:     draft.CallerTags,
+			TargetTags:     draft.TargetTags,
+			AllowFunctions: draft.AllowFunctions,
+			DenyFunctions:  draft.DenyFunctions,
+			Constraints:    draft.Constraints,
+			Action:         draft.Action,
+			Priority:       draft.Priority,
+			Description:    draft.Description,
+		}
+		if err := validatePolicyRequest(&req); err != nil {
+			return nil, fmt.Errorf("draft policy %d: %w", i, err)
+		}
+		policy := &types.AccessPolicy{
+			ID:             int64(-(i + 1)),
+			Name:           req.Name,
+			CallerTags:     req.CallerTags,
+			TargetTags:     req.TargetTags,
+			AllowFunctions: req.AllowFunctions,
+			DenyFunctions:  req.DenyFunctions,
+			Constraints:    req.Constraints,
+			Action:         req.Action,
+			Priority:       req.Priority,
+			Enabled:        draft.Enabled == nil || *draft.Enabled,
+		}
+		if req.Description != "" {
+			policy.Description = &req.Description
+		}
+		policies = append(policies, policy)
+	}
+	// Priority descending only; a stable sort keeps equal-priority drafts in
+	// list order so the first listed wins the tie, matching stored policies
+	// (ascending ids, so earliest created wins).
+	sort.SliceStable(policies, func(i, j int) bool {
+		return policies[i].Priority > policies[j].Priority
+	})
+	return policies, nil
+}
+
+// sortAccessPolicies orders stored policies highest priority first, with ties
+// broken by ascending ID (earliest created first) so evaluation is
+// deterministic.
+func sortAccessPolicies(policies []*types.AccessPolicy) {
+	sort.SliceStable(policies, func(i, j int) bool {
+		if policies[i].Priority != policies[j].Priority {
+			return policies[i].Priority > policies[j].Priority
+		}
+		return policies[i].ID < policies[j].ID
+	})
+}
+
 // validConstraintOperators defines the allowed constraint operator set.
 var validConstraintOperators = map[string]bool{
 	"<=": true, ">=": true, "==": true, "!=": true, "<": true, ">": true,
+}
+
+// validatePolicyDraft applies to a dry-run draft the checks a create request
+// gets: the required fields AccessPolicyRequest declares (name, caller_tags,
+// target_tags) and an action that is exactly "allow" or "deny" — the same
+// rule CreatePolicy enforces before calling AddPolicy.
+func validatePolicyDraft(draft *types.AccessPolicyDraft) error {
+	if strings.TrimSpace(draft.Name) == "" {
+		return fmt.Errorf("name is required")
+	}
+	if draft.CallerTags == nil {
+		return fmt.Errorf("caller_tags is required")
+	}
+	if draft.TargetTags == nil {
+		return fmt.Errorf("target_tags is required")
+	}
+	if draft.Action != "allow" && draft.Action != "deny" {
+		return fmt.Errorf("invalid policy action %q: must be 'allow' or 'deny'", draft.Action)
+	}
+	return nil
 }
 
 // validatePolicyRequest validates policy fields before creation/update.

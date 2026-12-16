@@ -29,6 +29,7 @@ func (s *AgentFieldServer) registerConnectorRoutes(agentAPI *gin.RouterGroup) {
 		s.accessPolicyService,
 		s.tagApprovalService,
 		s.didService,
+		s.config.Features.DID.Authorization.DefaultDeny,
 	)
 	connectorHandlers.RegisterRoutes(connectorGroup)
 

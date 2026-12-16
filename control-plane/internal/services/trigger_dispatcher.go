@@ -119,6 +119,14 @@ func (d *TriggerDispatcher) DispatchEvent(ctx context.Context, trig *types.Trigg
 		d.markFailed(ctx, ev.ID, fmt.Sprintf("target node %q not found: %v", trig.TargetNodeID, err))
 		return
 	}
+	if node == nil {
+		d.markFailed(ctx, ev.ID, fmt.Sprintf("target node %q not found", trig.TargetNodeID))
+		return
+	}
+	if node.Suspension != nil {
+		d.markFailed(ctx, ev.ID, "agent_suspended")
+		return
+	}
 	// A linked node takes the dispatch as a dispatch frame (codeaf's factory
 	// node) or as the HTTP request itself carried down the link (the Go SDK,
 	// whose hello accepts "http").

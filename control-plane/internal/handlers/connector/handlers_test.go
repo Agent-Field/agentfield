@@ -88,6 +88,21 @@ func (m *mockStorage) UpdateAgentTrafficWeight(ctx context.Context, id string, v
 	args := m.Called(ctx, id, version, weight)
 	return args.Error(0)
 }
+func (m *mockStorage) SuspendNode(ctx context.Context, nodeID, reason, actor string) (*types.SuspendedNode, bool, error) {
+	return nil, false, nil
+}
+func (m *mockStorage) ResumeNode(ctx context.Context, nodeID string) (bool, error) {
+	return false, nil
+}
+func (m *mockStorage) GetNodeSuspension(ctx context.Context, nodeID string) (*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (m *mockStorage) ListSuspendedNodes(ctx context.Context) ([]*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (m *mockStorage) GetAgentNodeIDByDID(ctx context.Context, did string) (string, error) {
+	return "", nil
+}
 
 func (m *mockStorage) UpdateAgentLifecycleStatus(ctx context.Context, id string, status types.AgentLifecycleStatus) error {
 	args := m.Called(ctx, id, status)
@@ -554,7 +569,7 @@ func sampleAgent() *types.AgentNode {
 func setupRouter(store *mockStorage, statusMgr *services.StatusManager) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	h := NewHandlers(defaultConnectorConfig(), store, statusMgr, nil, nil, nil)
+	h := NewHandlers(defaultConnectorConfig(), store, statusMgr, nil, nil, nil, false)
 	group := router.Group("/connector")
 	h.RegisterRoutes(group)
 	return router
@@ -575,7 +590,7 @@ func parseBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]interfac
 func TestNewHandlers(t *testing.T) {
 	store := &mockStorage{}
 	cfg := defaultConnectorConfig()
-	h := NewHandlers(cfg, store, nil, nil, nil, nil)
+	h := NewHandlers(cfg, store, nil, nil, nil, nil, false)
 
 	require.NotNil(t, h)
 	assert.Equal(t, cfg, h.connectorConfig)
@@ -632,7 +647,7 @@ func TestGetManifest_WithDIDService(t *testing.T) {
 	router := gin.New()
 	store := &mockStorage{}
 	// Pass a non-nil didService (we can use an empty struct pointer through the services package)
-	h := NewHandlers(defaultConnectorConfig(), store, nil, nil, nil, &services.DIDService{})
+	h := NewHandlers(defaultConnectorConfig(), store, nil, nil, nil, &services.DIDService{}, false)
 	group := router.Group("/connector")
 	h.RegisterRoutes(group)
 
@@ -1302,7 +1317,7 @@ func TestCapabilityGating_BlockedWhenDisabled(t *testing.T) {
 				Enabled:      true,
 				Capabilities: map[string]config.ConnectorCapability{},
 			}
-			h := NewHandlers(cfg, store, nil, nil, nil, nil)
+			h := NewHandlers(cfg, store, nil, nil, nil, nil, false)
 			group := router.Group("/connector")
 			h.RegisterRoutes(group)
 
@@ -1324,7 +1339,7 @@ func TestCapabilityGating_ManifestAlwaysAllowed(t *testing.T) {
 		Enabled:      true,
 		Capabilities: map[string]config.ConnectorCapability{},
 	}
-	h := NewHandlers(cfg, store, nil, nil, nil, nil)
+	h := NewHandlers(cfg, store, nil, nil, nil, nil, false)
 	group := router.Group("/connector")
 	h.RegisterRoutes(group)
 

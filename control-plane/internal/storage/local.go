@@ -4480,11 +4480,14 @@ func (ls *LocalStorage) GetAgent(ctx context.Context, id string) (*types.AgentNo
 
 	query := `
 		SELECT
-			id, version, group_id, team_id, base_url, traffic_weight, deployment_type, invocation_url, reasoners, skills,
-			communication_config, health_status, lifecycle_status, last_heartbeat,
-			registered_at, features, metadata, proposed_tags, approved_tags, COALESCE(instance_id, '')
-		FROM agent_nodes WHERE id = ?
-		ORDER BY CASE WHEN version = '' THEN 0 ELSE 1 END, version ASC
+			a.id, a.version, a.group_id, a.team_id, a.base_url, a.traffic_weight, a.deployment_type, a.invocation_url, a.reasoners, a.skills,
+			a.communication_config, a.health_status, a.lifecycle_status, a.last_heartbeat,
+			a.registered_at, a.features, a.metadata, a.proposed_tags, a.approved_tags, COALESCE(a.instance_id, ''),
+			ns.node_id, ns.reason, ns.actor, ns.suspended_at
+		FROM agent_nodes a
+		LEFT JOIN node_suspensions ns ON ns.node_id = a.id
+		WHERE a.id = ?
+		ORDER BY CASE WHEN a.version = '' THEN 0 ELSE 1 END, a.version ASC
 		LIMIT 1`
 
 	row := ls.db.QueryRowContext(ctx, query, id)
@@ -4495,12 +4498,15 @@ func (ls *LocalStorage) GetAgent(ctx context.Context, id string) (*types.AgentNo
 	var healthStatusStr, lifecycleStatusStr string
 	var invocationURL sql.NullString
 	var lastHeartbeat, registeredAt sql.NullTime
+	var suspendedNodeID, suspendReason, suspendActor sql.NullString
+	var suspendedAt sql.NullTime
 
 	err := row.Scan(
 		&agent.ID, &agent.Version, &agent.GroupID, &agent.TeamID, &agent.BaseURL, &agent.TrafficWeight, &agent.DeploymentType, &invocationURL,
 		&reasonersJSON, &skillsJSON, &commConfigJSON, &healthStatusStr, &lifecycleStatusStr,
 		&lastHeartbeat, &registeredAt, &featuresJSON, &metadataJSON,
 		&proposedTagsJSON, &approvedTagsJSON, &agent.InstanceID,
+		&suspendedNodeID, &suspendReason, &suspendActor, &suspendedAt,
 	)
 
 	if err != nil {
@@ -4515,6 +4521,16 @@ func (ls *LocalStorage) GetAgent(ctx context.Context, id string) (*types.AgentNo
 	}
 	if registeredAt.Valid {
 		agent.RegisteredAt = registeredAt.Time
+	}
+	if suspendedNodeID.Valid {
+		info := &types.NodeSuspensionInfo{
+			Reason: suspendReason.String,
+			Actor:  suspendActor.String,
+		}
+		if suspendedAt.Valid {
+			info.SuspendedAt = suspendedAt.Time.UTC()
+		}
+		agent.Suspension = info
 	}
 	agent.HealthStatus = types.HealthStatus(healthStatusStr)
 	agent.LifecycleStatus = types.AgentLifecycleStatus(lifecycleStatusStr)
@@ -4596,10 +4612,13 @@ func (ls *LocalStorage) GetAgentVersion(ctx context.Context, id string, version 
 
 	query := `
 		SELECT
-			id, version, group_id, team_id, base_url, traffic_weight, deployment_type, invocation_url, reasoners, skills,
-			communication_config, health_status, lifecycle_status, last_heartbeat,
-			registered_at, features, metadata, proposed_tags, approved_tags, COALESCE(instance_id, '')
-		FROM agent_nodes WHERE id = ? AND version = ?`
+			a.id, a.version, a.group_id, a.team_id, a.base_url, a.traffic_weight, a.deployment_type, a.invocation_url, a.reasoners, a.skills,
+			a.communication_config, a.health_status, a.lifecycle_status, a.last_heartbeat,
+			a.registered_at, a.features, a.metadata, a.proposed_tags, a.approved_tags, COALESCE(a.instance_id, ''),
+			ns.node_id, ns.reason, ns.actor, ns.suspended_at
+		FROM agent_nodes a
+		LEFT JOIN node_suspensions ns ON ns.node_id = a.id
+		WHERE a.id = ? AND a.version = ?`
 
 	row := ls.db.QueryRowContext(ctx, query, id, version)
 	return ls.scanAgentNode(row)
@@ -4626,10 +4645,13 @@ func (ls *LocalStorage) ListAgentVersions(ctx context.Context, id string) ([]*ty
 
 	query := `
 		SELECT
-			id, version, group_id, team_id, base_url, traffic_weight, deployment_type, invocation_url, reasoners, skills,
-			communication_config, health_status, lifecycle_status, last_heartbeat,
-			registered_at, features, metadata, proposed_tags, approved_tags, COALESCE(instance_id, '')
-		FROM agent_nodes WHERE id = ? AND version != '' ORDER BY registered_at DESC`
+			a.id, a.version, a.group_id, a.team_id, a.base_url, a.traffic_weight, a.deployment_type, a.invocation_url, a.reasoners, a.skills,
+			a.communication_config, a.health_status, a.lifecycle_status, a.last_heartbeat,
+			a.registered_at, a.features, a.metadata, a.proposed_tags, a.approved_tags, COALESCE(a.instance_id, ''),
+			ns.node_id, ns.reason, ns.actor, ns.suspended_at
+		FROM agent_nodes a
+		LEFT JOIN node_suspensions ns ON ns.node_id = a.id
+		WHERE a.id = ? AND a.version != '' ORDER BY a.registered_at DESC`
 
 	rows, err := ls.db.QueryContext(ctx, query, id)
 	if err != nil {
@@ -4648,12 +4670,15 @@ func (ls *LocalStorage) scanAgentNode(row *sql.Row) (*types.AgentNode, error) {
 	var healthStatusStr, lifecycleStatusStr string
 	var invocationURL sql.NullString
 	var lastHeartbeat, registeredAt sql.NullTime
+	var suspendedNodeID, suspendReason, suspendActor sql.NullString
+	var suspendedAt sql.NullTime
 
 	err := row.Scan(
 		&agent.ID, &agent.Version, &agent.GroupID, &agent.TeamID, &agent.BaseURL, &agent.TrafficWeight, &agent.DeploymentType, &invocationURL,
 		&reasonersJSON, &skillsJSON, &commConfigJSON, &healthStatusStr, &lifecycleStatusStr,
 		&lastHeartbeat, &registeredAt, &featuresJSON, &metadataJSON,
 		&proposedTagsJSON, &approvedTagsJSON, &agent.InstanceID,
+		&suspendedNodeID, &suspendReason, &suspendActor, &suspendedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -4667,6 +4692,16 @@ func (ls *LocalStorage) scanAgentNode(row *sql.Row) (*types.AgentNode, error) {
 	}
 	if registeredAt.Valid {
 		agent.RegisteredAt = registeredAt.Time
+	}
+	if suspendedNodeID.Valid {
+		info := &types.NodeSuspensionInfo{
+			Reason: suspendReason.String,
+			Actor:  suspendActor.String,
+		}
+		if suspendedAt.Valid {
+			info.SuspendedAt = suspendedAt.Time.UTC()
+		}
+		agent.Suspension = info
 	}
 	ls.postProcessAgentNode(agent, healthStatusStr, lifecycleStatusStr, invocationURL,
 		reasonersJSON, skillsJSON, commConfigJSON, featuresJSON, metadataJSON, proposedTagsJSON, approvedTagsJSON)
@@ -4687,12 +4722,15 @@ func (ls *LocalStorage) scanAgentNodes(ctx context.Context, rows *sql.Rows) ([]*
 		var healthStatusStr, lifecycleStatusStr string
 		var invocationURL sql.NullString
 		var lastHeartbeat, registeredAt sql.NullTime
+		var suspendedNodeID, suspendReason, suspendActor sql.NullString
+		var suspendedAt sql.NullTime
 
 		err := rows.Scan(
 			&agent.ID, &agent.Version, &agent.GroupID, &agent.TeamID, &agent.BaseURL, &agent.TrafficWeight, &agent.DeploymentType, &invocationURL,
 			&reasonersJSON, &skillsJSON, &commConfigJSON, &healthStatusStr, &lifecycleStatusStr,
 			&lastHeartbeat, &registeredAt, &featuresJSON, &metadataJSON,
 			&proposedTagsJSON, &approvedTagsJSON, &agent.InstanceID,
+			&suspendedNodeID, &suspendReason, &suspendActor, &suspendedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan agent node row: %w", err)
@@ -4703,6 +4741,16 @@ func (ls *LocalStorage) scanAgentNodes(ctx context.Context, rows *sql.Rows) ([]*
 		}
 		if registeredAt.Valid {
 			agent.RegisteredAt = registeredAt.Time
+		}
+		if suspendedNodeID.Valid {
+			info := &types.NodeSuspensionInfo{
+				Reason: suspendReason.String,
+				Actor:  suspendActor.String,
+			}
+			if suspendedAt.Valid {
+				info.SuspendedAt = suspendedAt.Time.UTC()
+			}
+			agent.Suspension = info
 		}
 		ls.postProcessAgentNode(agent, healthStatusStr, lifecycleStatusStr, invocationURL,
 			reasonersJSON, skillsJSON, commConfigJSON, featuresJSON, metadataJSON, proposedTagsJSON, approvedTagsJSON)
@@ -4781,24 +4829,26 @@ func (ls *LocalStorage) ListAgents(ctx context.Context, filters types.AgentFilte
 
 	query := `
 		SELECT
-			id, version, group_id, team_id, base_url, traffic_weight, deployment_type, invocation_url, reasoners, skills,
-			communication_config, health_status, lifecycle_status, last_heartbeat,
-			registered_at, features, metadata, proposed_tags, approved_tags, COALESCE(instance_id, '')
-		FROM agent_nodes`
+			a.id, a.version, a.group_id, a.team_id, a.base_url, a.traffic_weight, a.deployment_type, a.invocation_url, a.reasoners, a.skills,
+			a.communication_config, a.health_status, a.lifecycle_status, a.last_heartbeat,
+			a.registered_at, a.features, a.metadata, a.proposed_tags, a.approved_tags, COALESCE(a.instance_id, ''),
+			ns.node_id, ns.reason, ns.actor, ns.suspended_at
+		FROM agent_nodes a
+		LEFT JOIN node_suspensions ns ON ns.node_id = a.id`
 
 	var conditions []string
 	var args []interface{}
 
 	if filters.HealthStatus != nil {
-		conditions = append(conditions, "health_status = ?")
+		conditions = append(conditions, "a.health_status = ?")
 		args = append(args, string(*filters.HealthStatus))
 	}
 	if filters.TeamID != nil {
-		conditions = append(conditions, "team_id = ?")
+		conditions = append(conditions, "a.team_id = ?")
 		args = append(args, *filters.TeamID)
 	}
 	if filters.GroupID != nil {
-		conditions = append(conditions, "group_id = ?")
+		conditions = append(conditions, "a.group_id = ?")
 		args = append(args, *filters.GroupID)
 	}
 
@@ -4809,7 +4859,7 @@ func (ls *LocalStorage) ListAgents(ctx context.Context, filters types.AgentFilte
 		}
 	}
 
-	query += " ORDER BY registered_at DESC"
+	query += " ORDER BY a.registered_at DESC"
 
 	rows, err := ls.db.QueryContext(ctx, query, args...)
 	if err != nil {

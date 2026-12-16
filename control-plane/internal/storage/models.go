@@ -618,3 +618,16 @@ type ExecutionUsageModel struct {
 }
 
 func (ExecutionUsageModel) TableName() string { return "execution_usage" }
+
+// NodeSuspensionModel persists administrative node suspension state keyed by
+// node_id so it applies across all versions of a node and survives restarts,
+// heartbeats, status refreshes, and re-registrations.
+type NodeSuspensionModel struct {
+	NodeID      string    `gorm:"column:node_id;primaryKey"`
+	Reason      string    `gorm:"column:reason;not null;default:''"`
+	Actor       string    `gorm:"column:actor;not null;default:''"`
+	SuspendedAt time.Time `gorm:"column:suspended_at;not null"`
+	UpdatedAt   time.Time `gorm:"column:updated_at;autoUpdateTime"`
+}
+
+func (NodeSuspensionModel) TableName() string { return "node_suspensions" }

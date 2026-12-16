@@ -381,6 +381,18 @@ type StorageProvider interface {
 	// The ctx scopes the update, and id, version, and weight identify the target routing change.
 	// Returns an error if the traffic weight cannot be updated.
 	UpdateAgentTrafficWeight(ctx context.Context, id string, version string, weight int) error
+	// SuspendNode marks an agent node as suspended across all versions.
+	// Returns ErrNodeNotFound when no node with nodeID is registered.
+	// Suspending an already-suspended node updates reason and actor while keeping suspended_at.
+	// The boolean return is true only when the node transitioned from not suspended to suspended.
+	SuspendNode(ctx context.Context, nodeID, reason, actor string) (*types.SuspendedNode, bool, error)
+	// ResumeNode clears any suspension on an agent node.
+	// Returns true if the node was suspended prior to the call, false if it was a no-op.
+	ResumeNode(ctx context.Context, nodeID string) (bool, error)
+	// GetNodeSuspension returns the active suspension for a node, or (nil, nil) if not suspended.
+	GetNodeSuspension(ctx context.Context, nodeID string) (*types.SuspendedNode, error)
+	// ListSuspendedNodes returns all currently suspended nodes.
+	ListSuspendedNodes(ctx context.Context) ([]*types.SuspendedNode, error)
 
 	// Configuration Storage (database-backed config files)
 	// SetConfig stores a configuration value under a key.
@@ -520,6 +532,9 @@ type StorageProvider interface {
 	GetAgentDID(ctx context.Context, agentID string) (*types.AgentDIDInfo, error)
 	// GetActiveAgentDID reads the earliest active identity for one server and node.
 	GetActiveAgentDID(ctx context.Context, serverID, nodeID string) (*types.AgentDIDInfo, error)
+	// GetAgentNodeIDByDID resolves the agent_node_id for a stored DID via primary-key lookup.
+	// Returns ("", nil) when no matching DID row exists.
+	GetAgentNodeIDByDID(ctx context.Context, did string) (string, error)
 	// ListAgentDIDs lists stored DID records for agents.
 	// The ctx scopes the query and does not require additional parameters.
 	// Returns agent DID records or an error if the query fails.

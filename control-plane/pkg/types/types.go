@@ -191,6 +191,24 @@ type AgentNode struct {
 	// Tag approval fields
 	ProposedTags []string `json:"proposed_tags,omitempty" db:"proposed_tags"`
 	ApprovedTags []string `json:"approved_tags,omitempty" db:"approved_tags"`
+
+	// Suspension is populated when the node is administratively suspended.
+	Suspension *NodeSuspensionInfo `json:"suspension,omitempty" db:"-"`
+}
+
+// NodeSuspensionInfo describes an active suspension on a node in detail/list responses.
+type NodeSuspensionInfo struct {
+	Reason      string    `json:"reason"`
+	Actor       string    `json:"actor"`
+	SuspendedAt time.Time `json:"suspended_at"`
+}
+
+// SuspendedNode represents a persisted suspension entry for a node.
+type SuspendedNode struct {
+	NodeID      string    `json:"node_id"`
+	Reason      string    `json:"reason"`
+	Actor       string    `json:"actor"`
+	SuspendedAt time.Time `json:"suspended_at"`
 }
 
 // CallbackDiscoveryInfo captures how the AgentField server resolved an agent callback URL.

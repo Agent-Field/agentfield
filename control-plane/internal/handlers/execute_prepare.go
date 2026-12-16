@@ -99,11 +99,27 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		if listErr != nil || len(versions) == 0 {
 			return nil, fmt.Errorf("agent '%s' not found", target.NodeID)
 		}
+		// Refuse calls to a suspended target before selecting a version so any
+		// versioned node (even if currently unhealthy) fails with 403 agent_suspended.
+		if suspErr := checkTargetSuspension(ctx, c.store, target.NodeID, versions[0]); suspErr != nil {
+			return nil, suspErr
+		}
 		// Filter to healthy nodes
 		agent, routedVersion = selectVersionedAgent(versions)
 		if agent == nil {
 			return nil, fmt.Errorf("agent '%s' has no healthy versioned nodes", target.NodeID)
 		}
+	}
+
+	// Block calls to suspended target nodes (any version, reasoner, or skill)
+	// before any further precondition check, replay, or execution persistence.
+	if suspErr := checkTargetSuspension(ctx, c.store, target.NodeID, agent); suspErr != nil {
+		return nil, suspErr
+	}
+
+	// Block calls from known suspended caller nodes (verified DID or parent execution context).
+	if suspErr := checkCallerSuspension(ctx, c.store, callerDID, headers.parentExecutionID, req.Context); suspErr != nil {
+		return nil, suspErr
 	}
 
 	// Block calls to agents that are pending approval (e.g. tags revoked).
@@ -141,6 +157,9 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 			agent, err = c.waitForDrainingAgent(ctx, agent, target.NodeID)
 			if err != nil {
 				return nil, err
+			}
+			if suspErr := checkTargetSuspension(ctx, c.store, target.NodeID, agent); suspErr != nil {
+				return nil, suspErr
 			}
 		}
 		if err := ensureAgentDispatchable(agent, target.NodeID); err != nil {

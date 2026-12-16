@@ -869,10 +869,13 @@ func (ls *LocalStorage) ListAgentsByLifecycleStatus(ctx context.Context, status 
 
 	query := `
 		SELECT
-			id, version, group_id, team_id, base_url, traffic_weight, deployment_type, invocation_url, reasoners, skills,
-			communication_config, health_status, lifecycle_status, last_heartbeat,
-			registered_at, features, metadata, proposed_tags, approved_tags, COALESCE(instance_id, '')
-		FROM agent_nodes WHERE lifecycle_status = ? ORDER BY registered_at DESC`
+			a.id, a.version, a.group_id, a.team_id, a.base_url, a.traffic_weight, a.deployment_type, a.invocation_url, a.reasoners, a.skills,
+			a.communication_config, a.health_status, a.lifecycle_status, a.last_heartbeat,
+			a.registered_at, a.features, a.metadata, a.proposed_tags, a.approved_tags, COALESCE(a.instance_id, ''),
+			ns.node_id, ns.reason, ns.actor, ns.suspended_at
+		FROM agent_nodes a
+		LEFT JOIN node_suspensions ns ON ns.node_id = a.id
+		WHERE a.lifecycle_status = ? ORDER BY a.registered_at DESC`
 
 	rows, err := ls.db.QueryContext(ctx, query, string(status))
 	if err != nil {
