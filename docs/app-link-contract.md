@@ -8,7 +8,7 @@ Register the app as a node with `POST /api/v1/nodes/register`, including its nod
 
 Send the control plane's API key or internal token in `X-API-Key` or `Authorization: Bearer <credential>`. The upgrade accepts credentials only in headers and rejects requests carrying `Origin`. A control plane with neither credential configured allows an unauthenticated upgrade.
 
-The control plane sends `welcome` with `link_id`, `heartbeat_s`, and `max_frame`. The node sends `hello` with its `instance_id` and the delivery kinds it `accepts`. An empty list means `dispatch` and `cancel`. The other kinds are `http` for carried HTTP requests and `steer` for dedicated note deliveries. Wait for the `ok` to `hello` before sending other frames. Respond to WebSocket pings and send `heartbeat` to renew the node lease and report in-flight executions.
+The control plane sends `welcome` with `link_id`, `heartbeat_s`, and `max_frame`. The node sends `hello` with its `instance_id` and the delivery kinds it `accepts`. To join a pool, send `X-Agent-Instance-ID` with the registered boot ID on the WebSocket upgrade request. An ID in `hello` alone keeps the legacy single socket. An empty list means `dispatch` and `cancel`. The other kinds are `http` for carried HTTP requests and `steer` for dedicated note deliveries. Wait for the `ok` to `hello` before sending other frames. Respond to WebSocket pings and send `heartbeat` to renew the node lease and report in-flight executions.
 
 ## Frames
 

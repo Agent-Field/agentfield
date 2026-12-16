@@ -238,12 +238,12 @@ func TestUndeliveredExpires(t *testing.T) {
 
 func TestUpFramesReenterTheHTTPHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	type call struct{ method, path, key, body string }
+	type call struct{ method, path, key, body, instance string }
 	calls := make(chan call, 10)
 	router := gin.New()
 	record := func(c *gin.Context) {
 		raw, _ := io.ReadAll(c.Request.Body)
-		calls <- call{c.Request.Method, c.Request.URL.Path, c.GetHeader("X-API-Key"), string(raw)}
+		calls <- call{c.Request.Method, c.Request.URL.Path, c.GetHeader("X-API-Key"), string(raw), c.GetHeader("X-Agent-Instance-ID")}
 		if strings.HasSuffix(c.Request.URL.Path, "/exec_ended/status") {
 			c.JSON(http.StatusConflict, gin.H{"error": "terminal state"})
 			return
@@ -255,15 +255,17 @@ func TestUpFramesReenterTheHTTPHandlers(t *testing.T) {
 	router.PATCH("/api/v1/nodes/:id/status", record)
 	_, base := testHub(t, &Hub{Router: router, APIKey: "key"})
 
-	c, _, err := dial(t, base, "n1", http.Header{"X-API-Key": {"key"}})
+	c, _, err := dial(t, base, "n1", http.Header{"X-API-Key": {"key"}, "X-Agent-Instance-ID": {"i1"}})
 	require.NoError(t, err)
 	hello := <-calls
 	require.Equal(t, "PATCH", hello.method, "hello renews the lease")
 	require.Equal(t, "key", hello.key)
+	require.Equal(t, "i1", hello.instance)
 
 	c.send(Frame{T: TStatus, Exec: "exec_1", Seq: 1}, map[string]any{"status": "succeeded", "result": map[string]any{"pr_url": "https://x/pull/1"}})
 	got := <-calls
 	require.Equal(t, "/api/v1/executions/exec_1/status", got.path)
+	require.Equal(t, "i1", got.instance)
 	require.JSONEq(t, `{"status":"succeeded","result":{"pr_url":"https://x/pull/1"},"instance_id":"i1"}`, got.body)
 	ok := c.readType(TOK)
 	require.EqualValues(t, 1, ok.Seq)
@@ -311,4 +313,19 @@ func TestLegacyNodeIdentityStillReplacesPreviousSocket(t *testing.T) {
 			require.Equal(t, delivery, two.readType(TDeliver).ID)
 		})
 	}
+}
+
+func TestLegacyUpgradeNeverForwardsNodeIDAsInstance(t *testing.T) {
+	headers := make(chan string, 3)
+	_, base := testHub(t, &Hub{Router: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Get("X-Agent-Instance-ID")
+		w.WriteHeader(http.StatusOK)
+	})})
+	c, _, err := dial(t, base, "n1", http.Header{"X-Agent-Instance-ID": {"n1"}}, "n1")
+	require.NoError(t, err)
+	for _, kind := range []string{TStatus, TProgress} {
+		c.send(Frame{T: kind, Exec: "legacy", Seq: 1}, map[string]any{"status": "running"})
+		c.readType(TOK)
+	}
+	require.Equal(t, []string{"", "", ""}, []string{<-headers, <-headers, <-headers})
 }

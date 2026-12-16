@@ -46,7 +46,7 @@ type legacyLinkStore struct {
 }
 
 func TestLegacyHubWithoutInstanceStoreDeliversByNode(t *testing.T) {
-	for _, instance := range []string{"", "n1"} {
+	for _, instance := range []string{"", "n1", "body-only"} {
 		t.Run("instance="+instance, func(t *testing.T) {
 			h, base := testHub(t, &Hub{
 				Agents: &legacyLinkStore{agents: agents{"n1": true}},
@@ -55,7 +55,9 @@ func TestLegacyHubWithoutInstanceStoreDeliversByNode(t *testing.T) {
 			peer, _, err := dial(t, base, "n1", nil, instance)
 			require.NoError(t, err)
 			require.False(t, h.HasInstances("n1"))
-			id := h.Deliver("n1", Delivery{Kind: KindCancel, ExecutionID: "legacy-exec", Reason: "stopped"})
+			// Legacy execution records can carry the boot ID for restart cleanup.
+			require.True(t, h.LiveInstanceFor("n1", instance, KindCancel))
+			id := h.Deliver("n1", Delivery{InstanceID: instance, Kind: KindCancel, ExecutionID: "legacy-exec", Reason: "stopped"})
 			frame := peer.readType(TDeliver)
 			require.Equal(t, id, frame.ID)
 			require.Equal(t, "legacy-exec", frame.Exec)

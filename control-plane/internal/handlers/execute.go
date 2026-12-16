@@ -14,6 +14,7 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/internal/config"
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
+	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
@@ -120,7 +121,6 @@ type BatchStatusRequest struct {
 type BatchStatusResponse map[string]ExecutionStatusResponse
 
 type executionStatusUpdateRequest struct {
-	InstanceID   string                 `json:"instance_id,omitempty"`
 	Status       string                 `json:"status" binding:"required"`
 	StatusReason *string                `json:"status_reason,omitempty"`
 	Result       map[string]interface{} `json:"result,omitempty"`
@@ -672,20 +672,28 @@ func (c *executionController) handleStatusUpdate(ctx *gin.Context) {
 		}
 	}
 
-	if req.InstanceID == "" {
-		req.InstanceID = ctx.GetHeader("X-Agent-Instance-ID")
-	}
-	if req.InstanceID != "" {
+	// Check the stored assignment even if the caller supplies no identity.
+	// Do this outside the storage update lock: the pool may itself use storage.
+	if !nodelink.IsInstanceExpiry(reqCtx) {
 		e, err := c.store.GetExecutionRecord(reqCtx, executionID)
-		if err == nil && e != nil {
-			if ownErr := agenturl.CheckInstance(e.AgentNodeID, req.InstanceID); ownErr != nil {
-				ctx.JSON(http.StatusConflict, gin.H{"error": ownErr.Error()})
-				return
-			}
+		if err != nil {
+			ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not verify execution owner"})
+			return
 		}
-		if err == nil && e != nil && e.InstanceID != "" && e.InstanceID != req.InstanceID {
+		if e == nil {
+			ctx.JSON(http.StatusNotFound, gin.H{"error": "execution not found"})
+			return
+		}
+		id := instanceHeader(ctx, e.AgentNodeID)
+		if e.InstanceID != "" && id != e.InstanceID && (id != "" || agenturl.HasInstances(e.AgentNodeID)) {
 			ctx.JSON(http.StatusConflict, gin.H{"error": "execution belongs to another node instance"})
 			return
+		}
+		if id != "" {
+			if err := agenturl.CheckInstance(e.AgentNodeID, id); err != nil {
+				ctx.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+				return
+			}
 		}
 	}
 	resultURI := c.savePayload(reqCtx, resultBytes)
