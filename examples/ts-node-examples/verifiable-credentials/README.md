@@ -23,8 +23,8 @@ Verifiable Credentials provide:
        vc_requirements:
          persist_execution_vc: true
    ```
-   To check, `curl http://localhost:8080/api/ui/v1/config | jq '.features.did'` should
-   show `enabled: true`.
+   To check, `curl http://localhost:8080/.well-known/did.json` should return the control
+   plane's DID document.
 
 2. **Keystore Directory** exists on the control plane. The server creates it under the
    AgentField home on startup (`$AGENTFIELD_HOME/data/keys`, or `~/.agentfield/data/keys`
@@ -264,7 +264,7 @@ Each generated VC follows W3C Verifiable Credentials format:
 
 2. **Verify DID is enabled:**
    ```bash
-   curl http://localhost:8080/api/ui/v1/config | jq '.features.did'
+   curl http://localhost:8080/.well-known/did.json
    ```
 
 3. **Check keystore** (the directory the control plane created under the AgentField home):
