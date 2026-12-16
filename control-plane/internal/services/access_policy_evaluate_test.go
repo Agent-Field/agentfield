@@ -23,7 +23,7 @@ func draft(name string, caller, target []string, action string, priority int, en
 	}
 }
 
-// Contract item 2: drafts replace the stored set entirely, get synthetic
+// Drafts replace the stored set entirely, get synthetic
 // negative ids in input order, and are ordered priority descending with a
 // stable sort — so a higher-priority draft deny beats a lower-priority draft
 // allow, and on equal priority the FIRST listed draft wins (the rule stored
@@ -78,7 +78,7 @@ func TestPoliciesFromDrafts_EvaluatesDraftsInsteadOfStored(t *testing.T) {
 	assert.True(t, stored.Allowed)
 }
 
-// Contract item 2 (stored policies ignored with drafts): an empty draft list
+// An empty draft list
 // matches nothing, even though stored policies would allow the call.
 func TestPoliciesFromDrafts_EmptyListMatchesNothing(t *testing.T) {
 	policies, err := PoliciesFromDrafts([]types.AccessPolicyDraft{})
@@ -89,7 +89,7 @@ func TestPoliciesFromDrafts_EmptyListMatchesNothing(t *testing.T) {
 	assert.False(t, res.Matched)
 }
 
-// Contract item 3: deny functions win over allow functions inside one policy,
+// Deny functions win over allow functions inside one policy,
 // and constraints are evaluated exactly as the live path does (fail closed on
 // nil input, missing parameter, and violation).
 func TestEvaluatePolicies_DenyFunctionsAndConstraintsBehaveLikeLive(t *testing.T) {

@@ -52,7 +52,7 @@ func storedPolicies() []*types.AccessPolicy {
 	}
 }
 
-// Contract item 1: with no drafts, every case's result equals what
+// With no drafts, every case's result equals what
 // EvaluateAccess returns for the same inputs, in the same order as the cases.
 func TestEvaluatePolicies_StoredPoliciesMatchEvaluateAccess(t *testing.T) {
 	router, svc := setupEvaluateRouter(&mockPolicyStorage{policies: storedPolicies()}, false)
@@ -98,7 +98,7 @@ func TestEvaluatePolicies_StoredPoliciesMatchEvaluateAccess(t *testing.T) {
 	assert.Equal(t, live.PolicyName, resp.Results[2].PolicyName)
 }
 
-// Contract item 2: with drafts, stored policies are ignored and a draft deny
+// With drafts, stored policies are ignored and a draft deny
 // with higher priority beats a lower-priority allow.
 func TestEvaluatePolicies_DraftsIgnoreStoredAndPriorityWins(t *testing.T) {
 	router, _ := setupEvaluateRouter(&mockPolicyStorage{policies: storedPolicies()}, false)
@@ -127,7 +127,7 @@ func TestEvaluatePolicies_DraftsIgnoreStoredAndPriorityWins(t *testing.T) {
 	assert.Equal(t, int64(0), resp.Results[0].PolicyID)
 }
 
-// Contract item 3: deny functions win over allow functions in one draft, and
+// Deny functions win over allow functions in one draft, and
 // constraints apply as in the live path (violated and nil-input cases deny).
 func TestEvaluatePolicies_DraftDenyFunctionsAndConstraints(t *testing.T) {
 	router, _ := setupEvaluateRouter(&mockPolicyStorage{}, false)
@@ -158,7 +158,7 @@ func TestEvaluatePolicies_DraftDenyFunctionsAndConstraints(t *testing.T) {
 	}
 }
 
-// Contract item 4: an unmatched case's decision follows default_deny, in both
+// An unmatched case's decision follows default_deny, in both
 // settings, and the response reports the setting.
 func TestEvaluatePolicies_UnmatchedFollowsDefaultDeny(t *testing.T) {
 	for _, tc := range []struct {
@@ -185,7 +185,7 @@ func TestEvaluatePolicies_UnmatchedFollowsDefaultDeny(t *testing.T) {
 	assert.Equal(t, "allow", resp.Results[0].Decision)
 }
 
-// Contract item 5: 0 cases, more than 1000 cases, and malformed JSON are 400.
+// 0 cases, more than 1000 cases, and malformed JSON are 400.
 func TestEvaluatePolicies_BadRequests(t *testing.T) {
 	router, _ := setupEvaluateRouter(&mockPolicyStorage{policies: storedPolicies()}, false)
 
