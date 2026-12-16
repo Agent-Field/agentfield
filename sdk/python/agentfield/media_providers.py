@@ -3801,6 +3801,203 @@ class WaveSpeedProvider(MediaProvider):
         )
 
 
+class YirProvider(MediaProvider):
+    """Text-to-image and text-to-video jobs on the Yir Standard API."""
+
+    def __init__(self, api_key: Optional[str] = None, timeout: float = 900):
+        self._api_key = api_key
+        self._timeout = timeout
+
+    @property
+    def name(self) -> str:
+        return "yir"
+
+    @property
+    def supported_modalities(self) -> List[str]:
+        return ["image", "video"]
+
+    async def generate_audio(self, *args, **kwargs):
+        raise NotImplementedError("Yir supports image and video generation here")
+
+    async def generate_image(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        size: str = "1024x1024",
+        quality: str = "standard",
+        **kwargs,
+    ) -> MultimodalResponse:
+        fmt = kwargs.pop("response_format", "url")
+        if fmt not in ("url", "b64_json") or kwargs.pop("style", None):
+            raise ValueError("Use url or b64_json and omit style for Yir")
+        if size != "1024x1024":
+            raise ValueError("Use Yir aspect_ratio and resolution instead of size")
+        if quality != "standard":
+            kwargs["quality"] = quality
+        return await self._run(
+            "image", model or "alibaba/z-image-turbo", prompt, kwargs, fmt == "url"
+        )
+
+    async def generate_video(
+        self,
+        prompt: str,
+        model: Optional[str] = None,
+        image_url: Optional[str] = None,
+        duration: Optional[float] = None,
+        **kwargs,
+    ) -> MultimodalResponse:
+        if image_url:
+            raise ValueError("This Yir integration supports text-to-video only")
+        if duration is not None:
+            if not float(duration).is_integer() or duration <= 0:
+                raise ValueError("Yir requires a positive whole number of seconds")
+            kwargs["duration"] = int(duration)
+        return await self._run(
+            "video", model or "google/veo-3.1-lite-generate-001", prompt, kwargs, True
+        )
+
+    async def _run(self, kind, model, prompt, parameters, include_url):
+        import asyncio
+        import os
+        import aiohttp
+
+        key = self._api_key or os.getenv("YIR_API_KEY")
+        if not key:
+            raise ValueError("Set YIR_API_KEY or pass a Yir gateway API key")
+        if parameters.get("n", 1) != 1:
+            raise ValueError("Yir supports one output per call")
+        body = {
+            "model": model.removeprefix("yir/"),
+            "input": {"type": "text", "prompt": prompt},
+            "parameters": parameters,
+        }
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=60), cookie_jar=aiohttp.DummyCookieJar()
+        ) as session:
+            return await asyncio.wait_for(
+                self._job(session, key, kind, body, include_url), self._timeout
+            )
+
+    async def _job(self, session, key, kind, body, include_url):
+        import asyncio
+        import uuid
+        import aiohttp
+        from agentfield import __version__
+
+        base = "https://gateway.yir.ai/v1"
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "User-Agent": f"agentfield/{__version__}",
+        }
+
+        async def post(action, payload, extra):
+            async with session.post(
+                f"{base}/{kind}s/{action}",
+                headers={**headers, **extra},
+                json=payload,
+                allow_redirects=False,
+            ) as response:
+                if not 200 <= response.status < 300:
+                    raise RuntimeError(f"Yir {action} failed (HTTP {response.status})")
+                return await response.json()
+
+        quote = await post("quotes", body, {})
+        amount = (quote.get("primary") or {}).get("amount")
+        if not quote.get("supply", {}).get("available") or not re.fullmatch(
+            r"[0-9]+(?:\.[0-9]+)?", str(amount)
+        ):
+            raise RuntimeError("Yir could not quote this configuration")
+        job = await post(
+            "generations",
+            {**body, "max_cost": str(amount)},
+            {"Idempotency-Key": str(uuid.uuid4())},
+        )
+        job_id = job.get("id")
+        if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
+            raise RuntimeError("Invalid Yir job ID")
+        while job.get("status") in {"queued", "running", "delivering"}:
+            await asyncio.sleep(2)
+            try:
+                async with session.get(
+                    f"{base}/jobs/{job_id}", headers=headers, allow_redirects=False
+                ) as response:
+                    if response.status == 429 or response.status >= 500:
+                        continue
+                    if response.status != 200:
+                        raise RuntimeError(
+                            f"Yir status failed (HTTP {response.status})"
+                        )
+                    job = await response.json()
+            except (
+                aiohttp.ClientConnectionError,
+                aiohttp.ClientPayloadError,
+                asyncio.TimeoutError,
+            ):
+                continue
+        result = job.get("result") or {}
+        if (
+            job.get("status") != "succeeded"
+            or result.get("availability") != "available"
+            or not result.get("files")
+        ):
+            code = (job.get("error") or {}).get("code", job.get("status"))
+            raise RuntimeError(
+                f"Yir job {job_id} returned no available output ({code})"
+            )
+        file = result["files"][0]
+        mime = file.get("media_type", "")
+        if not mime.startswith(kind + "/"):
+            raise RuntimeError("Unexpected Yir media type")
+        url = file["url"]
+        data = await self._download(
+            session, url, MAX_VIDEO_BYTES if kind == "video" else 32 * 1024 * 1024
+        )
+        if kind == "image":
+            image = ImageOutput(url=url if include_url else None, b64_json=data)
+            return MultimodalResponse(
+                text=body["input"]["prompt"], images=[image], raw_response=job
+            )
+        fields = dict(
+            url=url, data=data, mime_type=mime, filename="video." + mime.split("/")[-1]
+        )
+        return MultimodalResponse(
+            text=body["input"]["prompt"],
+            videos=[VideoOutput(**fields)],
+            files=[FileOutput(**fields)],
+            raw_response=job,
+        )
+
+    @staticmethod
+    async def _download(session, url: str, limit: int) -> str:
+        import base64
+        from yarl import URL
+
+        # Only download Yir's signed R2 objects. Preserve the signed query bytes.
+        target = URL(url, encoded=True)
+        if (
+            target.scheme != "https"
+            or target.user is not None
+            or target.port != 443
+            or not re.fullmatch(
+                r"[a-f0-9]{32}\.r2\.cloudflarestorage\.com", target.raw_host or ""
+            )
+        ):
+            raise RuntimeError("Unexpected Yir output address")
+        async with session.get(target, allow_redirects=False) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Yir download failed (HTTP {response.status})")
+            if (response.content_length or 0) > limit:
+                raise RuntimeError("Yir output too large")
+            data = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                if len(data) + len(chunk) > limit:
+                    raise RuntimeError("Yir output too large")
+                data.extend(chunk)
+            if not data:
+                raise RuntimeError("Empty Yir output")
+            return base64.b64encode(data).decode("ascii")
+
+
 # Provider registry for easy access
 _PROVIDERS: Dict[str, type] = {
     "fal": FalProvider,
@@ -3808,6 +4005,7 @@ _PROVIDERS: Dict[str, type] = {
     "minimax": MiniMaxProvider,
     "openrouter": OpenRouterProvider,
     "wavespeed": WaveSpeedProvider,
+    "yir": YirProvider,
 }
 
 
@@ -3816,7 +4014,7 @@ def get_provider(name: str, **kwargs) -> MediaProvider:
     Get a media provider instance by name.
 
     Args:
-        name: Provider name ('fal', 'litellm', 'minimax', 'openrouter', 'wavespeed')
+        name: Provider name ('fal', 'litellm', 'minimax', 'openrouter', 'wavespeed', 'yir')
         **kwargs: Provider-specific initialization arguments
 
     Returns:

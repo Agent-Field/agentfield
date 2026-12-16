@@ -43,6 +43,7 @@ from .media_providers import (
     MiniMaxProvider,
     OpenRouterProvider,
     WaveSpeedProvider,
+    YirProvider,
     get_provider,
     register_provider,
 )
@@ -145,6 +146,7 @@ __all__ = [
     "MiniMaxProvider",
     "OpenRouterProvider",
     "WaveSpeedProvider",
+    "YirProvider",
     "get_provider",
     "register_provider",
     # DID authentication
