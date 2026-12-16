@@ -1,5 +1,4 @@
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -7,7 +6,7 @@ import aiohttp
 import pytest
 
 from agentfield import YirProvider
-from agentfield.agent_ai import AgentAI
+from agentfield.agent import Agent
 from agentfield.media_providers import get_provider
 from agentfield.types import AIConfig
 
@@ -87,12 +86,14 @@ async def test_agent_routes_one_submission_and_downloads_without_credentials(
     )
     config = AIConfig(yir_api_key="configured")
     assert "configured" not in repr(config) and "yir_api_key" not in config.model_dump()
-    ai = AgentAI(SimpleNamespace(ai_config=config))
+    app = object.__new__(Agent)
+    app.ai_config = config
+    app._ai_handler = None
     if kind == "image":
-        result = await ai.ai_generate_image("cup", model="yir/alibaba/z-image-turbo")
+        result = await app.ai_generate_image("cup", model="yir/alibaba/z-image-turbo")
         assert result.images[0].get_bytes() == b"onetwo"
     else:
-        result = await ai.ai_generate_video(
+        result = await app.ai_handler.ai_generate_video(
             "cup", model="yir/google/veo-3.1-lite-generate-001", duration=4
         )
         assert result.videos[0].get_bytes() == result.files[0].get_bytes() == b"onetwo"

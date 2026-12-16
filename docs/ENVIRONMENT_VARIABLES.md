@@ -419,9 +419,9 @@ MiniMax video models are routed with the `minimax/` model prefix. The model suff
 
 ### Yir image and video generation
 
-Set `YIR_API_KEY` to a [Yir gateway key](https://yir.ai/docs) or pass `AIConfig(yir_api_key=...)` to override it. Use `await app.ai_generate_image("A blue cup", model="yir/alibaba/z-image-turbo")` or `await app.ai_generate_video("A turning cup", model="yir/google/veo-3.1-lite-generate-001", duration=4)`.
+Set `YIR_API_KEY` to a [Yir gateway key](https://yir.ai/docs) or pass `AIConfig(yir_api_key=...)` to override it. Use `await app.ai_generate_image("A blue cup", model="yir/alibaba/z-image-turbo")` or `await app.ai_handler.ai_generate_video("A turning cup", model="yir/google/veo-3.1-lite-generate-001", duration=4)`.
 
-This provider accepts one text-prompted output per call. Use model parameters such as `aspect_ratio` and `resolution` instead of OpenAI size presets. It quotes before submitting, caps the job at the quoted amount and downloads the signed R2 result into memory (32 MiB for images, 500 MiB for videos). The URL expires. Cancelling the local wait does not cancel an accepted job.
+This provider accepts one text-prompted output per call. Use model parameters such as `aspect_ratio` and `resolution` instead of OpenAI size presets. It quotes before submitting, caps the job at the quoted amount and downloads the signed R2 result into memory (32 MiB for images, 500 MiB for videos). The URL expires. Cancelling the local wait does not cancel an accepted job. Check the Yir job history before repeating a call after a lost submission response.
 
 ### WaveSpeedAI media generation
 
