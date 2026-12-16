@@ -840,6 +840,29 @@ class Agent(FastAPI):
 
         super().__init__(**kwargs)
 
+        base_lifespan = self.router.lifespan_context
+
+        @asynccontextmanager
+        async def _agent_lifespan(app: FastAPI):
+            async with base_lifespan(app) as state:
+                try:
+                    yield state
+                finally:
+                    if not getattr(self, "_server_lifespan_active", False):
+                        was_reported = getattr(self, "_offline_reported", False)
+                        await report_instance_offline(self)
+                        if not was_reported and getattr(
+                            self, "_offline_reported", False
+                        ):
+                            client = getattr(self, "client", None)
+                            if client is not None and hasattr(client, "aclose"):
+                                try:
+                                    await client.aclose()
+                                except Exception:
+                                    pass
+
+        self.router.lifespan_context = _agent_lifespan
+
         self.node_id = node_id
         self.agentfield_server = agentfield_server
         self.version = version

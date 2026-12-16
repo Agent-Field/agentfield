@@ -721,3 +721,124 @@ async def test_health_check_during_drain_preserves_final_heartbeat(monkeypatch):
         assert manager._reconnection_task is None
     finally:
         await manager.stop()
+
+
+@pytest.mark.asyncio
+async def test_register_with_agentfield_server_sends_ready_heartbeat(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    requests = []
+
+    async def respond(method, url, **kwargs):
+        requests.append((url.rsplit("/", 1)[-1], kwargs))
+        return _StubResponse(201 if url.endswith("/register") else 200)
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    monkeypatch.setattr(
+        "agentfield.agent._build_callback_candidates",
+        lambda value, port, include_defaults=True: [f"http://127.0.0.1:{port}"],
+    )
+    monkeypatch.setattr("agentfield.agent._is_running_in_container", lambda: False)
+
+    await agent.agentfield_handler.register_with_agentfield_server(port=8123)
+
+    assert agent.agentfield_connected is True
+    assert agent._current_status == AgentStatus.READY
+    assert [path for path, _ in requests] == ["register", "heartbeat"]
+    for _, req in requests:
+        assert req["headers"]["X-Agent-Instance-ID"] == agent.agent_instance_id
+        assert req["json"]["instance_id"] == agent.agent_instance_id
+    assert requests[1][1]["json"]["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_direct_asgi_lifespan_retires_pooled_instance_on_shutdown(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    events = []
+
+    async def respond(method, url, **kwargs):
+        path = url.rsplit("/", 1)[-1]
+        status = (kwargs.get("json") or {}).get("status")
+        events.append((path, status, kwargs["headers"].get("X-Agent-Instance-ID")))
+        return _StubResponse(201 if path == "register" else 200)
+
+    closed = []
+
+    async def close():
+        closed.append(True)
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    monkeypatch.setattr(agent.client, "aclose", close)
+    monkeypatch.setattr(
+        "agentfield.agent._build_callback_candidates",
+        lambda value, port, include_defaults=True: [f"http://127.0.0.1:{port}"],
+    )
+    monkeypatch.setattr("agentfield.agent._is_running_in_container", lambda: False)
+
+    async with agent.router.lifespan_context(agent):
+        await agent.agentfield_handler.register_with_agentfield_server(port=8123)
+
+    assert events == [
+        ("register", None, agent.agent_instance_id),
+        ("heartbeat", "ready", agent.agent_instance_id),
+        ("heartbeat", "offline", agent.agent_instance_id),
+    ]
+    assert closed == [True]
+
+
+def test_serve_lifespan_waits_for_initial_ready_heartbeat_before_serving(monkeypatch):
+    from agentfield.agent_server import AgentServer
+
+    agent = _build_agent(monkeypatch)
+    agent.memory_event_client = None
+    events = []
+
+    async def respond(method, url, **kwargs):
+        path = url.rsplit("/", 1)[-1]
+        if path == "heartbeat":
+            status = kwargs["json"]["status"]
+            if status == "ready":
+                # Simulate real network latency across event-loop ticks.
+                await asyncio.sleep(0.02)
+            events.append(status)
+            return _StubResponse(200)
+        return _StubResponse(201)
+
+    async def close():
+        events.append("closed")
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    monkeypatch.setattr(agent.client, "aclose", close)
+    monkeypatch.setattr("agentfield.agent_server.AgentUtils.is_port_available", lambda p: True)
+
+    class ConnectedManager:
+        def __init__(self, target, config=None):
+            self.agent = target
+            self.on_connected = None
+            self.on_disconnected = None
+
+        async def start(self):
+            self.agent.agentfield_connected = True
+            self.agent._current_status = AgentStatus.READY
+            if self.on_connected:
+                self.on_connected()
+            return True
+
+        async def stop(self):
+            events.append("stopped")
+
+    class Server:
+        def __init__(self, config):
+            pass
+
+        def run(self):
+            async def exercise():
+                async with agent.router.lifespan_context(agent):
+                    events.append("serving")
+
+            asyncio.run(exercise())
+
+    monkeypatch.setattr("agentfield.connection_manager.ConnectionManager", ConnectedManager)
+    monkeypatch.setattr("agentfield.agent_server.uvicorn.Server", Server)
+    AgentServer(agent).serve(port=8124)
+
+    assert events == ["ready", "serving", "stopped", "offline", "closed"]

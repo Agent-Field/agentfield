@@ -889,28 +889,32 @@ class AgentServer:
 
         @asynccontextmanager
         async def internal_lifespan(app: FastAPI):
-            # Add startup event handler for resilient lifecycle
-            await startup_resilient_lifecycle()
-            loop = asyncio.get_running_loop()
-            installed_signals = []
-            if hasattr(loop, "add_signal_handler"):
-                for shutdown_signal in (signal.SIGTERM, signal.SIGINT):
-                    try:
-                        loop.add_signal_handler(
-                            shutdown_signal,
-                            self._begin_signal_shutdown,
-                            shutdown_signal,
-                        )
-                        installed_signals.append(shutdown_signal)
-                    except (NotImplementedError, RuntimeError):
-                        pass
+            self.agent._server_lifespan_active = True
             try:
-                yield
+                # Add startup event handler for resilient lifecycle
+                await startup_resilient_lifecycle()
+                loop = asyncio.get_running_loop()
+                installed_signals = []
+                if hasattr(loop, "add_signal_handler"):
+                    for shutdown_signal in (signal.SIGTERM, signal.SIGINT):
+                        try:
+                            loop.add_signal_handler(
+                                shutdown_signal,
+                                self._begin_signal_shutdown,
+                                shutdown_signal,
+                            )
+                            installed_signals.append(shutdown_signal)
+                        except (NotImplementedError, RuntimeError):
+                            pass
+                try:
+                    yield
+                finally:
+                    # Add shutdown event handler for cleanup
+                    await shutdown_cleanup()
+                    for shutdown_signal in installed_signals:
+                        loop.remove_signal_handler(shutdown_signal)
             finally:
-                # Add shutdown event handler for cleanup
-                await shutdown_cleanup()
-                for shutdown_signal in installed_signals:
-                    loop.remove_signal_handler(shutdown_signal)
+                self.agent._server_lifespan_active = False
 
         existing_lifespan = self.agent.router.lifespan_context
 
@@ -988,6 +992,14 @@ class AgentServer:
                         log_error(f"Memory event client connection failed: {e}")
 
             if connected:
+                # Let the heartbeat loop start and wait for its initial ready
+                # heartbeat so the pooled instance is Ready before serving.
+                await asyncio.sleep(0)
+                pending = getattr(
+                    self.agent.agentfield_handler, "_heartbeat_inflight", None
+                )
+                if isinstance(pending, asyncio.Task) and not pending.done():
+                    await asyncio.shield(pending)
                 if self.agent.dev_mode:
                     log_info("Agent started with AgentField server connection")
             else:

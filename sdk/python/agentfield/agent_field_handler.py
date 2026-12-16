@@ -193,6 +193,7 @@ class AgentFieldHandler:
                         f"Registered node '{self.agent.node_id}' with AgentField server"
                     )
                 self.agent.agentfield_connected = True
+                self.agent._current_status = AgentStatus.READY
 
                 # Attempt DID registration after successful AgentField registration
                 if self.agent.did_manager:
@@ -201,7 +202,14 @@ class AgentFieldHandler:
                         log_warn(
                             "DID registration failed, continuing without DID functionality"
                         )
+
+                # Pooled registrations join with Ready=false on the control plane;
+                # send an initial ready heartbeat now so immediate calls succeed.
+                if getattr(self.agent, "agent_instance_id", ""):
+                    await self.send_enhanced_heartbeat()
             else:
+                if payload:
+                    self.stop_on_terminal_conflict(payload.get("error", ""))
                 log_error("Registration failed")
                 self.agent.agentfield_connected = False
 
