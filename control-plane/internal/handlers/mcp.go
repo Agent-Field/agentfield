@@ -31,8 +31,9 @@ type MCPStore interface {
 
 // MCPAuthorizer applies the control plane's target-aware authorization policy
 // before an MCP execution is created. It returns the resolved target DID for
-// forwarding to the target agent.
-type MCPAuthorizer func(ctx context.Context, callerDID, target string, input map[string]interface{}) (string, error)
+// forwarding to the target agent, along with the deferred evaluator and flag
+// when evaluation was deferred because the target was pending_approval.
+type MCPAuthorizer func(ctx context.Context, callerDID, target string, input map[string]interface{}) (targetDID string, deferredEval *services.AccessEvaluator, deferred bool, err error)
 
 // JSON-RPC 2.0 error codes (subset used by the MCP transport).
 const (
@@ -401,14 +402,20 @@ func (s *mcpServer) toolExecuteReasoner(c *gin.Context, rawArgs json.RawMessage)
 
 	callerDID := middleware.GetVerifiedCallerDID(c)
 	targetDID := ""
+	headers := readExecutionHeaders(c)
 	if s.authorize != nil {
-		targetDID, err = s.authorize(ctx, callerDID, target, input)
+		var deferredEval *services.AccessEvaluator
+		var deferred bool
+		targetDID, deferredEval, deferred, err = s.authorize(ctx, callerDID, target, input)
 		if err != nil {
 			return mcpToolError("access denied: " + err.Error()), nil
 		}
+		if deferred {
+			headers.deferredPermissionCheck = true
+			headers.deferredAccessEvaluator = deferredEval
+		}
 	}
 
-	headers := readExecutionHeaders(c)
 	// A verified DID is the authoritative MCP run owner. This both forwards the
 	// caller identity and prevents a client-supplied actor header from granting
 	// access to another principal's MCP runs.

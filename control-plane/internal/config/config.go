@@ -631,11 +631,16 @@ type AuthorizationConfig struct {
 }
 
 // EffectivePendingApprovalPolicy returns the normalized policy ("wait" or "reject").
+// Empty or "wait" selects "wait"; "reject" or any unrecognized non-empty value fails safe to "reject".
 func (c AuthorizationConfig) EffectivePendingApprovalPolicy() string {
-	if strings.EqualFold(strings.TrimSpace(c.PendingApprovalPolicy), "reject") {
+	val := strings.TrimSpace(c.PendingApprovalPolicy)
+	if val == "" || strings.EqualFold(val, DefaultPendingApprovalPolicy) {
+		return DefaultPendingApprovalPolicy
+	}
+	if strings.EqualFold(val, "reject") {
 		return "reject"
 	}
-	return DefaultPendingApprovalPolicy
+	return "reject"
 }
 
 // HoldPendingApprovalEnabled reports whether calls to pending_approval agents should be held.
@@ -868,6 +873,9 @@ func ApplyDefaults(cfg *Config) {
 		cfg.Logging.Level = "info"
 	}
 	authCfg := &cfg.Features.DID.Authorization
+	if raw := strings.TrimSpace(authCfg.PendingApprovalPolicy); raw != "" && !strings.EqualFold(raw, "wait") && !strings.EqualFold(raw, "reject") {
+		log.Printf("warning: unknown pending_approval_policy %q; failing safe to \"reject\"", raw)
+	}
 	authCfg.PendingApprovalPolicy = authCfg.EffectivePendingApprovalPolicy()
 	authCfg.PendingApprovalWaitTimeout = authCfg.EffectivePendingApprovalWaitTimeout()
 	authCfg.MaxPendingApprovalCallsPerAgent = authCfg.EffectiveMaxPendingApprovalCallsPerAgent()
@@ -1181,10 +1189,14 @@ func ApplyEnvOverrides(cfg *Config) {
 		cfg.Features.DID.Authorization.TagApprovalRules.DefaultMode = strings.ToLower(val)
 	}
 	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_AUTHORIZATION_PENDING_APPROVAL_POLICY")); val != "" {
-		if strings.EqualFold(val, "reject") {
-			cfg.Features.DID.Authorization.PendingApprovalPolicy = "reject"
-		} else {
+		switch {
+		case strings.EqualFold(val, "wait"):
 			cfg.Features.DID.Authorization.PendingApprovalPolicy = DefaultPendingApprovalPolicy
+		case strings.EqualFold(val, "reject"):
+			cfg.Features.DID.Authorization.PendingApprovalPolicy = "reject"
+		default:
+			log.Printf("warning: unknown AGENTFIELD_AUTHORIZATION_PENDING_APPROVAL_POLICY %q; failing safe to \"reject\"", val)
+			cfg.Features.DID.Authorization.PendingApprovalPolicy = "reject"
 		}
 	}
 	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_AUTHORIZATION_PENDING_APPROVAL_WAIT_TIMEOUT")); val != "" {
@@ -1194,6 +1206,8 @@ func ApplyEnvOverrides(cfg *Config) {
 				d = DefaultPendingApprovalWaitTimeout
 			}
 			cfg.Features.DID.Authorization.PendingApprovalWaitTimeout = d
+		} else {
+			log.Printf("warning: invalid AGENTFIELD_AUTHORIZATION_PENDING_APPROVAL_WAIT_TIMEOUT %q (%v); ignoring", val, err)
 		}
 	}
 	applyIntEnv("AGENTFIELD_AUTHORIZATION_MAX_PENDING_APPROVAL_CALLS_PER_AGENT", &cfg.Features.DID.Authorization.MaxPendingApprovalCallsPerAgent)

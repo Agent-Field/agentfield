@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -108,10 +109,11 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		if suspErr := checkTargetSuspension(ctx, c.store, target.NodeID, versions[0]); suspErr != nil {
 			return nil, suspErr
 		}
-		// Filter to healthy nodes; if none are healthy, check if any version is pending_approval
-		// so multi-version targets awaiting tag approval enter the hold flow instead of 400.
+		// Filter to healthy nodes; if none are healthy and holding is enabled, check if
+		// any version is pending_approval so multi-version targets awaiting tag approval
+		// enter the hold flow instead of 400. In reject mode, preserve pre-existing 400.
 		agent, routedVersion = selectVersionedAgent(versions)
-		if agent == nil {
+		if agent == nil && shouldHoldPendingApproval(headers) {
 			for _, v := range versions {
 				if v != nil && v.LifecycleStatus == types.AgentStatusPendingApproval {
 					agent = v
@@ -123,6 +125,18 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		if agent == nil {
 			return nil, fmt.Errorf("agent '%s' has no healthy versioned nodes", target.NodeID)
 		}
+	}
+
+	// If the permission middleware deferred policy evaluation because the target was
+	// pending_approval, and the target is no longer pending_approval (e.g. approved in
+	// the window between middleware and handler), evaluate the policy now so calls can
+	// never bypass authorization on the approval race.
+	deferredChecked := false
+	if headers.deferredPermissionCheck && agent.LifecycleStatus != types.AgentStatusPendingApproval {
+		if err := c.evaluateDeferredPermission(ctx, headers, callerDID, targetDID, target, agent, req.Input); err != nil {
+			return nil, err
+		}
+		deferredChecked = true
 	}
 
 	// Block calls to suspended target nodes (any version, reasoner, or skill)
@@ -141,6 +155,9 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	holdingForApproval := false
 	if agent.LifecycleStatus == types.AgentStatusPendingApproval {
 		if !shouldHoldPendingApproval(headers) {
+			if headers.deferredPermissionCheck {
+				c.publishDeferredPendingApprovalDenial(ctx, headers, callerDID, targetDID, target)
+			}
 			return nil, &executionPreconditionError{
 				code:      http.StatusServiceUnavailable,
 				message:   fmt.Sprintf("agent node '%s' is awaiting tag approval and cannot execute", target.NodeID),
@@ -219,45 +236,73 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		initialStatus = types.ExecutionStatusRunning
 	}
 
-	// Enforce per-agent and global hold queue caps before creating any execution record.
+	// If the permission middleware deferred evaluation and this call will NOT be held
+	// (for example, a replay hit cleared holdingForApproval), evaluate policy before
+	// persisting or serving anything.
+	if !holdingForApproval && headers.deferredPermissionCheck && !deferredChecked {
+		if err := c.evaluateDeferredPermission(ctx, headers, callerDID, targetDID, target, agent, req.Input); err != nil {
+			return nil, err
+		}
+		deferredChecked = true
+	}
+
+	// Enforce hold store availability and per-agent / global hold queue caps before creating
+	// any execution record. Authoritative atomic cap enforcement happens inside
+	// CreateExecutionWithPendingApprovalCall; the pre-check below is a fast path.
 	var (
 		authCfg       config.AuthorizationConfig
 		waitTimeout   time.Duration
+		maxPerAgent   int
+		maxTotal      int
+		holdStore     storage.PendingApprovalCallStore
 		requestedSync = initialStatus == types.ExecutionStatusRunning
 	)
 	if holdingForApproval {
+		var hasHoldStore bool
+		holdStore, hasHoldStore = c.store.(storage.PendingApprovalCallStore)
+		if !hasHoldStore {
+			// Store does not support durable holds; fall back to the pre-existing 503 behavior.
+			if headers.deferredPermissionCheck {
+				c.publishDeferredPendingApprovalDenial(ctx, headers, callerDID, targetDID, target)
+			}
+			return nil, &executionPreconditionError{
+				code:      http.StatusServiceUnavailable,
+				message:   fmt.Sprintf("agent node '%s' is awaiting tag approval and cannot execute", target.NodeID),
+				category:  ErrorCategoryAgentError,
+				errorCode: "agent_pending_approval",
+			}
+		}
 		authCfg = GetPendingApprovalConfig()
 		waitTimeout = authCfg.EffectivePendingApprovalWaitTimeout()
-		if holdStore, ok := c.store.(storage.PendingApprovalCallStore); ok {
-			maxPerAgent := authCfg.EffectiveMaxPendingApprovalCallsPerAgent()
-			cnt, cntErr := holdStore.CountActivePendingApprovalCalls(ctx, agent.ID)
-			if cntErr != nil {
-				return nil, fmt.Errorf("check pending approval queue cap: %w", cntErr)
+		maxPerAgent = authCfg.EffectiveMaxPendingApprovalCallsPerAgent()
+		maxTotal = authCfg.EffectiveMaxPendingApprovalCallsTotal()
+
+		cnt, cntErr := holdStore.CountActivePendingApprovalCalls(ctx, agent.ID)
+		if cntErr != nil {
+			return nil, fmt.Errorf("check pending approval queue cap: %w", cntErr)
+		}
+		if cnt >= maxPerAgent {
+			return nil, &executionPreconditionError{
+				code:       http.StatusServiceUnavailable,
+				message:    fmt.Sprintf("pending approval hold queue for agent '%s' is full (%d/%d); retry later", agent.ID, cnt, maxPerAgent),
+				category:   ErrorCategoryConcurrencyLimit,
+				errorCode:  "agent_approval_queue_full",
+				nodeID:     agent.ID,
+				retryAfter: 5,
 			}
-			if cnt >= maxPerAgent {
-				return nil, &executionPreconditionError{
-					code:       http.StatusServiceUnavailable,
-					message:    fmt.Sprintf("pending approval hold queue for agent '%s' is full (%d/%d); retry later", agent.ID, cnt, maxPerAgent),
-					category:   ErrorCategoryConcurrencyLimit,
-					errorCode:  "agent_approval_queue_full",
-					nodeID:     agent.ID,
-					retryAfter: 5,
-				}
-			}
-			maxTotal := authCfg.EffectiveMaxPendingApprovalCallsTotal()
-			totalCnt, totalErr := holdStore.CountTotalActivePendingApprovalCalls(ctx)
-			if totalErr != nil {
-				return nil, fmt.Errorf("check global pending approval queue cap: %w", totalErr)
-			}
-			if totalCnt >= maxTotal {
-				return nil, &executionPreconditionError{
-					code:       http.StatusServiceUnavailable,
-					message:    fmt.Sprintf("global pending approval hold queue is full (%d/%d); retry later", totalCnt, maxTotal),
-					category:   ErrorCategoryConcurrencyLimit,
-					errorCode:  "agent_approval_queue_full",
-					nodeID:     agent.ID,
-					retryAfter: 5,
-				}
+		}
+		totalCnt, totalErr := holdStore.CountTotalActivePendingApprovalCalls(ctx)
+		if totalErr != nil {
+			return nil, fmt.Errorf("check global pending approval queue cap: %w", totalErr)
+		}
+		if totalCnt >= maxTotal {
+			return nil, &executionPreconditionError{
+				code:       http.StatusServiceUnavailable,
+				message:    fmt.Sprintf("global pending approval hold queue is full (%d/%d); retry later", totalCnt, maxTotal),
+				category:   ErrorCategoryConcurrencyLimit,
+				errorCode:  "agent_approval_queue_full",
+				nodeID:     agent.ID,
+				retryAfter: 5,
 			}
 		}
 		initialStatus = types.ExecutionStatusWaiting
@@ -365,8 +410,60 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 			return nil, err
 		}
 	}
-	if err := c.store.CreateExecutionRecord(ctx, exec); err != nil {
-		return nil, fmt.Errorf("create execution record: %w", err)
+	var holdExpiresAt time.Time
+	if holdingForApproval {
+		holdExpiresAt = now.Add(waitTimeout)
+		holdKind := headers.pendingApprovalKind
+		if holdKind == "" {
+			holdKind = types.PendingApprovalCallKindExecute
+		}
+		execMode := "async"
+		if requestedSync {
+			execMode = "sync"
+		}
+		hold := &types.PendingApprovalCall{
+			ExecutionID:             exec.ExecutionID,
+			AgentNodeID:             agent.ID,
+			Kind:                    holdKind,
+			State:                   types.PendingApprovalCallStateHeld,
+			CallerDID:               callerDID,
+			TargetDID:               targetDID,
+			TargetType:              targetType,
+			ExecutionMode:           execMode,
+			RoutedVersion:           routedVersion,
+			ReplaySourceRunID:       headers.replaySourceRunID,
+			ReplayBeforeExecutionID: headers.replayBeforeExecutionID,
+			ReplayMode:              headers.replayMode,
+			HeldAt:                  now,
+			ExpiresAt:               holdExpiresAt,
+		}
+		if err := holdStore.CreateExecutionWithPendingApprovalCall(ctx, exec, hold, maxPerAgent, maxTotal); err != nil {
+			if errors.Is(err, storage.ErrPendingApprovalAgentCapExceeded) {
+				return nil, &executionPreconditionError{
+					code:       http.StatusServiceUnavailable,
+					message:    fmt.Sprintf("pending approval hold queue for agent '%s' is full (cap %d); retry later", agent.ID, maxPerAgent),
+					category:   ErrorCategoryConcurrencyLimit,
+					errorCode:  "agent_approval_queue_full",
+					nodeID:     agent.ID,
+					retryAfter: 5,
+				}
+			}
+			if errors.Is(err, storage.ErrPendingApprovalTotalCapExceeded) {
+				return nil, &executionPreconditionError{
+					code:       http.StatusServiceUnavailable,
+					message:    fmt.Sprintf("global pending approval hold queue is full (cap %d); retry later", maxTotal),
+					category:   ErrorCategoryConcurrencyLimit,
+					errorCode:  "agent_approval_queue_full",
+					nodeID:     agent.ID,
+					retryAfter: 5,
+				}
+			}
+			return nil, fmt.Errorf("persist pending approval hold: %w", err)
+		}
+	} else {
+		if err := c.store.CreateExecutionRecord(ctx, exec); err != nil {
+			return nil, fmt.Errorf("create execution record: %w", err)
+		}
 	}
 	// The node that started a run owns it. Only a root records it: a nested
 	// call joins its parent's run, which already has its owner, and the
@@ -411,37 +508,6 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	recordExecutionDIDs(exec.ExecutionID, callerDID, targetDID)
 
 	if holdingForApproval {
-		expiresAt := now.Add(waitTimeout)
-		holdKind := headers.pendingApprovalKind
-		if holdKind == "" {
-			holdKind = types.PendingApprovalCallKindExecute
-		}
-		execMode := "async"
-		if requestedSync {
-			execMode = "sync"
-		}
-		if holdStore, ok := c.store.(storage.PendingApprovalCallStore); ok {
-			hold := &types.PendingApprovalCall{
-				ExecutionID:             exec.ExecutionID,
-				AgentNodeID:             agent.ID,
-				Kind:                    holdKind,
-				State:                   types.PendingApprovalCallStateHeld,
-				CallerDID:               callerDID,
-				TargetDID:               targetDID,
-				TargetType:              targetType,
-				ExecutionMode:           execMode,
-				RoutedVersion:           routedVersion,
-				ReplaySourceRunID:       headers.replaySourceRunID,
-				ReplayBeforeExecutionID: headers.replayBeforeExecutionID,
-				ReplayMode:              headers.replayMode,
-				HeldAt:                  now,
-				ExpiresAt:               expiresAt,
-			}
-			if err := holdStore.CreatePendingApprovalCall(ctx, hold); err != nil {
-				return nil, fmt.Errorf("persist pending approval hold: %w", err)
-			}
-		}
-
 		pendingTags := services.CollectAllProposedTags(agent)
 		waitingReason := types.ExecutionReasonWaitingForAgentApproval
 		waitingStatus := types.ExecutionStatusWaiting
@@ -450,7 +516,7 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 			"wait_kind":      "agent_approval",
 			"target_node_id": agent.ID,
 			"pending_tags":   pendingTags,
-			"expires_at":     expiresAt.Format(time.RFC3339),
+			"expires_at":     holdExpiresAt.Format(time.RFC3339),
 		})
 		_ = c.store.StoreWorkflowExecutionEvent(ctx, &types.WorkflowExecutionEvent{
 			ExecutionID:  exec.ExecutionID,
@@ -467,7 +533,7 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 			"wait_kind":      "agent_approval",
 			"target_node_id": agent.ID,
 			"pending_tags":   pendingTags,
-			"expires_at":     expiresAt.Format(time.RFC3339),
+			"expires_at":     holdExpiresAt.Format(time.RFC3339),
 		}
 		if callerDID != "" {
 			busData["caller_did"] = callerDID
@@ -522,6 +588,98 @@ func shouldHoldPendingApproval(headers executionHeaders) bool {
 		return false
 	}
 	return GetPendingApprovalConfig().HoldPendingApprovalEnabled()
+}
+
+func (c *executionController) resolveDeferredAccessEvaluator(headers executionHeaders) *services.AccessEvaluator {
+	if headers.deferredAccessEvaluator != nil {
+		return headers.deferredAccessEvaluator
+	}
+	if mgr := GetApprovalHoldManager(); mgr != nil && mgr.authConfig.Enabled && mgr.accessEvaluator != nil {
+		return mgr.accessEvaluator
+	}
+	return nil
+}
+
+func (c *executionController) evaluateDeferredPermission(
+	ctx context.Context,
+	headers executionHeaders,
+	callerDID, targetDID string,
+	target *parsedTarget,
+	agent *types.AgentNode,
+	input map[string]interface{},
+) error {
+	eval := c.resolveDeferredAccessEvaluator(headers)
+	if eval == nil {
+		// Fail closed if the middleware deferred evaluation but no evaluator is available.
+		return &executionPreconditionError{
+			code:      http.StatusForbidden,
+			message:   "Unable to evaluate deferred access policy",
+			category:  ErrorCategoryAgentError,
+			errorCode: "access_denied",
+		}
+	}
+	workflowID := headers.workflowIDHeader
+	if workflowID == "" {
+		workflowID = headers.runID
+	}
+	outcome := eval.EvaluateCall(ctx, services.CallAuthInput{
+		CallerDID:         callerDID,
+		ParentExecutionID: pointerValue(headers.parentExecutionID),
+		TargetAgent:       agent,
+		TargetAgentID:     target.NodeID,
+		TargetDID:         targetDID,
+		FunctionName:      target.TargetName,
+		InputParams:       input,
+		ExecutionID:       headers.executionIDHeader,
+		WorkflowID:        workflowID,
+	})
+	if !outcome.Allowed {
+		status := outcome.HTTPStatus
+		if status == 0 {
+			status = http.StatusForbidden
+		}
+		errCode := outcome.ErrorCode
+		if errCode == "" {
+			errCode = "access_denied"
+		}
+		msg := outcome.Message
+		if msg == "" {
+			msg = "Access denied by policy"
+		}
+		return &executionPreconditionError{
+			code:      status,
+			message:   msg,
+			category:  ErrorCategoryAgentError,
+			errorCode: errCode,
+			nodeID:    outcome.NodeID,
+		}
+	}
+	return nil
+}
+
+func (c *executionController) publishDeferredPendingApprovalDenial(
+	ctx context.Context,
+	headers executionHeaders,
+	callerDID, targetDID string,
+	target *parsedTarget,
+) {
+	eval := c.resolveDeferredAccessEvaluator(headers)
+	if eval == nil {
+		return
+	}
+	workflowID := headers.workflowIDHeader
+	if workflowID == "" {
+		workflowID = headers.runID
+	}
+	eval.PublishHoldTerminalDenial(ctx, services.CallAuthInput{
+		CallerDID:         callerDID,
+		ParentExecutionID: pointerValue(headers.parentExecutionID),
+		TargetAgentID:     target.NodeID,
+		TargetDID:         targetDID,
+		FunctionName:      target.TargetName,
+		ExecutionID:       headers.executionIDHeader,
+		WorkflowID:        workflowID,
+	}, "agent_pending_approval")
 }
 
 func (c *executionController) recheckPendingApprovalTOCTOU(ctx context.Context, agentID string) {

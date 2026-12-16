@@ -602,12 +602,24 @@ func (s *toctouApprovingStore) CreatePendingApprovalCall(ctx context.Context, ca
 	if err := s.LocalStorage.CreatePendingApprovalCall(ctx, call); err != nil {
 		return err
 	}
+	s.triggerApprove(ctx)
+	return nil
+}
+
+func (s *toctouApprovingStore) CreateExecutionWithPendingApprovalCall(ctx context.Context, exec *types.Execution, call *types.PendingApprovalCall, maxPerAgent, maxTotal int) error {
+	if err := s.LocalStorage.CreateExecutionWithPendingApprovalCall(ctx, exec, call, maxPerAgent, maxTotal); err != nil {
+		return err
+	}
+	s.triggerApprove(ctx)
+	return nil
+}
+
+func (s *toctouApprovingStore) triggerApprove(ctx context.Context) {
 	// Simulate admin approving the agent right as the hold row commits.
 	s.approveOnce.Do(func() {
 		tagSvc := services.NewTagApprovalService(config.TagApprovalRulesConfig{DefaultMode: "manual"}, s.LocalStorage)
 		_ = tagSvc.ApproveAgentTags(ctx, s.agentID, []string{"payments"}, "admin")
 	})
-	return nil
 }
 
 func TestApprovalHoldManager_TOCTOUApprovalDuringInsert(t *testing.T) {

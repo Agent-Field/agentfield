@@ -389,36 +389,38 @@ func (c *executionController) writeWaitedExecutionResponse(ctx *gin.Context, _ c
 		logger.Logger.Error().
 			Err(waitErr).
 			Str("execution_id", plan.exec.ExecutionID).
-			Msg("failed to wait for execution completion")
+			Msg("failed to wait for async execution completion")
 
-		// If the sync wait timed out while the execution is still non-terminal
-		// (waiting / queued / running), keep it running/waiting in storage and
-		// return 504 with execution_id, poll_url, and Location header.
-		currentExec, lookupErr := c.store.GetExecutionRecord(context.Background(), plan.exec.ExecutionID)
-		if lookupErr == nil && currentExec != nil && !types.IsTerminalExecutionStatus(currentExec.Status) {
-			pollURL := "/api/v1/executions/" + currentExec.ExecutionID
-			ctx.Header("X-Execution-ID", currentExec.ExecutionID)
-			ctx.Header("X-Run-ID", currentExec.RunID)
-			ctx.Header("Location", pollURL)
-			msg := fmt.Sprintf("Execution remains %s and can be polled at %s", currentExec.Status, pollURL)
-			if currentExec.StatusReason != nil && *currentExec.StatusReason == types.ExecutionReasonWaitingForAgentApproval {
-				msg = fmt.Sprintf("Target agent is still awaiting tag approval; execution remains waiting and can be polled at %s", pollURL)
+		// Only executions that were held for agent tag approval get the new
+		// 504 sync_wait_timeout response with poll_url / Location header;
+		// non-held sync waits preserve their pre-existing error response.
+		if plan.heldForApproval {
+			currentExec, lookupErr := c.store.GetExecutionRecord(context.Background(), plan.exec.ExecutionID)
+			if lookupErr == nil && currentExec != nil && !types.IsTerminalExecutionStatus(currentExec.Status) {
+				pollURL := "/api/v1/executions/" + currentExec.ExecutionID
+				ctx.Header("X-Execution-ID", currentExec.ExecutionID)
+				ctx.Header("X-Run-ID", currentExec.RunID)
+				ctx.Header("Location", pollURL)
+				msg := fmt.Sprintf("Execution remains %s and can be polled at %s", currentExec.Status, pollURL)
+				if currentExec.StatusReason != nil && *currentExec.StatusReason == types.ExecutionReasonWaitingForAgentApproval {
+					msg = fmt.Sprintf("Target agent is still awaiting tag approval; execution remains waiting and can be polled at %s", pollURL)
+				}
+				body := gin.H{
+					"execution_id":    currentExec.ExecutionID,
+					"run_id":          currentExec.RunID,
+					"status":          string(currentExec.Status),
+					"target_agent_id": plan.target.NodeID,
+					"poll_url":        pollURL,
+					"error":           "sync_wait_timeout",
+					"error_category":  string(ErrorCategoryAgentTimeout),
+					"message":         msg,
+				}
+				if currentExec.StatusReason != nil {
+					body["status_reason"] = *currentExec.StatusReason
+				}
+				ctx.JSON(http.StatusGatewayTimeout, body)
+				return
 			}
-			body := gin.H{
-				"execution_id":    currentExec.ExecutionID,
-				"run_id":          currentExec.RunID,
-				"status":          string(currentExec.Status),
-				"target_agent_id": plan.target.NodeID,
-				"poll_url":        pollURL,
-				"error":           "sync_wait_timeout",
-				"error_category":  string(ErrorCategoryAgentTimeout),
-				"message":         msg,
-			}
-			if currentExec.StatusReason != nil {
-				body["status_reason"] = *currentExec.StatusReason
-			}
-			ctx.JSON(http.StatusGatewayTimeout, body)
-			return
 		}
 
 		writeExecutionError(ctx, waitErr)
@@ -445,8 +447,7 @@ func (c *executionController) writeWaitedExecutionResponse(ctx *gin.Context, _ c
 	ctx.Header("X-Execution-ID", exec.ExecutionID)
 	ctx.Header("X-Run-ID", exec.RunID)
 
-	switch exec.Status {
-	case types.ExecutionStatusFailed:
+	if exec.Status == types.ExecutionStatusFailed {
 		errMsg := "execution failed"
 		if exec.ErrorMessage != nil {
 			errMsg = *exec.ErrorMessage
@@ -455,62 +456,73 @@ func (c *executionController) writeWaitedExecutionResponse(ctx *gin.Context, _ c
 			ExecutionID:       exec.ExecutionID,
 			RunID:             exec.RunID,
 			Status:            string(exec.Status),
-			StatusReason:      exec.StatusReason,
 			ErrorMessage:      &errMsg,
 			ErrorDetails:      decodeJSON(exec.ResultPayload),
 			DurationMS:        durationMS,
 			FinishedAt:        finishedAt,
 			WebhookRegistered: exec.WebhookRegistered,
 		}
+		if plan.heldForApproval {
+			response.StatusReason = exec.StatusReason
+		}
 		ctx.JSON(httpStatusForFailedExecution(exec), response)
 		return
+	}
 
-	case types.ExecutionStatusTimeout:
-		errMsg := "execution timed out"
-		if exec.ErrorMessage != nil {
-			errMsg = *exec.ErrorMessage
-		}
-		response := ExecuteResponse{
-			ExecutionID:       exec.ExecutionID,
-			RunID:             exec.RunID,
-			Status:            string(exec.Status),
-			StatusReason:      exec.StatusReason,
-			ErrorMessage:      &errMsg,
-			DurationMS:        durationMS,
-			FinishedAt:        finishedAt,
-			WebhookRegistered: exec.WebhookRegistered,
-		}
-		ctx.JSON(http.StatusGatewayTimeout, response)
-		return
+	// Only executions that were held for agent tag approval map timeout -> 504
+	// and cancelled -> 409; never-held sync waits preserve their exact pre-existing
+	// HTTP 200 response with the execution's status.
+	if plan.heldForApproval {
+		switch exec.Status {
+		case types.ExecutionStatusTimeout:
+			errMsg := "execution timed out"
+			if exec.ErrorMessage != nil {
+				errMsg = *exec.ErrorMessage
+			}
+			response := ExecuteResponse{
+				ExecutionID:       exec.ExecutionID,
+				RunID:             exec.RunID,
+				Status:            string(exec.Status),
+				StatusReason:      exec.StatusReason,
+				ErrorMessage:      &errMsg,
+				DurationMS:        durationMS,
+				FinishedAt:        finishedAt,
+				WebhookRegistered: exec.WebhookRegistered,
+			}
+			ctx.JSON(http.StatusGatewayTimeout, response)
+			return
 
-	case types.ExecutionStatusCancelled:
-		errMsg := "execution cancelled"
-		if exec.ErrorMessage != nil {
-			errMsg = *exec.ErrorMessage
+		case types.ExecutionStatusCancelled:
+			errMsg := "execution cancelled"
+			if exec.ErrorMessage != nil {
+				errMsg = *exec.ErrorMessage
+			}
+			response := ExecuteResponse{
+				ExecutionID:       exec.ExecutionID,
+				RunID:             exec.RunID,
+				Status:            string(exec.Status),
+				StatusReason:      exec.StatusReason,
+				ErrorMessage:      &errMsg,
+				DurationMS:        durationMS,
+				FinishedAt:        finishedAt,
+				WebhookRegistered: exec.WebhookRegistered,
+			}
+			ctx.JSON(http.StatusConflict, response)
+			return
 		}
-		response := ExecuteResponse{
-			ExecutionID:       exec.ExecutionID,
-			RunID:             exec.RunID,
-			Status:            string(exec.Status),
-			StatusReason:      exec.StatusReason,
-			ErrorMessage:      &errMsg,
-			DurationMS:        durationMS,
-			FinishedAt:        finishedAt,
-			WebhookRegistered: exec.WebhookRegistered,
-		}
-		ctx.JSON(http.StatusConflict, response)
-		return
 	}
 
 	response := ExecuteResponse{
 		ExecutionID:       exec.ExecutionID,
 		RunID:             exec.RunID,
 		Status:            string(exec.Status),
-		StatusReason:      exec.StatusReason,
 		Result:            result,
 		DurationMS:        durationMS,
 		FinishedAt:        finishedAt,
 		WebhookRegistered: exec.WebhookRegistered,
+	}
+	if plan.heldForApproval {
+		response.StatusReason = exec.StatusReason
 	}
 	if plan.routedVersion != "" {
 		ctx.Header("X-Routed-Version", plan.routedVersion)

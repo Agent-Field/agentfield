@@ -248,8 +248,10 @@ func TestPermissionMiddleware_PendingApprovalRejectModeAndHeaderOptOut_Returns50
 	}
 }
 
-func TestPermissionMiddleware_LegacyReasonerAndSkillRoutes_EnforcePolicyAndPendingApproval(t *testing.T) {
+func TestPermissionMiddleware_RejectMode_MatchesPreExistingOrderAndLegacyCompat(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+
+	const suspendedCallerDID = "did:web:localhost:agents:suspended-caller"
 
 	resolver := &pendingApprovalTestResolver{
 		agents: map[string]*types.AgentNode{
@@ -263,54 +265,84 @@ func TestPermissionMiddleware_LegacyReasonerAndSkillRoutes_EnforcePolicyAndPendi
 				LifecycleStatus: types.AgentStatusPendingApproval,
 			},
 		},
+		suspensions: map[string]*types.SuspendedNode{
+			"suspended-caller": {NodeID: "suspended-caller", Reason: "abuse"},
+		},
+	}
+	didResolver := &permissionDIDResolverStub{
+		dids: map[string]string{
+			suspendedCallerDID: "suspended-caller",
+		},
 	}
 
-	makeRouter := func(hold bool) *gin.Engine {
+	t.Run("legacy reasoner and skill routes keep pre-existing middleware passthrough", func(t *testing.T) {
 		r := gin.New()
 		mw := PermissionCheckMiddleware(
 			&testPolicyService{result: &types.PolicyEvaluationResult{Matched: true, Allowed: false, PolicyID: 7, PolicyName: "deny-payments", Reason: "denied"}},
 			nil,
 			resolver,
-			&permissionDIDResolverStub{},
-			PermissionConfig{Enabled: true, DefaultDeny: true, HoldPendingApproval: hold},
+			didResolver,
+			PermissionConfig{Enabled: true, DefaultDeny: true, HoldPendingApproval: true},
 		)
 		r.POST("/api/v1/reasoners/:reasoner_id", mw, func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"pending": IsTargetPendingApproval(c)})
+			c.JSON(http.StatusOK, gin.H{"passed": true})
 		})
 		r.POST("/api/v1/skills/:skill_id", mw, func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"pending": IsTargetPendingApproval(c)})
+			c.JSON(http.StatusOK, gin.H{"passed": true})
 		})
-		return r
-	}
-
-	t.Run("legacy reasoner and skill routes enforce policy deny instead of bypassing", func(t *testing.T) {
-		router := makeRouter(true)
 		for _, path := range []string{"/api/v1/reasoners/ready-node.charge", "/api/v1/skills/ready-node.refund"} {
 			req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"input":{}}`))
 			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, req)
-			require.Equal(t, http.StatusForbidden, rec.Code, path)
-			require.Contains(t, rec.Body.String(), "access_denied")
+			r.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code, path)
 		}
 	})
 
-	t.Run("legacy routes honor pending_approval reject and wait modes", func(t *testing.T) {
-		rejectRouter := makeRouter(false)
-		for _, path := range []string{"/api/v1/reasoners/pending-node.charge", "/api/v1/skills/pending-node.refund"} {
-			req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"input":{}}`))
-			rec := httptest.NewRecorder()
-			rejectRouter.ServeHTTP(rec, req)
-			require.Equal(t, http.StatusServiceUnavailable, rec.Code, path)
-			require.Contains(t, rec.Body.String(), "agent_pending_approval")
-		}
+	t.Run("reject mode checks pending_approval before suspended caller (origin/main order)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			holdEnabled bool
+			header      string
+		}{
+			{name: "reject policy", holdEnabled: false},
+			{name: "wait policy with reject header", holdEnabled: true, header: "reject"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ch := events.GlobalAccessEventBus.Subscribe(t.Name())
+				defer events.GlobalAccessEventBus.Unsubscribe(t.Name())
 
-		waitRouter := makeRouter(true)
-		for _, path := range []string{"/api/v1/reasoners/pending-node.charge", "/api/v1/skills/pending-node.refund"} {
-			req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"input":{}}`))
-			rec := httptest.NewRecorder()
-			waitRouter.ServeHTTP(rec, req)
-			require.Equal(t, http.StatusOK, rec.Code, path)
-			require.Contains(t, rec.Body.String(), `"pending":true`)
+				r := gin.New()
+				r.Use(func(c *gin.Context) {
+					c.Set(string(VerifiedCallerDIDKey), suspendedCallerDID)
+					c.Next()
+				})
+				r.Use(PermissionCheckMiddleware(
+					&testPolicyService{},
+					nil,
+					resolver,
+					didResolver,
+					PermissionConfig{Enabled: true, HoldPendingApproval: tc.holdEnabled},
+				))
+				r.POST("/api/v1/execute/:target", func(c *gin.Context) {
+					t.Fatal("handler must not run in reject mode")
+				})
+
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/execute/pending-node.work", bytes.NewBufferString(`{}`))
+				if tc.header != "" {
+					req.Header.Set(PendingApprovalHeader, tc.header)
+				}
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, req)
+
+				require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+				require.Contains(t, rec.Body.String(), `"error":"agent_pending_approval"`)
+				require.Contains(t, rec.Body.String(), `"target_agent_id":"pending-node"`)
+
+				got := drainAccessEvents(ch, 50*time.Millisecond)
+				require.Len(t, got, 1)
+				require.Equal(t, "deny", got[0].Decision)
+				require.Equal(t, "agent_pending_approval", got[0].Reason)
+			})
 		}
 	})
 }

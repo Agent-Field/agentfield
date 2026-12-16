@@ -149,7 +149,7 @@ func (d *TriggerDispatcher) DispatchEvent(ctx context.Context, trig *types.Trigg
 		d.markFailed(ctx, ev.ID, "agent_suspended")
 		return
 	}
-	if node.LifecycleStatus == types.AgentStatusPendingApproval {
+	if node.LifecycleStatus == types.AgentStatusPendingApproval && d.authConfig.HoldPendingApprovalEnabled() {
 		d.handlePendingApprovalEvent(ctx, node, trig, ev)
 		return
 	}
@@ -596,17 +596,25 @@ func (d *TriggerDispatcher) handlePendingApprovalEvent(ctx context.Context, node
 	}
 
 	holdStore, hasHoldStore := d.storage.(storage.PendingApprovalCallStore)
-	if hasHoldStore {
-		maxPerAgent := d.authConfig.EffectiveMaxPendingApprovalCallsPerAgent()
-		if cnt, err := holdStore.CountActivePendingApprovalCalls(ctx, node.ID); err == nil && cnt >= maxPerAgent {
-			d.markFailed(ctx, ev.ID, "agent_approval_queue_full")
-			return
-		}
-		maxTotal := d.authConfig.EffectiveMaxPendingApprovalCallsTotal()
-		if total, err := holdStore.CountTotalActivePendingApprovalCalls(ctx); err == nil && total >= maxTotal {
-			d.markFailed(ctx, ev.ID, "agent_approval_queue_full")
-			return
-		}
+	if !hasHoldStore {
+		d.markFailed(ctx, ev.ID, "agent_pending_approval")
+		return
+	}
+	maxPerAgent := d.authConfig.EffectiveMaxPendingApprovalCallsPerAgent()
+	maxTotal := d.authConfig.EffectiveMaxPendingApprovalCallsTotal()
+	if cnt, err := holdStore.CountActivePendingApprovalCalls(ctx, node.ID); err != nil {
+		d.markFailed(ctx, ev.ID, fmt.Sprintf("check pending approval queue cap: %v", err))
+		return
+	} else if cnt >= maxPerAgent {
+		d.markFailed(ctx, ev.ID, "agent_approval_queue_full")
+		return
+	}
+	if total, err := holdStore.CountTotalActivePendingApprovalCalls(ctx); err != nil {
+		d.markFailed(ctx, ev.ID, fmt.Sprintf("check global pending approval queue cap: %v", err))
+		return
+	} else if total >= maxTotal {
+		d.markFailed(ctx, ev.ID, "agent_approval_queue_full")
+		return
 	}
 
 	parentVCID := ev.VCID
@@ -660,7 +668,25 @@ func (d *TriggerDispatcher) handlePendingApprovalEvent(ctx context.Context, node
 	requestID := utils.GenerateAgentFieldRequestID()
 	waitingReason := types.ExecutionReasonWaitingForAgentApproval
 
-	if err := d.createWaitingDispatchRecords(ctx, node, trig, ev, dispatchWorkflowID, dispatchExecutionID, requestID, body, waitingReason); err != nil {
+	hold := &types.PendingApprovalCall{
+		ExecutionID:    dispatchExecutionID,
+		AgentNodeID:    node.ID,
+		Kind:           types.PendingApprovalCallKindTrigger,
+		State:          types.PendingApprovalCallStateHeld,
+		TargetType:     "reasoner",
+		ExecutionMode:  "async",
+		InboundEventID: ev.ID,
+		TriggerID:      trig.ID,
+		ParentVCID:     parentVCID,
+		RequestID:      requestID,
+		HeldAt:         now,
+		ExpiresAt:      expiresAt,
+	}
+	if err := d.createWaitingDispatchRecords(ctx, holdStore, node, trig, ev, dispatchWorkflowID, dispatchExecutionID, requestID, body, waitingReason, hold, maxPerAgent, maxTotal); err != nil {
+		if errors.Is(err, storage.ErrPendingApprovalAgentCapExceeded) || errors.Is(err, storage.ErrPendingApprovalTotalCapExceeded) {
+			d.markFailed(ctx, ev.ID, "agent_approval_queue_full")
+			return
+		}
 		d.markFailed(ctx, ev.ID, fmt.Sprintf("create held dispatch execution record: %v", err))
 		return
 	}
@@ -669,28 +695,6 @@ func (d *TriggerDispatcher) handlePendingApprovalEvent(ctx context.Context, node
 	}
 	if err := d.storage.MarkInboundEventProcessed(ctx, ev.ID, types.InboundEventStatusWaitingApproval, "", parentVCID); err != nil {
 		logger.Logger.Warn().Err(err).Str("event_id", ev.ID).Msg("failed to mark inbound event waiting_approval")
-	}
-
-	if hasHoldStore {
-		hold := &types.PendingApprovalCall{
-			ExecutionID:    dispatchExecutionID,
-			AgentNodeID:    node.ID,
-			Kind:           types.PendingApprovalCallKindTrigger,
-			State:          types.PendingApprovalCallStateHeld,
-			TargetType:     "reasoner",
-			ExecutionMode:  "async",
-			InboundEventID: ev.ID,
-			TriggerID:      trig.ID,
-			ParentVCID:     parentVCID,
-			RequestID:      requestID,
-			HeldAt:         now,
-			ExpiresAt:      expiresAt,
-		}
-		if err := holdStore.CreatePendingApprovalCall(ctx, hold); err != nil {
-			d.failDispatchExecution(ctx, dispatchExecutionID, fmt.Sprintf("persist pending approval call: %v", err))
-			d.markFailed(ctx, ev.ID, fmt.Sprintf("persist pending approval call: %v", err))
-			return
-		}
 	}
 
 	pendingTags := CollectAllProposedTags(node)
@@ -740,7 +744,18 @@ func (d *TriggerDispatcher) handlePendingApprovalEvent(ctx context.Context, node
 	}
 }
 
-func (d *TriggerDispatcher) createWaitingDispatchRecords(ctx context.Context, node *types.AgentNode, trig *types.Trigger, ev *types.InboundEvent, workflowID, executionID, requestID string, input []byte, reason string) error {
+func (d *TriggerDispatcher) createWaitingDispatchRecords(
+	ctx context.Context,
+	holdStore storage.PendingApprovalCallStore,
+	node *types.AgentNode,
+	trig *types.Trigger,
+	ev *types.InboundEvent,
+	workflowID, executionID, requestID string,
+	input []byte,
+	reason string,
+	hold *types.PendingApprovalCall,
+	maxPerAgent, maxTotal int,
+) error {
 	now := time.Now().UTC()
 	runID := workflowID
 	workflowName := fmt.Sprintf("%s.%s", node.ID, trig.TargetReasoner)
@@ -759,7 +774,7 @@ func (d *TriggerDispatcher) createWaitingDispatchRecords(ctx context.Context, no
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := d.storage.CreateExecutionRecord(ctx, exec); err != nil {
+	if err := holdStore.CreateExecutionWithPendingApprovalCall(ctx, exec, hold, maxPerAgent, maxTotal); err != nil {
 		return err
 	}
 	if owners, ok := d.storage.(runOwnerSetter); ok {
@@ -794,6 +809,7 @@ func (d *TriggerDispatcher) createWaitingDispatchRecords(ctx context.Context, no
 	}
 	if err := d.storage.StoreWorkflowExecution(ctx, workflowExec); err != nil {
 		d.failDispatchExecution(ctx, executionID, fmt.Sprintf("store workflow execution: %v", err))
+		_ = holdStore.SettlePendingApprovalCall(ctx, executionID, types.PendingApprovalCallStateFailed, time.Now().UTC())
 		return err
 	}
 	return nil
@@ -813,7 +829,7 @@ func (d *TriggerDispatcher) DispatchHeldEvent(ctx context.Context, call *types.P
 		d.FailHeldEvent(ctx, call.InboundEventID, "held execution record not found")
 		return nil
 	}
-	if types.IsTerminalExecutionStatus(exec.Status) {
+	if exec.Status != types.ExecutionStatusWaiting {
 		if exec.Status == types.ExecutionStatusCancelled {
 			d.FailHeldEvent(ctx, call.InboundEventID, "execution cancelled")
 		}
@@ -861,12 +877,13 @@ func (d *TriggerDispatcher) DispatchHeldEvent(ctx context.Context, call *types.P
 		instanceID = id
 	}
 
-	// Transition execution + workflow_execution from waiting -> running.
-	if _, err := d.storage.UpdateExecutionRecord(ctx, call.ExecutionID, func(current *types.Execution) (*types.Execution, error) {
+	// Guarded transition waiting -> running so a concurrent cancel wins cleanly.
+	var transitioned bool
+	updatedExec, err := d.storage.UpdateExecutionRecord(ctx, call.ExecutionID, func(current *types.Execution) (*types.Execution, error) {
 		if current == nil {
 			return nil, fmt.Errorf("execution %s not found", call.ExecutionID)
 		}
-		if types.IsTerminalExecutionStatus(current.Status) {
+		if current.Status != types.ExecutionStatusWaiting {
 			return current, nil
 		}
 		current.Status = types.ExecutionStatusRunning
@@ -875,15 +892,29 @@ func (d *TriggerDispatcher) DispatchHeldEvent(ctx context.Context, call *types.P
 			current.InstanceID = instanceID
 		}
 		current.UpdatedAt = now
+		transitioned = true
 		return current, nil
-	}); err != nil {
+	})
+	if err != nil {
+		if d.link != nil {
+			d.link.ReleaseAssignment(ctx, node.ID, call.ExecutionID)
+		}
 		return err
+	}
+	if !transitioned {
+		if d.link != nil {
+			d.link.ReleaseAssignment(ctx, node.ID, call.ExecutionID)
+		}
+		if updatedExec != nil && updatedExec.Status == types.ExecutionStatusCancelled {
+			d.FailHeldEvent(ctx, ev.ID, "execution cancelled")
+		}
+		return nil
 	}
 	_ = d.storage.UpdateWorkflowExecution(ctx, call.ExecutionID, func(current *types.WorkflowExecution) (*types.WorkflowExecution, error) {
 		if current == nil {
 			return nil, nil
 		}
-		if types.IsTerminalExecutionStatus(current.Status) {
+		if current.Status != string(types.ExecutionStatusWaiting) {
 			return current, nil
 		}
 		current.Status = string(types.ExecutionStatusRunning)

@@ -512,10 +512,10 @@ func TestMCP_ExecuteReasonerPoolStoppedExercisesPersistenceFailure(t *testing.T)
 func TestMCP_ExecuteReasonerAuthorizesAndBindsRunToVerifiedCaller(t *testing.T) {
 	store := newMCPTestStore(mcpActiveAgent())
 	var gotCaller, gotTarget string
-	router := newMCPTestRouterWithCaller(t, store, func(_ context.Context, callerDID, target string, input map[string]interface{}) (string, error) {
+	router := newMCPTestRouterWithCaller(t, store, func(_ context.Context, callerDID, target string, input map[string]interface{}) (string, *services.AccessEvaluator, bool, error) {
 		gotCaller, gotTarget = callerDID, target
 		require.Equal(t, map[string]interface{}{"goal": "ship"}, input)
-		return "did:web:example.com:agents:planner", nil
+		return "did:web:example.com:agents:planner", nil, false, nil
 	}, "did:web:example.com:agents:caller")
 
 	payload, isErr := mcpCallTool(t, router, "execute_reasoner", map[string]interface{}{

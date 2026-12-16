@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,9 @@ import (
 const (
 	defaultApprovalHoldSweepInterval = 10 * time.Second
 	defaultApprovalHoldClaimLeaseTTL = 30 * time.Second
+	defaultApprovalHoldWorkers       = 8
+	initialApprovalHoldRetryBackoff  = 150 * time.Millisecond
+	maxApprovalHoldRetryBackoff      = 2 * time.Second
 )
 
 var (
@@ -79,7 +83,10 @@ type ApprovalHoldManager struct {
 	sweepInterval     time.Duration
 	claimLeaseTTL     time.Duration
 
-	nodeLocks sync.Map // agentNodeID -> *sync.Mutex
+	nodeLocks      sync.Map      // agentNodeID -> *sync.Mutex
+	nodeBackoff    sync.Map      // agentNodeID -> time.Duration
+	retryScheduled sync.Map      // agentNodeID -> struct{}
+	nodeSem        chan struct{} // bounds concurrent per-agent reconcile workers
 
 	mu         sync.Mutex
 	started    bool
@@ -133,6 +140,7 @@ func NewApprovalHoldManager(cfg ApprovalHoldManagerConfig) *ApprovalHoldManager 
 		instanceID:        instanceID,
 		sweepInterval:     sweepInterval,
 		claimLeaseTTL:     leaseTTL,
+		nodeSem:           make(chan struct{}, defaultApprovalHoldWorkers),
 	}
 }
 
@@ -187,7 +195,7 @@ func (m *ApprovalHoldManager) Start(ctx context.Context) {
 				return
 			case <-ticker.C:
 				m.SweepExpired(loopCtx)
-				m.ReconcileAll(loopCtx)
+				m.reconcileAllAsync(loopCtx)
 			}
 		}
 	}()
@@ -208,7 +216,20 @@ func (m *ApprovalHoldManager) Stop() {
 	m.wg.Wait()
 }
 
-// Recover runs startup recovery over all durable pending_approval_calls rows.
+func (m *ApprovalHoldManager) recoveryContext(fallback context.Context) context.Context {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loopCtx != nil {
+		return m.loopCtx
+	}
+	if fallback != nil {
+		return fallback
+	}
+	return context.Background()
+}
+
+// Recover triggers startup recovery over all durable pending_approval_calls rows
+// without blocking server startup on any slow agent.
 func (m *ApprovalHoldManager) Recover(ctx context.Context) {
 	if m == nil {
 		return
@@ -217,7 +238,7 @@ func (m *ApprovalHoldManager) Recover(ctx context.Context) {
 		ctx = context.Background()
 	}
 	m.SweepExpired(ctx)
-	m.ReconcileAll(ctx)
+	m.reconcileAllAsync(m.recoveryContext(ctx))
 }
 
 // NotifyApproved schedules asynchronous FIFO settlement after tags are approved.
@@ -280,8 +301,44 @@ func (m *ApprovalHoldManager) spawnAsync(fn func(ctx context.Context)) {
 }
 
 // ReconcileAll inspects every agent with active held rows and settles each one
-// according to its current persisted state.
+// concurrently using a bounded worker pool so one slow agent cannot block others.
+// Agents currently being settled on this replica are skipped via TryLock.
 func (m *ApprovalHoldManager) ReconcileAll(ctx context.Context) {
+	hs, ok := m.holdStore()
+	if !ok {
+		return
+	}
+	nodeIDs, err := hs.ListDistinctPendingApprovalNodeIDs(ctx)
+	if err != nil {
+		logger.Logger.Warn().Err(err).Msg("approval hold: failed to list distinct pending node IDs")
+		return
+	}
+	var wg sync.WaitGroup
+	for _, nodeID := range nodeIDs {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case m.nodeSem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
+		wg.Add(1)
+		go func(id string) {
+			defer func() {
+				<-m.nodeSem
+				wg.Done()
+			}()
+			m.settleAgentTryLock(ctx, id)
+		}(nodeID)
+	}
+	wg.Wait()
+}
+
+// reconcileAllAsync dispatches per-agent reconciliation off the sweep goroutine
+// using the bounded worker pool so neither startup nor periodic ticks block on one agent.
+func (m *ApprovalHoldManager) reconcileAllAsync(ctx context.Context) {
 	hs, ok := m.holdStore()
 	if !ok {
 		return
@@ -295,11 +352,61 @@ func (m *ApprovalHoldManager) ReconcileAll(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		m.SettleAgent(ctx, nodeID)
+		id := nodeID
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			select {
+			case m.nodeSem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-m.nodeSem }()
+			m.settleAgentTryLock(ctx, id)
+		}()
 	}
 }
 
-// SweepExpired claims and times out every held call whose expires_at has passed.
+func (m *ApprovalHoldManager) scheduleDelayedSettle(agentID string) {
+	if m == nil || strings.TrimSpace(agentID) == "" {
+		return
+	}
+	if _, already := m.retryScheduled.LoadOrStore(agentID, struct{}{}); already {
+		return
+	}
+	delay := initialApprovalHoldRetryBackoff
+	if prev, ok := m.nodeBackoff.Load(agentID); ok {
+		if d, ok := prev.(time.Duration); ok && d > 0 {
+			delay = d * 2
+			if delay > maxApprovalHoldRetryBackoff {
+				delay = maxApprovalHoldRetryBackoff
+			}
+		}
+	}
+	m.nodeBackoff.Store(agentID, delay)
+
+	ctx := m.baseContext()
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		if !sleepWithContext(ctx, delay) {
+			m.retryScheduled.Delete(agentID)
+			return
+		}
+		select {
+		case m.nodeSem <- struct{}{}:
+		case <-ctx.Done():
+			m.retryScheduled.Delete(agentID)
+			return
+		}
+		defer func() { <-m.nodeSem }()
+		m.retryScheduled.Delete(agentID)
+		m.settleAgentTryLock(ctx, agentID)
+	}()
+}
+
+// SweepExpired claims and times out expired held calls whose target agent is not
+// approved. Uses TryLock per agent so one busy agent never stalls expiry for others.
 func (m *ApprovalHoldManager) SweepExpired(ctx context.Context) {
 	hs, ok := m.holdStore()
 	if !ok {
@@ -311,12 +418,25 @@ func (m *ApprovalHoldManager) SweepExpired(ctx context.Context) {
 		logger.Logger.Warn().Err(err).Msg("approval hold: failed to list expired calls")
 		return
 	}
+	stateCache := make(map[string]holdAgentState)
 	for _, call := range expired {
 		if ctx.Err() != nil {
 			return
 		}
+		state, cached := stateCache[call.AgentNodeID]
+		if !cached {
+			_, state = m.inspectAgentState(ctx, call.AgentNodeID)
+			stateCache[call.AgentNodeID] = state
+		}
+		// Never fail a call in the timeout sweep when its agent is already approved
+		// (or when agent state cannot be determined due to a transient store error).
+		if state == holdAgentStateApproved || state == holdAgentStateUnknown {
+			continue
+		}
 		mu := m.nodeLock(call.AgentNodeID)
-		mu.Lock()
+		if !mu.TryLock() {
+			continue
+		}
 		claimed, claimErr := hs.ClaimPendingApprovalCall(ctx, call.ExecutionID, m.instanceID, time.Now().UTC().Add(m.claimLeaseTTL))
 		if claimErr == nil && claimed {
 			m.expireClaimedCall(ctx, hs, call)
@@ -333,10 +453,35 @@ func (m *ApprovalHoldManager) SettleAgent(ctx context.Context, agentID string) {
 	}
 	mu := m.nodeLock(agentID)
 	mu.Lock()
-	defer mu.Unlock()
+	retryLater := m.settleAgentLocked(ctx, hs, agentID)
+	mu.Unlock()
+	if retryLater {
+		m.scheduleDelayedSettle(agentID)
+	}
+}
 
+func (m *ApprovalHoldManager) settleAgentTryLock(ctx context.Context, agentID string) {
+	hs, ok := m.holdStore()
+	if !ok || strings.TrimSpace(agentID) == "" {
+		return
+	}
+	mu := m.nodeLock(agentID)
+	if !mu.TryLock() {
+		return
+	}
+	retryLater := m.settleAgentLocked(ctx, hs, agentID)
+	mu.Unlock()
+	if retryLater {
+		m.scheduleDelayedSettle(agentID)
+	}
+}
+
+func (m *ApprovalHoldManager) settleAgentLocked(ctx context.Context, hs storage.PendingApprovalCallStore, agentID string) (retryLater bool) {
 	agent, state := m.inspectAgentState(ctx, agentID)
 	switch state {
+	case holdAgentStateUnknown:
+		// Transient storage error: leave rows held and retry on the next tick.
+		return false
 	case holdAgentStateMissing:
 		m.failAllHeldLocked(ctx, hs, agentID, types.ExecutionReasonAgentRemoved,
 			fmt.Sprintf("target agent '%s' was removed before tag approval completed", agentID))
@@ -349,8 +494,9 @@ func (m *ApprovalHoldManager) SettleAgent(ctx context.Context, agentID string) {
 		// Still pending approval; only expire rows whose deadline passed.
 		m.expireDueForAgentLocked(ctx, hs, agentID)
 	case holdAgentStateApproved:
-		m.drainApprovedLocked(ctx, hs, agentID, agent)
+		return m.drainApprovedLocked(ctx, hs, agentID, agent)
 	}
+	return false
 }
 
 // FailRejectedAgent fails all held calls for agentID with agent_approval_rejected.
@@ -405,6 +551,7 @@ const (
 	holdAgentStateRejected
 	holdAgentStateSuspended
 	holdAgentStateMissing
+	holdAgentStateUnknown
 )
 
 type approvalNodeSuspensionLookup interface {
@@ -422,7 +569,22 @@ func (m *ApprovalHoldManager) inspectAgentState(ctx context.Context, agentID str
 	agent, err := m.store.GetAgent(ctx, agentID)
 	if err != nil || agent == nil {
 		versions, listErr := m.store.ListAgentVersions(ctx, agentID)
-		if listErr != nil || len(versions) == 0 {
+		if listErr != nil {
+			logger.Logger.Warn().
+				Err(listErr).
+				AnErr("get_agent_err", err).
+				Str("agent_id", agentID).
+				Msg("approval hold: storage error inspecting agent state; skipping tick")
+			return nil, holdAgentStateUnknown
+		}
+		if len(versions) == 0 {
+			if err != nil && !isAgentNotFoundError(err) && !errors.Is(err, sql.ErrNoRows) {
+				logger.Logger.Warn().
+					Err(err).
+					Str("agent_id", agentID).
+					Msg("approval hold: non-not-found error from GetAgent; skipping tick")
+				return nil, holdAgentStateUnknown
+			}
 			return nil, holdAgentStateMissing
 		}
 		for _, v := range versions {
@@ -458,9 +620,49 @@ func (m *ApprovalHoldManager) inspectAgentState(ctx context.Context, agentID str
 	return agent, holdAgentStateApproved
 }
 
+func (m *ApprovalHoldManager) releaseClaim(ctx context.Context, hs storage.PendingApprovalCallStore, executionID string) {
+	base := ctx
+	if base == nil {
+		base = context.Background()
+	}
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(base), 5*time.Second)
+	defer cancel()
+	if err := hs.ReleasePendingApprovalCallClaim(releaseCtx, executionID, m.instanceID); err != nil {
+		logger.Logger.Warn().Err(err).Str("execution_id", executionID).Msg("approval hold: failed to release claim")
+	}
+}
+
+func (m *ApprovalHoldManager) settleClaimed(ctx context.Context, hs storage.PendingApprovalCallStore, executionID, finalState string, settledAt time.Time) {
+	base := ctx
+	if base == nil {
+		base = context.Background()
+	}
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(base), 5*time.Second)
+	defer cancel()
+	if _, err := hs.SettleClaimedPendingApprovalCall(settleCtx, executionID, m.instanceID, finalState, settledAt); err != nil {
+		logger.Logger.Warn().Err(err).Str("execution_id", executionID).Str("final_state", finalState).Msg("approval hold: failed to settle claimed call")
+	}
+}
+
+func settleStateForNonWaitingExecution(exec *types.Execution, fallback string) string {
+	if exec == nil {
+		return fallback
+	}
+	switch exec.Status {
+	case types.ExecutionStatusCancelled:
+		return types.PendingApprovalCallStateCancelled
+	case types.ExecutionStatusQueued, types.ExecutionStatusRunning, types.ExecutionStatusSucceeded:
+		return types.PendingApprovalCallStateDispatched
+	case types.ExecutionStatusTimeout:
+		return types.PendingApprovalCallStateTimedOut
+	default:
+		return fallback
+	}
+}
+
 func (m *ApprovalHoldManager) expireDueForAgentLocked(ctx context.Context, hs storage.PendingApprovalCallStore, agentID string) {
 	now := time.Now().UTC()
-	calls, err := hs.ListPendingApprovalCalls(ctx, agentID, []string{types.PendingApprovalCallStateHeld}, 200)
+	calls, err := hs.ListReleasablePendingApprovalCalls(ctx, agentID, now, 200)
 	if err != nil {
 		return
 	}
@@ -478,16 +680,13 @@ func (m *ApprovalHoldManager) expireDueForAgentLocked(ctx context.Context, hs st
 func (m *ApprovalHoldManager) expireClaimedCall(ctx context.Context, hs storage.PendingApprovalCallStore, call *types.PendingApprovalCall) {
 	exec, err := m.store.GetExecutionRecord(ctx, call.ExecutionID)
 	if err != nil {
-		_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
+		m.releaseClaim(ctx, hs, call.ExecutionID)
 		return
 	}
 	now := time.Now().UTC()
-	if exec == nil || types.IsTerminalExecutionStatus(exec.Status) {
-		finalState := types.PendingApprovalCallStateTimedOut
-		if exec != nil && exec.Status == types.ExecutionStatusCancelled {
-			finalState = types.PendingApprovalCallStateCancelled
-		}
-		_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, finalState, now)
+	if exec == nil || exec.Status != types.ExecutionStatusWaiting {
+		finalState := settleStateForNonWaitingExecution(exec, types.PendingApprovalCallStateTimedOut)
+		m.settleClaimed(ctx, hs, call.ExecutionID, finalState, now)
 		return
 	}
 
@@ -501,7 +700,7 @@ func (m *ApprovalHoldManager) expireClaimedCall(ctx context.Context, hs storage.
 
 func (m *ApprovalHoldManager) failAllHeldLocked(ctx context.Context, hs storage.PendingApprovalCallStore, agentID, reason, message string) {
 	for {
-		calls, err := hs.ListPendingApprovalCalls(ctx, agentID, []string{types.PendingApprovalCallStateHeld}, 100)
+		calls, err := hs.ListReleasablePendingApprovalCalls(ctx, agentID, time.Now().UTC(), 100)
 		if err != nil {
 			logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("approval hold: failed to list held calls for failure settlement")
 			return
@@ -518,18 +717,15 @@ func (m *ApprovalHoldManager) failAllHeldLocked(ctx context.Context, hs storage.
 			if claimErr != nil || !claimed {
 				continue
 			}
-			progressed++
 			exec, execErr := m.store.GetExecutionRecord(ctx, call.ExecutionID)
 			if execErr != nil {
-				_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
+				m.releaseClaim(ctx, hs, call.ExecutionID)
 				continue
 			}
-			if exec == nil || types.IsTerminalExecutionStatus(exec.Status) {
-				finalState := types.PendingApprovalCallStateFailed
-				if exec != nil && exec.Status == types.ExecutionStatusCancelled {
-					finalState = types.PendingApprovalCallStateCancelled
-				}
-				_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, finalState, time.Now().UTC())
+			progressed++
+			if exec == nil || exec.Status != types.ExecutionStatusWaiting {
+				finalState := settleStateForNonWaitingExecution(exec, types.PendingApprovalCallStateFailed)
+				m.settleClaimed(ctx, hs, call.ExecutionID, finalState, time.Now().UTC())
 				continue
 			}
 			m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusFailed, reason, message, types.PendingApprovalCallStateFailed, true)
@@ -540,45 +736,57 @@ func (m *ApprovalHoldManager) failAllHeldLocked(ctx context.Context, hs storage.
 	}
 }
 
-func (m *ApprovalHoldManager) drainApprovedLocked(ctx context.Context, hs storage.PendingApprovalCallStore, agentID string, initialAgent *types.AgentNode) {
+type releaseOutcome int
+
+const (
+	releaseOutcomeProgressed releaseOutcome = iota
+	releaseOutcomeSkip
+	releaseOutcomeStop
+	releaseOutcomeRetryLater
+)
+
+func (m *ApprovalHoldManager) drainApprovedLocked(ctx context.Context, hs storage.PendingApprovalCallStore, agentID string, initialAgent *types.AgentNode) (retryLater bool) {
 	for {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
-		calls, err := hs.ListPendingApprovalCalls(ctx, agentID, []string{types.PendingApprovalCallStateHeld}, 100)
+		calls, err := hs.ListReleasablePendingApprovalCalls(ctx, agentID, time.Now().UTC(), 100)
 		if err != nil {
-			logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("approval hold: failed to list held calls for approved agent")
-			return
+			logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("approval hold: failed to list releasable calls for approved agent")
+			return false
 		}
 		if len(calls) == 0 {
-			return
+			m.nodeBackoff.Delete(agentID)
+			return false
 		}
 
 		agent := initialAgent
 		progressed := 0
 		for _, call := range calls {
 			if ctx.Err() != nil {
-				return
+				return false
 			}
 
 			// Re-check agent state before each item so mid-drain revocation,
-			// suspension, or removal takes effect immediately.
+			// suspension, removal, or transient store errors take effect immediately.
 			freshAgent, state := m.inspectAgentState(ctx, agentID)
 			switch state {
+			case holdAgentStateUnknown:
+				return true
 			case holdAgentStatePending:
 				// Revoked back to pending_approval mid-drain; leave remaining calls held.
-				return
+				return false
 			case holdAgentStateMissing:
 				m.failAllHeldLocked(ctx, hs, agentID, types.ExecutionReasonAgentRemoved,
 					fmt.Sprintf("target agent '%s' was removed before tag approval completed", agentID))
-				return
+				return false
 			case holdAgentStateSuspended:
 				m.failAllHeldLocked(ctx, hs, agentID, "agent_suspended", "agent is suspended")
-				return
+				return false
 			case holdAgentStateRejected:
 				m.failAllHeldLocked(ctx, hs, agentID, types.ExecutionReasonAgentApprovalRejected,
 					fmt.Sprintf("target agent '%s' tag approval was rejected", agentID))
-				return
+				return false
 			case holdAgentStateApproved:
 				agent = freshAgent
 			}
@@ -588,265 +796,274 @@ func (m *ApprovalHoldManager) drainApprovedLocked(ctx context.Context, hs storag
 				if claimErr != nil || !claimed {
 					continue
 				}
-				progressed++
-				m.releaseTriggerCall(ctx, hs, call, agent)
+				outcome := m.releaseTriggerCall(ctx, hs, call, agent)
+				if outcome == releaseOutcomeProgressed {
+					progressed++
+					m.nodeBackoff.Delete(agentID)
+				} else if outcome == releaseOutcomeRetryLater {
+					return true
+				}
 				continue
 			}
 
-			done, stopDrain := m.releaseExecuteCall(ctx, hs, call, agent)
-			if done {
+			outcome := m.releaseExecuteCall(ctx, hs, call, agent)
+			switch outcome {
+			case releaseOutcomeProgressed:
 				progressed++
-			}
-			if stopDrain {
-				return
+				m.nodeBackoff.Delete(agentID)
+			case releaseOutcomeRetryLater:
+				return true
+			case releaseOutcomeStop:
+				return false
 			}
 		}
 
 		if progressed == 0 {
-			return
+			return false
 		}
 	}
 }
 
-func (m *ApprovalHoldManager) releaseTriggerCall(ctx context.Context, hs storage.PendingApprovalCallStore, call *types.PendingApprovalCall, agent *types.AgentNode) {
+func (m *ApprovalHoldManager) releaseTriggerCall(ctx context.Context, hs storage.PendingApprovalCallStore, call *types.PendingApprovalCall, agent *types.AgentNode) releaseOutcome {
 	exec, err := m.store.GetExecutionRecord(ctx, call.ExecutionID)
 	if err != nil {
-		_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
-		return
+		m.releaseClaim(ctx, hs, call.ExecutionID)
+		return releaseOutcomeRetryLater
 	}
 	now := time.Now().UTC()
-	if exec == nil || types.IsTerminalExecutionStatus(exec.Status) {
-		finalState := types.PendingApprovalCallStateFailed
-		if exec != nil && exec.Status == types.ExecutionStatusCancelled {
-			finalState = types.PendingApprovalCallStateCancelled
-		}
-		_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, finalState, now)
-		return
+	if exec == nil || exec.Status != types.ExecutionStatusWaiting {
+		finalState := settleStateForNonWaitingExecution(exec, types.PendingApprovalCallStateFailed)
+		m.settleClaimed(ctx, hs, call.ExecutionID, finalState, now)
+		return releaseOutcomeProgressed
 	}
-	if now.After(call.ExpiresAt) {
+	// Only expire calls that were still held (never claimed for release before expiry).
+	if call.State == types.PendingApprovalCallStateHeld && now.After(call.ExpiresAt) {
 		m.expireClaimedCall(ctx, hs, call)
-		return
+		return releaseOutcomeProgressed
 	}
 	if m.triggerDispatcher == nil {
 		m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusFailed, string(ErrorCategoryInternal), "trigger dispatcher unavailable", types.PendingApprovalCallStateFailed, false)
-		return
+		return releaseOutcomeProgressed
 	}
 	if err := m.triggerDispatcher.DispatchHeldEvent(ctx, call, agent); err != nil {
 		logger.Logger.Warn().Err(err).Str("execution_id", call.ExecutionID).Msg("approval hold: held trigger dispatch failed")
-		_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, types.PendingApprovalCallStateFailed, time.Now().UTC())
-		return
+		m.terminateHeldExecution(
+			ctx,
+			hs,
+			call,
+			exec,
+			types.ExecutionStatusFailed,
+			string(ErrorCategoryInternal),
+			fmt.Sprintf("held trigger dispatch failed: %v", err),
+			types.PendingApprovalCallStateFailed,
+			false,
+		)
+		return releaseOutcomeProgressed
 	}
-	_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, types.PendingApprovalCallStateDispatched, time.Now().UTC())
+	finalState := types.PendingApprovalCallStateDispatched
+	if curExec, curErr := m.store.GetExecutionRecord(ctx, call.ExecutionID); curErr == nil && curExec != nil && curExec.Status == types.ExecutionStatusCancelled {
+		finalState = types.PendingApprovalCallStateCancelled
+	}
+	m.settleClaimed(ctx, hs, call.ExecutionID, finalState, time.Now().UTC())
+	return releaseOutcomeProgressed
 }
 
-// releaseExecuteCall releases a single held execute/legacy call with gentle
+// releaseExecuteCall releases a single held execute/legacy call with non-blocking
 // concurrency pacing, post-approval policy evaluation, and FIFO preservation.
-func (m *ApprovalHoldManager) releaseExecuteCall(ctx context.Context, hs storage.PendingApprovalCallStore, call *types.PendingApprovalCall, agent *types.AgentNode) (progressed bool, stopDrain bool) {
-	backoff := 250 * time.Millisecond
-	const maxBackoff = 2 * time.Second
-
-	for {
-		if ctx.Err() != nil {
-			return false, true
-		}
-
-		// Re-check agent state on retry iterations (e.g. after concurrency backoff).
-		freshAgent, state := m.inspectAgentState(ctx, call.AgentNodeID)
-		if state != holdAgentStateApproved {
-			return false, false
-		}
-		agent = freshAgent
-
-		claimed, claimErr := hs.ClaimPendingApprovalCall(ctx, call.ExecutionID, m.instanceID, time.Now().UTC().Add(m.claimLeaseTTL))
-		if claimErr != nil || !claimed {
-			return false, false
-		}
-
-		exec, err := m.store.GetExecutionRecord(ctx, call.ExecutionID)
-		if err != nil {
-			_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
-			return false, true
-		}
-		now := time.Now().UTC()
-		if exec == nil || types.IsTerminalExecutionStatus(exec.Status) {
-			finalState := types.PendingApprovalCallStateFailed
-			if exec != nil && exec.Status == types.ExecutionStatusCancelled {
-				finalState = types.PendingApprovalCallStateCancelled
-			}
-			_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, finalState, now)
-			return true, false
-		}
-		if now.After(call.ExpiresAt) {
-			m.expireClaimedCall(ctx, hs, call)
-			return true, false
-		}
-
-		// Load stored input payload (falling back to PayloadStore if inline bytes are empty).
-		storedBytes := exec.InputPayload
-		if len(storedBytes) == 0 && exec.InputURI != nil && *exec.InputURI != "" && m.payloads != nil {
-			if rc, loadErr := m.payloads.Open(ctx, *exec.InputURI); loadErr == nil && rc != nil {
-				if data, readErr := io.ReadAll(rc); readErr == nil {
-					storedBytes = data
-				}
-				_ = rc.Close()
-			}
-		}
-		stored := types.DecodeStoredExecutionPayload(storedBytes)
-		if stored.Input == nil {
-			stored.Input = map[string]interface{}{}
-		}
-		llmEndpoint := extractRequestedLLMEndpoint(ExecuteRequest{Input: stored.Input, Context: stored.Context})
-
-		// Pace gently on concurrency/worker-pool saturation rather than failing bursts with 429/503.
-		pool := getAsyncWorkerPool()
-		reserved, stopped := pool.reserveForAdmission()
-		if stopped {
-			_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
-			return false, true
-		}
-		if !reserved {
-			_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
-			if !sleepWithContext(ctx, backoff) {
-				return false, true
-			}
-			backoff = min(backoff*2, maxBackoff)
-			continue
-		}
-
-		precondErr := CheckExecutionPreconditions(call.AgentNodeID, llmEndpoint)
-		if precondErr != nil {
-			pool.releaseReservation()
-			var pe *executionPreconditionError
-			if errors.As(precondErr, &pe) && pe.Category() == ErrorCategoryConcurrencyLimit {
-				_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
-				if !sleepWithContext(ctx, backoff) {
-					return false, true
-				}
-				backoff = min(backoff*2, maxBackoff)
-				continue
-			}
-			m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusFailed, string(classifyExecutionError(precondErr)), precondErr.Error(), types.PendingApprovalCallStateFailed, false)
-			return true, false
-		}
-
-		// Re-check execution record is still waiting before evaluating policy,
-		// so a concurrent cancel never triggers a spurious policy decision.
-		latestExec, err := m.store.GetExecutionRecord(ctx, call.ExecutionID)
-		if err != nil || latestExec == nil || latestExec.Status != types.ExecutionStatusWaiting {
-			ReleaseExecutionSlot(call.AgentNodeID)
-			pool.releaseReservation()
-			if latestExec != nil && latestExec.Status == types.ExecutionStatusCancelled {
-				_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, types.PendingApprovalCallStateCancelled, time.Now().UTC())
-			} else {
-				_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
-			}
-			return true, false
-		}
-		exec = latestExec
-
-		// Post-approval authorization evaluation: emits exactly ONE AccessEvent (allow or deny).
-		if m.accessEvaluator != nil && m.authConfig.Enabled {
-			outcome := m.accessEvaluator.EvaluateCall(ctx, services.CallAuthInput{
-				CallerDID:         call.CallerDID,
-				ParentExecutionID: pointerValue(exec.ParentExecutionID),
-				TargetAgent:       agent,
-				TargetAgentID:     call.AgentNodeID,
-				TargetDID:         call.TargetDID,
-				FunctionName:      exec.ReasonerID,
-				InputParams:       stored.Input,
-				ExecutionID:       exec.ExecutionID,
-				WorkflowID:        exec.RunID,
-			})
-			if !outcome.Allowed {
-				ReleaseExecutionSlot(call.AgentNodeID)
-				pool.releaseReservation()
-				reason := outcome.ErrorCode
-				if reason == "" {
-					reason = outcome.Reason
-				}
-				msg := outcome.Message
-				if msg == "" {
-					msg = "access denied by policy"
-				}
-				// EvaluateCall already emitted the single deny AccessEvent, so emitAccessDeny=false.
-				m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusFailed, reason, msg, types.PendingApprovalCallStateFailed, false)
-				return true, false
-			}
-		}
-
-		// Rebuild preparedExecution from durable storage (restart-safe).
-		plan, buildErr := m.rebuildPreparedExecution(ctx, call, exec, agent, stored)
-		if buildErr != nil {
-			ReleaseExecutionSlot(call.AgentNodeID)
-			pool.releaseReservation()
-			m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusFailed, string(classifyExecutionError(buildErr)), buildErr.Error(), types.PendingApprovalCallStateFailed, false)
-			return true, false
-		}
-		plan.slotHeld = true
-
-		// Atomically transition waiting -> queued, ensuring a concurrent cancel wins.
-		var transitioned bool
-		updatedExec, updateErr := m.store.UpdateExecutionRecord(ctx, exec.ExecutionID, func(current *types.Execution) (*types.Execution, error) {
-			if current == nil {
-				return nil, fmt.Errorf("execution %s not found", exec.ExecutionID)
-			}
-			if current.Status != types.ExecutionStatusWaiting {
-				return current, nil
-			}
-			current.Status = types.ExecutionStatusQueued
-			current.StatusReason = nil
-			current.InstanceID = plan.exec.InstanceID
-			current.UpdatedAt = time.Now().UTC()
-			transitioned = true
-			return current, nil
-		})
-		if updateErr != nil || !transitioned {
-			agenturl.ReleaseAssignment(ctx, exec.AgentNodeID, exec.ExecutionID)
-			plan.releaseSlot()
-			pool.releaseReservation()
-			if updatedExec != nil && updatedExec.Status == types.ExecutionStatusCancelled {
-				_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, types.PendingApprovalCallStateCancelled, time.Now().UTC())
-			} else {
-				_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
-			}
-			return true, false
-		}
-		plan.exec = updatedExec
-
-		_ = m.store.UpdateWorkflowExecution(ctx, exec.ExecutionID, func(current *types.WorkflowExecution) (*types.WorkflowExecution, error) {
-			if current == nil {
-				return nil, nil
-			}
-			if current.Status != string(types.ExecutionStatusWaiting) {
-				return current, nil
-			}
-			current.Status = string(types.ExecutionStatusQueued)
-			current.StatusReason = nil
-			current.InstanceID = plan.exec.InstanceID
-			current.UpdatedAt = time.Now().UTC()
-			return current, nil
-		})
-
-		_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, types.PendingApprovalCallStateDispatched, time.Now().UTC())
-
-		controller := newExecutionController(m.store, m.payloads, m.webhooks, m.agentCallTimeout, m.internalToken)
-		controller.publishExecutionResumedFromApproval(plan)
-		controller.publishExecutionQueuedEvent(plan)
-
-		job := asyncExecutionJob{
-			controller: controller,
-			plan:       *plan,
-		}
-		plan.slotHeld = false
-		if ok := pool.submitReserved(job); !ok {
-			pool.releaseReservation()
-			shutdownErr := newControlPlaneShutdownError("async execution queue stopped; retry later")
-			job.terminateForControlPlaneShutdown(shutdownErr)
-			return true, true
-		}
-
-		return true, false
+// Never sleeps while holding the per-agent mutex; returns releaseOutcomeRetryLater
+// so the caller unlocks and schedules a delayed retry outside the lock.
+func (m *ApprovalHoldManager) releaseExecuteCall(ctx context.Context, hs storage.PendingApprovalCallStore, call *types.PendingApprovalCall, agent *types.AgentNode) releaseOutcome {
+	if ctx.Err() != nil {
+		return releaseOutcomeStop
 	}
+
+	claimed, claimErr := hs.ClaimPendingApprovalCall(ctx, call.ExecutionID, m.instanceID, time.Now().UTC().Add(m.claimLeaseTTL))
+	if claimErr != nil || !claimed {
+		return releaseOutcomeSkip
+	}
+
+	exec, err := m.store.GetExecutionRecord(ctx, call.ExecutionID)
+	if err != nil {
+		m.releaseClaim(ctx, hs, call.ExecutionID)
+		return releaseOutcomeRetryLater
+	}
+	now := time.Now().UTC()
+	if exec == nil || exec.Status != types.ExecutionStatusWaiting {
+		finalState := settleStateForNonWaitingExecution(exec, types.PendingApprovalCallStateFailed)
+		m.settleClaimed(ctx, hs, call.ExecutionID, finalState, now)
+		return releaseOutcomeProgressed
+	}
+	// Only expire calls that were still held (never claimed for release before expiry);
+	// an abandoned releasing row for an approved agent is reclaimed and dispatched.
+	if call.State == types.PendingApprovalCallStateHeld && now.After(call.ExpiresAt) {
+		m.expireClaimedCall(ctx, hs, call)
+		return releaseOutcomeProgressed
+	}
+
+	// Load stored input payload (falling back to PayloadStore if inline bytes are empty).
+	storedBytes := exec.InputPayload
+	if len(storedBytes) == 0 && exec.InputURI != nil && *exec.InputURI != "" && m.payloads != nil {
+		if rc, loadErr := m.payloads.Open(ctx, *exec.InputURI); loadErr == nil && rc != nil {
+			if data, readErr := io.ReadAll(rc); readErr == nil {
+				storedBytes = data
+			}
+			_ = rc.Close()
+		}
+	}
+	stored := types.DecodeStoredExecutionPayload(storedBytes)
+	if stored.Input == nil {
+		stored.Input = map[string]interface{}{}
+	}
+	llmEndpoint := extractRequestedLLMEndpoint(ExecuteRequest{Input: stored.Input, Context: stored.Context})
+
+	// Pace gently on concurrency/worker-pool saturation without sleeping under nodeLock.
+	pool := getAsyncWorkerPool()
+	reserved, stopped := pool.reserveForAdmission()
+	if stopped {
+		m.releaseClaim(ctx, hs, call.ExecutionID)
+		return releaseOutcomeStop
+	}
+	if !reserved {
+		m.releaseClaim(ctx, hs, call.ExecutionID)
+		return releaseOutcomeRetryLater
+	}
+
+	precondErr := CheckExecutionPreconditions(call.AgentNodeID, llmEndpoint)
+	if precondErr != nil {
+		pool.releaseReservation()
+		var pe *executionPreconditionError
+		if errors.As(precondErr, &pe) && pe.Category() == ErrorCategoryConcurrencyLimit {
+			m.releaseClaim(ctx, hs, call.ExecutionID)
+			return releaseOutcomeRetryLater
+		}
+		m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusFailed, string(classifyExecutionError(precondErr)), precondErr.Error(), types.PendingApprovalCallStateFailed, false)
+		return releaseOutcomeProgressed
+	}
+
+	// Re-check execution record is still waiting before evaluating policy,
+	// so a concurrent cancel never triggers a spurious policy decision.
+	latestExec, err := m.store.GetExecutionRecord(ctx, call.ExecutionID)
+	if err != nil {
+		ReleaseExecutionSlot(call.AgentNodeID)
+		pool.releaseReservation()
+		m.releaseClaim(ctx, hs, call.ExecutionID)
+		return releaseOutcomeRetryLater
+	}
+	if latestExec == nil || latestExec.Status != types.ExecutionStatusWaiting {
+		ReleaseExecutionSlot(call.AgentNodeID)
+		pool.releaseReservation()
+		finalState := settleStateForNonWaitingExecution(latestExec, types.PendingApprovalCallStateFailed)
+		m.settleClaimed(ctx, hs, call.ExecutionID, finalState, time.Now().UTC())
+		return releaseOutcomeProgressed
+	}
+	exec = latestExec
+
+	// Post-approval authorization evaluation: emits exactly ONE AccessEvent (allow or deny).
+	if m.accessEvaluator != nil && m.authConfig.Enabled {
+		outcome := m.accessEvaluator.EvaluateCall(ctx, services.CallAuthInput{
+			CallerDID:         call.CallerDID,
+			ParentExecutionID: pointerValue(exec.ParentExecutionID),
+			TargetAgent:       agent,
+			TargetAgentID:     call.AgentNodeID,
+			TargetDID:         call.TargetDID,
+			FunctionName:      exec.ReasonerID,
+			InputParams:       stored.Input,
+			ExecutionID:       exec.ExecutionID,
+			WorkflowID:        exec.RunID,
+		})
+		if !outcome.Allowed {
+			ReleaseExecutionSlot(call.AgentNodeID)
+			pool.releaseReservation()
+			reason := outcome.ErrorCode
+			if reason == "" {
+				reason = outcome.Reason
+			}
+			msg := outcome.Message
+			if msg == "" {
+				msg = "access denied by policy"
+			}
+			// EvaluateCall already emitted the single deny AccessEvent, so emitAccessDeny=false.
+			m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusFailed, reason, msg, types.PendingApprovalCallStateFailed, false)
+			return releaseOutcomeProgressed
+		}
+	}
+
+	// Rebuild preparedExecution from durable storage (restart-safe).
+	plan, buildErr := m.rebuildPreparedExecution(ctx, call, exec, agent, stored)
+	if buildErr != nil {
+		ReleaseExecutionSlot(call.AgentNodeID)
+		pool.releaseReservation()
+		m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusFailed, string(classifyExecutionError(buildErr)), buildErr.Error(), types.PendingApprovalCallStateFailed, false)
+		return releaseOutcomeProgressed
+	}
+	plan.slotHeld = true
+
+	// Atomically transition waiting -> queued, ensuring a concurrent cancel wins.
+	var transitioned bool
+	updatedExec, updateErr := m.store.UpdateExecutionRecord(ctx, exec.ExecutionID, func(current *types.Execution) (*types.Execution, error) {
+		if current == nil {
+			return nil, fmt.Errorf("execution %s not found", exec.ExecutionID)
+		}
+		if current.Status != types.ExecutionStatusWaiting {
+			return current, nil
+		}
+		current.Status = types.ExecutionStatusQueued
+		current.StatusReason = nil
+		current.InstanceID = plan.exec.InstanceID
+		current.UpdatedAt = time.Now().UTC()
+		transitioned = true
+		return current, nil
+	})
+	if updateErr != nil {
+		agenturl.ReleaseAssignment(ctx, exec.AgentNodeID, exec.ExecutionID)
+		plan.releaseSlot()
+		pool.releaseReservation()
+		m.releaseClaim(ctx, hs, call.ExecutionID)
+		return releaseOutcomeRetryLater
+	}
+	if !transitioned {
+		agenturl.ReleaseAssignment(ctx, exec.AgentNodeID, exec.ExecutionID)
+		plan.releaseSlot()
+		pool.releaseReservation()
+		finalState := settleStateForNonWaitingExecution(updatedExec, types.PendingApprovalCallStateFailed)
+		m.settleClaimed(ctx, hs, call.ExecutionID, finalState, time.Now().UTC())
+		return releaseOutcomeProgressed
+	}
+	plan.exec = updatedExec
+
+	_ = m.store.UpdateWorkflowExecution(ctx, exec.ExecutionID, func(current *types.WorkflowExecution) (*types.WorkflowExecution, error) {
+		if current == nil {
+			return nil, nil
+		}
+		if current.Status != string(types.ExecutionStatusWaiting) {
+			return current, nil
+		}
+		current.Status = string(types.ExecutionStatusQueued)
+		current.StatusReason = nil
+		current.InstanceID = plan.exec.InstanceID
+		current.UpdatedAt = time.Now().UTC()
+		return current, nil
+	})
+
+	m.settleClaimed(ctx, hs, call.ExecutionID, types.PendingApprovalCallStateDispatched, time.Now().UTC())
+
+	controller := newExecutionController(m.store, m.payloads, m.webhooks, m.agentCallTimeout, m.internalToken)
+	controller.publishExecutionResumedFromApproval(plan)
+	controller.publishExecutionQueuedEvent(plan)
+
+	job := asyncExecutionJob{
+		controller: controller,
+		plan:       *plan,
+	}
+	plan.slotHeld = false
+	if ok := pool.submitReserved(job); !ok {
+		pool.releaseReservation()
+		shutdownErr := newControlPlaneShutdownError("async execution queue stopped; retry later")
+		job.terminateForControlPlaneShutdown(shutdownErr)
+		return releaseOutcomeStop
+	}
+
+	return releaseOutcomeProgressed
 }
 
 func (m *ApprovalHoldManager) rebuildPreparedExecution(
@@ -972,7 +1189,7 @@ func (m *ApprovalHoldManager) terminateHeldExecution(
 		if current == nil {
 			return nil, fmt.Errorf("execution %s not found", call.ExecutionID)
 		}
-		if types.IsTerminalExecutionStatus(current.Status) {
+		if current.Status != types.ExecutionStatusWaiting {
 			return current, nil
 		}
 		current.Status = terminalStatus
@@ -990,15 +1207,12 @@ func (m *ApprovalHoldManager) terminateHeldExecution(
 	})
 	if err != nil {
 		logger.Logger.Warn().Err(err).Str("execution_id", call.ExecutionID).Msg("approval hold: failed to update execution record on termination")
-		_ = hs.ReleasePendingApprovalCallClaim(ctx, call.ExecutionID, m.instanceID)
+		m.releaseClaim(ctx, hs, call.ExecutionID)
 		return
 	}
 	if !transitioned {
-		finalState := holdFinalState
-		if updated != nil && updated.Status == types.ExecutionStatusCancelled {
-			finalState = types.PendingApprovalCallStateCancelled
-		}
-		_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, finalState, now)
+		finalState := settleStateForNonWaitingExecution(updated, holdFinalState)
+		m.settleClaimed(ctx, hs, call.ExecutionID, finalState, now)
 		return
 	}
 
@@ -1006,7 +1220,7 @@ func (m *ApprovalHoldManager) terminateHeldExecution(
 		if current == nil {
 			return nil, nil
 		}
-		if types.IsTerminalExecutionStatus(current.Status) {
+		if current.Status != string(types.ExecutionStatusWaiting) {
 			return current, nil
 		}
 		current.Status = string(terminalStatus)
@@ -1022,7 +1236,7 @@ func (m *ApprovalHoldManager) terminateHeldExecution(
 		return current, nil
 	})
 
-	_ = hs.SettlePendingApprovalCall(ctx, call.ExecutionID, holdFinalState, now)
+	m.settleClaimed(ctx, hs, call.ExecutionID, holdFinalState, now)
 
 	if call.Kind == types.PendingApprovalCallKindTrigger && m.triggerDispatcher != nil && call.InboundEventID != "" {
 		m.triggerDispatcher.FailHeldEvent(ctx, call.InboundEventID, errMsg)

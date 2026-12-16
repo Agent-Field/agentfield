@@ -12,6 +12,7 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/internal/handlers"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 
 	"github.com/gin-gonic/gin"
 )
@@ -97,10 +98,10 @@ func (s *AgentFieldServer) mcpAuthorizer() handlers.MCPAuthorizer {
 			HoldPendingApproval: s.holdPendingApprovalEnabled(),
 		},
 	)
-	return func(ctx context.Context, callerDID, target string, input map[string]interface{}) (string, error) {
+	return func(ctx context.Context, callerDID, target string, input map[string]interface{}) (string, *services.AccessEvaluator, bool, error) {
 		body, err := json.Marshal(map[string]interface{}{"input": input})
 		if err != nil {
-			return "", fmt.Errorf("encode permission input: %w", err)
+			return "", nil, false, fmt.Errorf("encode permission input: %w", err)
 		}
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/execute/"+target, bytes.NewReader(body)).WithContext(ctx)
 		recorder := httptest.NewRecorder()
@@ -112,8 +113,8 @@ func (s *AgentFieldServer) mcpAuthorizer() handlers.MCPAuthorizer {
 		}
 		permission(checkCtx)
 		if recorder.Code >= http.StatusBadRequest || checkCtx.IsAborted() {
-			return "", fmt.Errorf("permission check rejected target")
+			return "", nil, false, fmt.Errorf("permission check rejected target")
 		}
-		return middleware.GetTargetDID(checkCtx), nil
+		return middleware.GetTargetDID(checkCtx), middleware.GetDeferredAccessEvaluator(checkCtx), middleware.IsTargetPendingApproval(checkCtx), nil
 	}
 }

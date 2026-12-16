@@ -249,16 +249,11 @@ func ExecuteReasonerHandler(storageProvider storage.StorageProvider) gin.Handler
 			return
 		}
 
-		// Handle pending_approval agents before health checks (pending agents do not heartbeat).
-		if targetNode.LifecycleStatus == types.AgentStatusPendingApproval {
-			headers := readExecutionHeaders(c)
-			if !shouldHoldPendingApproval(headers) {
-				c.JSON(http.StatusServiceUnavailable, gin.H{
-					"error":   "agent_pending_approval",
-					"message": fmt.Sprintf("agent node '%s' is awaiting tag approval and cannot execute", nodeID),
-				})
-				return
-			}
+		// In wait mode, hold calls targeting pending_approval agents before health checks
+		// (pending agents do not heartbeat). In reject mode, preserve the exact pre-existing
+		// check order: HealthStatusInactive, AgentStatusOffline, then AgentStatusPendingApproval.
+		headers := readExecutionHeaders(c)
+		if targetNode.LifecycleStatus == types.AgentStatusPendingApproval && shouldHoldPendingApproval(headers) {
 			// Verify reasoner exists before holding.
 			reasonerExists := false
 			for _, reasoner := range targetNode.Reasoners {
@@ -292,6 +287,13 @@ func ExecuteReasonerHandler(storageProvider storage.StorageProvider) gin.Handler
 		if targetNode.LifecycleStatus == types.AgentStatusOffline {
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"error": fmt.Sprintf("agent node '%s' is offline", nodeID),
+			})
+			return
+		}
+		if targetNode.LifecycleStatus == types.AgentStatusPendingApproval {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error":   "agent_pending_approval",
+				"message": fmt.Sprintf("agent node '%s' is awaiting tag approval and cannot execute", nodeID),
 			})
 			return
 		}
@@ -718,16 +720,11 @@ func ExecuteSkillHandler(storageProvider storage.StorageProvider) gin.HandlerFun
 			return
 		}
 
-		// Handle pending_approval agents before health checks (pending agents do not heartbeat).
-		if targetNode.LifecycleStatus == types.AgentStatusPendingApproval {
-			headers := readExecutionHeaders(c)
-			if !shouldHoldPendingApproval(headers) {
-				c.JSON(http.StatusServiceUnavailable, gin.H{
-					"error":   "agent_pending_approval",
-					"message": fmt.Sprintf("agent node '%s' is awaiting tag approval and cannot execute", nodeID),
-				})
-				return
-			}
+		// In wait mode, hold calls targeting pending_approval agents before health checks
+		// (pending agents do not heartbeat). In reject mode, preserve the exact pre-existing
+		// check order: HealthStatusInactive, AgentStatusOffline, then AgentStatusPendingApproval.
+		headers := readExecutionHeaders(c)
+		if targetNode.LifecycleStatus == types.AgentStatusPendingApproval && shouldHoldPendingApproval(headers) {
 			skillExists := false
 			for _, skill := range targetNode.Skills {
 				if skill.ID == skillName {
@@ -758,6 +755,13 @@ func ExecuteSkillHandler(storageProvider storage.StorageProvider) gin.HandlerFun
 		if targetNode.LifecycleStatus == types.AgentStatusOffline {
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"error": fmt.Sprintf("agent node '%s' is offline", nodeID),
+			})
+			return
+		}
+		if targetNode.LifecycleStatus == types.AgentStatusPendingApproval {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error":   "agent_pending_approval",
+				"message": fmt.Sprintf("agent node '%s' is awaiting tag approval and cannot execute", nodeID),
 			})
 			return
 		}
@@ -1048,6 +1052,10 @@ func handleLegacyPendingApprovalHold(
 		internalToken = mgr.internalToken
 		payloads = mgr.payloads
 		webhooks = mgr.webhooks
+		if mgr.authConfig.Enabled && mgr.accessEvaluator != nil {
+			headers.deferredPermissionCheck = true
+			headers.deferredAccessEvaluator = mgr.accessEvaluator
+		}
 	}
 
 	controller := newExecutionController(storageProvider, payloads, webhooks, timeout, internalToken)

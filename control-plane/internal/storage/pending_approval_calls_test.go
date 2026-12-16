@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -193,4 +194,160 @@ func TestPendingApprovalCalls_AtomicClaimSingleWinnerAndLeaseReclaim(t *testing.
 	require.Equal(t, types.PendingApprovalCallStateReleasing, row.State)
 	require.NotNil(t, row.LeaseOwner)
 	require.Equal(t, "healthy-replica", *row.LeaseOwner)
+
+	// L3: SettleClaimedPendingApprovalCall refuses a former lease owner and only
+	// lets the current lease owner settle the row.
+	won, err := ls.SettleClaimedPendingApprovalCall(ctx, "exec-race-1", "crashed-replica", types.PendingApprovalCallStateFailed, time.Now().UTC())
+	require.NoError(t, err)
+	require.False(t, won, "stale lease owner must not settle a reclaimed row")
+	row, err = ls.GetPendingApprovalCall(ctx, "exec-race-1")
+	require.NoError(t, err)
+	require.Equal(t, types.PendingApprovalCallStateReleasing, row.State)
+
+	won, err = ls.SettleClaimedPendingApprovalCall(ctx, "exec-race-1", "healthy-replica", types.PendingApprovalCallStateDispatched, time.Now().UTC())
+	require.NoError(t, err)
+	require.True(t, won)
+	row, err = ls.GetPendingApprovalCall(ctx, "exec-race-1")
+	require.NoError(t, err)
+	require.Equal(t, types.PendingApprovalCallStateDispatched, row.State)
+}
+
+func TestPendingApprovalCalls_ListReleasableIncludesExpiredLeases(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	defer ls.Close(ctx)
+
+	now := time.Now().UTC()
+	for i, id := range []string{"exec-held", "exec-expired-lease", "exec-active-lease"} {
+		require.NoError(t, ls.CreatePendingApprovalCall(ctx, &types.PendingApprovalCall{
+			ExecutionID: id,
+			AgentNodeID: "agent-lease",
+			Kind:        types.PendingApprovalCallKindExecute,
+			HeldAt:      now.Add(time.Duration(i) * time.Second),
+			ExpiresAt:   now.Add(30 * time.Minute),
+		}))
+	}
+
+	ok, err := ls.ClaimPendingApprovalCall(ctx, "exec-expired-lease", "dead-replica", now.Add(-time.Second))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, err = ls.ClaimPendingApprovalCall(ctx, "exec-active-lease", "live-replica", now.Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	releasable, err := ls.ListReleasablePendingApprovalCalls(ctx, "agent-lease", now, 10)
+	require.NoError(t, err)
+	require.Len(t, releasable, 2)
+	require.Equal(t, "exec-held", releasable[0].ExecutionID)
+	require.Equal(t, "exec-expired-lease", releasable[1].ExecutionID)
+}
+
+func TestPendingApprovalCalls_AtomicCreateWithCapsAndRollback(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	defer ls.Close(ctx)
+
+	now := time.Now().UTC()
+	reason := types.ExecutionReasonWaitingForAgentApproval
+
+	// Pre-populate 2 active holds for agent-cap.
+	for i := 0; i < 2; i++ {
+		execID := "exec-pre-" + string(rune('a'+i))
+		require.NoError(t, ls.CreateExecutionWithPendingApprovalCall(ctx, &types.Execution{
+			ExecutionID:  execID,
+			RunID:        "run-pre",
+			AgentNodeID:  "agent-cap",
+			ReasonerID:   "work",
+			NodeID:       "agent-cap",
+			Status:       types.ExecutionStatusWaiting,
+			StatusReason: &reason,
+			StartedAt:    now,
+		}, &types.PendingApprovalCall{
+			ExecutionID: execID,
+			AgentNodeID: "agent-cap",
+			Kind:        types.PendingApprovalCallKindExecute,
+			HeldAt:      now,
+			ExpiresAt:   now.Add(30 * time.Minute),
+		}, 3, 100))
+	}
+
+	// 12 concurrent attempts at per-agent cap 3 -> exactly 1 succeeds, 11 hit ErrPendingApprovalAgentCapExceeded.
+	const contenders = 12
+	var admitted, capExceeded, otherErr atomic.Int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < contenders; i++ {
+		wg.Add(1)
+		execID := "exec-conc-" + string(rune('a'+i))
+		go func(id string) {
+			defer wg.Done()
+			<-start
+			err := ls.CreateExecutionWithPendingApprovalCall(ctx, &types.Execution{
+				ExecutionID:  id,
+				RunID:        "run-conc",
+				AgentNodeID:  "agent-cap",
+				ReasonerID:   "work",
+				NodeID:       "agent-cap",
+				Status:       types.ExecutionStatusWaiting,
+				StatusReason: &reason,
+				StartedAt:    now,
+			}, &types.PendingApprovalCall{
+				ExecutionID: id,
+				AgentNodeID: "agent-cap",
+				Kind:        types.PendingApprovalCallKindExecute,
+				HeldAt:      now,
+				ExpiresAt:   now.Add(30 * time.Minute),
+			}, 3, 100)
+			switch {
+			case err == nil:
+				admitted.Add(1)
+			case err != nil && IsPendingApprovalCapError(err):
+				capExceeded.Add(1)
+			default:
+				otherErr.Add(1)
+			}
+		}(execID)
+	}
+	close(start)
+	wg.Wait()
+
+	require.Equal(t, int32(0), otherErr.Load())
+	require.Equal(t, int32(1), admitted.Load(), "only 1 of 12 concurrent inserts may succeed at cap 3 with 2 held")
+	require.Equal(t, int32(11), capExceeded.Load())
+
+	cnt, err := ls.CountActivePendingApprovalCalls(ctx, "agent-cap")
+	require.NoError(t, err)
+	require.Equal(t, 3, cnt)
+
+	// Verify atomic rollback: duplicate execution_id on pending_approval_calls must roll back
+	// the executions row too when the hold insert fails.
+	_, err = ls.db.ExecContext(ctx, `CREATE TRIGGER fail_hold_insert BEFORE INSERT ON pending_approval_calls WHEN NEW.execution_id = 'exec-rollback' BEGIN SELECT RAISE(ABORT, 'simulated hold failure'); END`)
+	require.NoError(t, err)
+	err = ls.CreateExecutionWithPendingApprovalCall(ctx, &types.Execution{
+		ExecutionID:  "exec-rollback",
+		RunID:        "run-rb",
+		AgentNodeID:  "agent-rb",
+		ReasonerID:   "work",
+		NodeID:       "agent-rb",
+		Status:       types.ExecutionStatusWaiting,
+		StatusReason: &reason,
+		StartedAt:    now,
+	}, &types.PendingApprovalCall{
+		ExecutionID: "exec-rollback",
+		AgentNodeID: "agent-rb",
+		Kind:        types.PendingApprovalCallKindExecute,
+		HeldAt:      now,
+		ExpiresAt:   now.Add(30 * time.Minute),
+	}, 10, 100)
+	require.Error(t, err)
+
+	orphan, err := ls.GetExecutionRecord(ctx, "exec-rollback")
+	require.NoError(t, err)
+	require.Nil(t, orphan, "failed hold insert must roll back the execution row atomically")
+}
+
+func IsPendingApprovalCapError(err error) bool {
+	return err != nil && (err == ErrPendingApprovalAgentCapExceeded ||
+		err == ErrPendingApprovalTotalCapExceeded ||
+		strings.Contains(err.Error(), ErrPendingApprovalAgentCapExceeded.Error()) ||
+		strings.Contains(err.Error(), ErrPendingApprovalTotalCapExceeded.Error()))
 }

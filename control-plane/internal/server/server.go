@@ -797,11 +797,11 @@ func (s *AgentFieldServer) Start() error {
 		// Don't fail server startup if cleanup service fails to start
 	}
 
-	// Recover and start the pending-approval hold manager (runs unconditionally
-	// even if execution_cleanup.enabled is false).
+	// Start and trigger non-blocking startup recovery for the pending-approval hold
+	// manager (runs unconditionally even if execution_cleanup.enabled is false).
 	if s.approvalHoldManager != nil {
-		s.approvalHoldManager.Recover(ctx)
 		s.approvalHoldManager.Start(ctx)
+		s.approvalHoldManager.Recover(ctx)
 	}
 
 	// Start cancel dispatcher: forwards bus ExecutionCancelledEvent to

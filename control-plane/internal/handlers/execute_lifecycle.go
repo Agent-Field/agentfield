@@ -11,6 +11,7 @@ import (
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
 
@@ -508,8 +509,12 @@ type executionHeaders struct {
 	replayMode              string
 	// runOwner is X-AgentField-Run-Owner: the node that started this run and
 	// is sent its tree and harness entries (nodelink/pipe.go).
-	runOwner              string
-	runOwnerProof         string
-	pendingApprovalHeader string
-	pendingApprovalKind   string
+	runOwner                string
+	runOwnerProof           string
+	pendingApprovalHeader   string
+	pendingApprovalKind     string
+	executionIDHeader       string
+	workflowIDHeader        string
+	deferredPermissionCheck bool
+	deferredAccessEvaluator *services.AccessEvaluator
 }

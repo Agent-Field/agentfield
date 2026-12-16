@@ -59,4 +59,19 @@ features:
 		require.Equal(t, 550, auth.MaxPendingApprovalCallsTotal)
 		require.Equal(t, 25*time.Second, auth.PostApprovalReadyGrace)
 	})
+
+	t.Run("unknown policy string fails safe to reject and invalid timeout env is ignored", func(t *testing.T) {
+		cfg := AuthorizationConfig{PendingApprovalPolicy: "rejct"}
+		require.Equal(t, "reject", cfg.EffectivePendingApprovalPolicy())
+		require.False(t, cfg.HoldPendingApprovalEnabled())
+
+		full := &Config{}
+		ApplyDefaults(full)
+		full.Features.DID.Authorization.PendingApprovalWaitTimeout = 10 * time.Minute
+		t.Setenv("AGENTFIELD_AUTHORIZATION_PENDING_APPROVAL_POLICY", "rejct")
+		t.Setenv("AGENTFIELD_AUTHORIZATION_PENDING_APPROVAL_WAIT_TIMEOUT", "not-a-duration")
+		ApplyEnvOverrides(full)
+		require.Equal(t, "reject", full.Features.DID.Authorization.PendingApprovalPolicy)
+		require.Equal(t, 10*time.Minute, full.Features.DID.Authorization.PendingApprovalWaitTimeout)
+	})
 }

@@ -78,6 +78,11 @@ const (
 	// TargetPendingApprovalKey is set to true when the target agent is pending_approval
 	// and permission evaluation has been deferred to the approval hold manager.
 	TargetPendingApprovalKey ContextKey = "target_pending_approval"
+	// DeferredAccessEvaluatorKey stores the AccessEvaluator configured for the
+	// middleware when TargetPendingApprovalKey is set so downstream handlers can
+	// enforce the exact same policy if the target leaves pending_approval before
+	// admission or if a replay hit bypasses holding.
+	DeferredAccessEvaluatorKey ContextKey = "deferred_access_evaluator"
 )
 
 // PermissionCheckMiddleware creates a middleware that checks permissions before allowing
@@ -111,14 +116,10 @@ func PermissionCheckMiddleware(
 			return
 		}
 
-		// Extract target from path parameter (supports unified :target and legacy :reasoner_id / :skill_id)
+		// Extract target from path parameter (e.g., "/execute/:target").
+		// Legacy /reasoners/:reasoner_id and /skills/:skill_id keep their pre-existing
+		// behavior here so enabling hold mode does not alter policy outside the hold path.
 		target := c.Param("target")
-		if target == "" {
-			target = c.Param("reasoner_id")
-		}
-		if target == "" {
-			target = c.Param("skill_id")
-		}
 		if target == "" {
 			// No target specified - let the handler deal with it
 			c.Next()
@@ -221,22 +222,12 @@ func PermissionCheckMiddleware(
 			return
 		}
 
-		// Block calls from a known suspended caller (verified DID or parent execution context)
-		// BEFORE pending_approval handling so suspended callers always fail fast with 403.
-		if denied := evaluator.CheckCallerSuspension(ctx, baseInput); denied != nil {
-			body := gin.H{
-				"error":   denied.ErrorCode,
-				"message": denied.Message,
-			}
-			if denied.NodeID != "" {
-				body["node_id"] = denied.NodeID
-			}
-			c.AbortWithStatusJSON(denied.HTTPStatus, body)
-			return
-		}
-
-		// Handle agents in pending_approval status: either hold (deferring decision until
-		// approval settles) or reject immediately with 503.
+		// Handle agents in pending_approval status:
+		// - In reject mode (or X-AgentField-Pending-Approval: reject), preserve the exact
+		//   pre-existing ordering: return 503 agent_pending_approval before caller-suspension
+		//   checks.
+		// - In wait mode, enforce caller/parent suspension before deferring to the hold
+		//   queue so suspended callers fail fast with 403.
 		if agent.LifecycleStatus == types.AgentStatusPendingApproval {
 			headerReject := strings.EqualFold(strings.TrimSpace(c.GetHeader(PendingApprovalHeader)), "reject")
 			if !config.HoldPendingApproval || headerReject {
@@ -248,7 +239,19 @@ func PermissionCheckMiddleware(
 				})
 				return
 			}
+			if denied := evaluator.CheckCallerSuspension(ctx, baseInput); denied != nil {
+				body := gin.H{
+					"error":   denied.ErrorCode,
+					"message": denied.Message,
+				}
+				if denied.NodeID != "" {
+					body["node_id"] = denied.NodeID
+				}
+				c.AbortWithStatusJSON(denied.HTTPStatus, body)
+				return
+			}
 			c.Set(string(TargetPendingApprovalKey), true)
+			c.Set(string(DeferredAccessEvaluatorKey), evaluator)
 			c.Set(string(TargetDIDKey), targetDID)
 			c.Next()
 			return
@@ -256,6 +259,19 @@ func PermissionCheckMiddleware(
 
 		// Store target DID in context
 		c.Set(string(TargetDIDKey), targetDID)
+
+		// Block calls from a known suspended caller (verified DID or parent execution context).
+		if denied := evaluator.CheckCallerSuspension(ctx, baseInput); denied != nil {
+			body := gin.H{
+				"error":   denied.ErrorCode,
+				"message": denied.Message,
+			}
+			if denied.NodeID != "" {
+				body["node_id"] = denied.NodeID
+			}
+			c.AbortWithStatusJSON(denied.HTTPStatus, body)
+			return
+		}
 
 		// Peek input params from request body without consuming it.
 		var inputParams map[string]any
@@ -298,6 +314,17 @@ func IsTargetPendingApproval(c *gin.Context) bool {
 		}
 	}
 	return false
+}
+
+// GetDeferredAccessEvaluator returns the AccessEvaluator attached by the permission
+// middleware when it deferred evaluation for a pending_approval target.
+func GetDeferredAccessEvaluator(c *gin.Context) *services.AccessEvaluator {
+	if v, exists := c.Get(string(DeferredAccessEvaluatorKey)); exists {
+		if eval, ok := v.(*services.AccessEvaluator); ok {
+			return eval
+		}
+	}
+	return nil
 }
 
 func selectVersionedAgentForPermission(versions []*types.AgentNode) *types.AgentNode {

@@ -580,8 +580,9 @@ type LocalStorage struct {
 	vectorStore               vectorStore
 	eventBus                  *events.ExecutionEventBus // Event bus for real-time updates
 	workflowExecutionEventBus *events.EventBus[*types.WorkflowExecutionEvent]
-	executionLogEventBus      *events.EventBus[*types.ExecutionLogEntry]
-	ftsEnabled                bool
+	executionLogEventBus       *events.EventBus[*types.ExecutionLogEntry]
+	ftsEnabled                 bool
+	pendingApprovalAdmissionMu sync.Mutex
 }
 
 // NewLocalStorage creates a new instance of LocalStorage.

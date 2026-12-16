@@ -23,6 +23,7 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
+	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/utils"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
@@ -42,6 +43,8 @@ func readExecutionHeaders(ctx *gin.Context) executionHeaders {
 	runOwner := strings.TrimSpace(ctx.GetHeader(RunOwnerHeader))
 	runOwnerProof := strings.TrimSpace(ctx.GetHeader(RunOwnerProofHeader))
 	pendingApprovalHeader := strings.TrimSpace(ctx.GetHeader("X-AgentField-Pending-Approval"))
+	executionIDHeader := strings.TrimSpace(ctx.GetHeader("X-Execution-ID"))
+	workflowIDHeader := strings.TrimSpace(ctx.GetHeader("X-Workflow-ID"))
 
 	var parentPtr *string
 	if parent != "" {
@@ -69,6 +72,10 @@ func readExecutionHeaders(ctx *gin.Context) executionHeaders {
 		runOwnerProof:           runOwnerProof,
 		replayMode:              replayMode,
 		pendingApprovalHeader:   pendingApprovalHeader,
+		executionIDHeader:       executionIDHeader,
+		workflowIDHeader:        workflowIDHeader,
+		deferredPermissionCheck: middleware.IsTargetPendingApproval(ctx),
+		deferredAccessEvaluator: middleware.GetDeferredAccessEvaluator(ctx),
 	}
 }
 

@@ -1508,7 +1508,8 @@ func (ls *LocalStorage) markStaleExecutions(ctx context.Context, staleAfter time
 		      SELECT 1 FROM executions c
 		      WHERE c.parent_execution_id = e.execution_id
 		        AND (
-		            c.status IN ('running', 'pending', 'queued', 'waiting')
+		            c.status IN ('running', 'pending', 'queued')
+		            OR (c.status = 'waiting' AND COALESCE(c.status_reason, '') = '`+types.ExecutionReasonWaitingForAgentApproval+`')
 		            OR (c.status != 'timeout' AND `+childRecencyTSExpr+` > `+cutoffExpr+`)
 		        )
 		  )
@@ -1563,7 +1564,8 @@ func (ls *LocalStorage) markStaleExecutions(ctx context.Context, staleAfter time
 		      SELECT 1 FROM executions c
 		      WHERE c.parent_execution_id = e.execution_id
 		        AND (
-		            c.status IN ('running', 'pending', 'queued', 'waiting')
+		            c.status IN ('running', 'pending', 'queued')
+		            OR (c.status = 'waiting' AND COALESCE(c.status_reason, '') = '`+types.ExecutionReasonWaitingForAgentApproval+`')
 		            OR (c.status != 'timeout' AND `+childRecencyTSExpr+` > `+cutoffExpr+`)
 		        )
 		  )`)
