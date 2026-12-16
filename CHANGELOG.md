@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.13] - 2026-12-16
+
+
+### Fixed
+
+- Fix(control-plane): accept heartbeats from agents that send their instance id only in the body (#1308)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (c47354d)
+
 ## [0.1.148-rc.12] - 2026-12-16
 
 
