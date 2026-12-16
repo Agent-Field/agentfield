@@ -88,6 +88,21 @@ func (m *mockStorage) UpdateAgentTrafficWeight(ctx context.Context, id string, v
 	args := m.Called(ctx, id, version, weight)
 	return args.Error(0)
 }
+func (m *mockStorage) SuspendNode(ctx context.Context, nodeID, reason, actor string) (*types.SuspendedNode, bool, error) {
+	return nil, false, nil
+}
+func (m *mockStorage) ResumeNode(ctx context.Context, nodeID string) (bool, error) {
+	return false, nil
+}
+func (m *mockStorage) GetNodeSuspension(ctx context.Context, nodeID string) (*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (m *mockStorage) ListSuspendedNodes(ctx context.Context) ([]*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (m *mockStorage) GetAgentNodeIDByDID(ctx context.Context, did string) (string, error) {
+	return "", nil
+}
 
 func (m *mockStorage) UpdateAgentLifecycleStatus(ctx context.Context, id string, status types.AgentLifecycleStatus) error {
 	args := m.Called(ctx, id, status)

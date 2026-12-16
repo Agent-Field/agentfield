@@ -14,6 +14,7 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
+	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/internal/utils" // Added for ID generation
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"      // Added for new types
@@ -230,6 +231,19 @@ func ExecuteReasonerHandler(storageProvider storage.StorageProvider) gin.Handler
 			c.JSON(http.StatusNotFound, gin.H{
 				"error": fmt.Sprintf("node '%s' not found", nodeID),
 			})
+			return
+		}
+
+		if suspErr := checkTargetSuspension(ctx, storageProvider, nodeID, targetNode); suspErr != nil {
+			writeExecutionError(c, suspErr)
+			return
+		}
+		var parentExecPtr *string
+		if trimmedParent := strings.TrimSpace(parentExecutionID); trimmedParent != "" {
+			parentExecPtr = &trimmedParent
+		}
+		if suspErr := checkCallerSuspension(ctx, storageProvider, middleware.GetVerifiedCallerDID(c), parentExecPtr, req.Context); suspErr != nil {
+			writeExecutionError(c, suspErr)
 			return
 		}
 
@@ -662,6 +676,19 @@ func ExecuteSkillHandler(storageProvider storage.StorageProvider) gin.HandlerFun
 			c.JSON(http.StatusNotFound, gin.H{
 				"error": fmt.Sprintf("node '%s' not found", nodeID),
 			})
+			return
+		}
+
+		if suspErr := checkTargetSuspension(ctx, storageProvider, nodeID, targetNode); suspErr != nil {
+			writeExecutionError(c, suspErr)
+			return
+		}
+		var skillParentExecPtr *string
+		if trimmedParent := strings.TrimSpace(parentExecutionID); trimmedParent != "" {
+			skillParentExecPtr = &trimmedParent
+		}
+		if suspErr := checkCallerSuspension(ctx, storageProvider, middleware.GetVerifiedCallerDID(c), skillParentExecPtr, req.Context); suspErr != nil {
+			writeExecutionError(c, suspErr)
 			return
 		}
 

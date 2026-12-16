@@ -96,6 +96,7 @@ Execute requests can be rejected before dispatch:
 | `503` | Target node known to be down (after the drain hold expires) | `Retry-After: 1` and `{"error":"...","error_category":"node_unavailable","retry_after":1}` |
 | `503` | Required LLM unavailable | `Retry-After: <recovery window>` and `{"error":"...","error_category":"llm_unavailable","retry_after":<recovery window>}`; the window reaches the next scheduled health probe eligible to transition the circuit, including recovery timeout and check cadence (floor 1s) |
 | `413` | Body exceeds `AGENTFIELD_MAX_EXECUTE_BODY_BYTES` (default 32 MiB) | `{"error":"request body too large"}` |
+| `403` | Target or known caller node is suspended | `{"error":"agent_suspended","node_id":"...","message":"..."}`; see [Node Suspension Admin API](NODE_SUSPENSION.md) |
 
 These pre-dispatch rejections persist no `executions` or `workflow_executions` row and no payload; the exception is a request rejected because the async pool has already stopped after preparation, which is terminated as `failed` with `status_reason` `control_plane_shutdown`.
 

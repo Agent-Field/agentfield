@@ -6,12 +6,26 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 	"github.com/gin-gonic/gin"
 )
+
+// nodeSuspensionLookup is an optional extension implemented by storage backends
+// to check persisted node suspension state directly.
+type nodeSuspensionLookup interface {
+	GetNodeSuspension(ctx context.Context, nodeID string) (*types.SuspendedNode, error)
+}
+
+// executionLookup is an optional extension implemented by storage backends to
+// resolve caller node identity from a parent execution ID.
+type executionLookup interface {
+	GetExecutionRecord(ctx context.Context, executionID string) (*types.Execution, error)
+	GetWorkflowExecution(ctx context.Context, executionID string) (*types.WorkflowExecution, error)
+}
 
 // AgentResolverInterface provides methods for resolving agent information.
 type AgentResolverInterface interface {
@@ -128,6 +142,17 @@ func PermissionCheckMiddleware(
 		// Store the resolved agent in context for downstream use
 		c.Set(string(TargetAgentKey), agent)
 
+		// Block calls to suspended target agents before pending_approval or policy checks.
+		// The loaded agent already carries the joined suspension from storage, so no extra query is needed.
+		if agent.Suspension != nil {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error":   "agent_suspended",
+				"node_id": agentID,
+				"message": "agent is suspended",
+			})
+			return
+		}
+
 		// Block calls to agents in pending_approval status
 		if agent.LifecycleStatus == types.AgentStatusPendingApproval {
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
@@ -166,6 +191,50 @@ func PermissionCheckMiddleware(
 				Bool("x_caller_agent_id_present", c.GetHeader("X-Caller-Agent-ID") != "").
 				Bool("x_agent_node_id_present", c.GetHeader("X-Agent-Node-ID") != "").
 				Msg("Permission middleware: caller identity headers ignored without a verified DID, treating caller as anonymous")
+		}
+
+		// Block calls from a known suspended caller (verified DID or parent execution context).
+		if callerAgentID != "" {
+			if suspended, suspErr := checkAgentSuspended(ctx, agentResolver, callerAgentID, nil); suspErr != nil {
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+					"error":   "suspension_check_failed",
+					"message": "unable to verify suspension state",
+				})
+				return
+			} else if suspended {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+					"error":   "agent_suspended",
+					"node_id": callerAgentID,
+					"message": "agent is suspended",
+				})
+				return
+			}
+		}
+		if parentExecID := strings.TrimSpace(c.GetHeader("X-Parent-Execution-ID")); parentExecID != "" {
+			parentNodeID, parentErr := resolveParentExecutionNodeID(ctx, agentResolver, parentExecID)
+			if parentErr != nil {
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+					"error":   "suspension_check_failed",
+					"message": "unable to verify suspension state",
+				})
+				return
+			}
+			if parentNodeID != "" && parentNodeID != callerAgentID {
+				if suspended, suspErr := checkAgentSuspended(ctx, agentResolver, parentNodeID, nil); suspErr != nil {
+					c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+						"error":   "suspension_check_failed",
+						"message": "unable to verify suspension state",
+					})
+					return
+				} else if suspended {
+					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+						"error":   "agent_suspended",
+						"node_id": parentNodeID,
+						"message": "agent is suspended",
+					})
+					return
+				}
+			}
 		}
 
 		// --- Tag-based policy evaluation ---
@@ -308,4 +377,57 @@ func parseTargetParam(target string) (agentID, reasonerName string, err error) {
 		}
 	}
 	return target, "", nil
+}
+
+func checkAgentSuspended(ctx context.Context, resolver AgentResolverInterface, nodeID string, agent *types.AgentNode) (bool, error) {
+	if nodeID == "" {
+		return false, nil
+	}
+	if agent != nil {
+		return agent.Suspension != nil, nil
+	}
+	if lookup, ok := resolver.(nodeSuspensionLookup); ok {
+		susp, err := lookup.GetNodeSuspension(ctx, nodeID)
+		if err != nil {
+			return false, err
+		}
+		return susp != nil, nil
+	}
+	if resolver != nil {
+		fetched, err := resolver.GetAgent(ctx, nodeID)
+		if err != nil {
+			return false, err
+		}
+		return fetched != nil && fetched.Suspension != nil, nil
+	}
+	return false, nil
+}
+
+func resolveParentExecutionNodeID(ctx context.Context, resolver AgentResolverInterface, parentExecID string) (string, error) {
+	lookup, ok := resolver.(executionLookup)
+	if !ok || parentExecID == "" {
+		return "", nil
+	}
+	exec, err := lookup.GetExecutionRecord(ctx, parentExecID)
+	if err != nil {
+		return "", err
+	}
+	if exec != nil {
+		if id := strings.TrimSpace(exec.AgentNodeID); id != "" {
+			return id, nil
+		}
+		if id := strings.TrimSpace(exec.NodeID); id != "" {
+			return id, nil
+		}
+	}
+	wfExec, err := lookup.GetWorkflowExecution(ctx, parentExecID)
+	if err != nil {
+		return "", err
+	}
+	if wfExec != nil {
+		if id := strings.TrimSpace(wfExec.AgentNodeID); id != "" {
+			return id, nil
+		}
+	}
+	return "", nil
 }

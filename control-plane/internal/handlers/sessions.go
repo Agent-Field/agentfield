@@ -258,6 +258,14 @@ func lookupSessionDefinition(c *gin.Context, store storage.StorageProvider, node
 		c.JSON(http.StatusNotFound, gin.H{"error": "agent not found"})
 		return types.SessionDefinition{}, false
 	}
+	if agent.Suspension != nil {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error":   "agent_suspended",
+			"node_id": nodeID,
+			"message": agentSuspendedMessage,
+		})
+		return types.SessionDefinition{}, false
+	}
 	types.HydrateAgentSessions(agent)
 	if len(agent.Sessions) == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"error": "agent has no registered sessions"})

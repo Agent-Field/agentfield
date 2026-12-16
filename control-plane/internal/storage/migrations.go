@@ -242,6 +242,7 @@ func (ls *LocalStorage) autoMigrateSchema(ctx context.Context) error {
 		&TriggerModel{},
 		&InboundEventModel{},
 		&ExecutionUsageModel{},
+		&NodeSuspensionModel{},
 	}
 
 	if err := gormDB.WithContext(ctx).AutoMigrate(models...); err != nil {

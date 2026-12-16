@@ -280,6 +280,21 @@ func (m *configStorageMock) UpdateAgentVersion(ctx context.Context, id string, v
 func (m *configStorageMock) UpdateAgentTrafficWeight(ctx context.Context, id string, version string, weight int) error {
 	return nil
 }
+func (m *configStorageMock) SuspendNode(ctx context.Context, nodeID, reason, actor string) (*types.SuspendedNode, bool, error) {
+	return nil, false, nil
+}
+func (m *configStorageMock) ResumeNode(ctx context.Context, nodeID string) (bool, error) {
+	return false, nil
+}
+func (m *configStorageMock) GetNodeSuspension(ctx context.Context, nodeID string) (*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (m *configStorageMock) ListSuspendedNodes(ctx context.Context) ([]*types.SuspendedNode, error) {
+	return nil, nil
+}
+func (m *configStorageMock) GetAgentNodeIDByDID(ctx context.Context, did string) (string, error) {
+	return "", nil
+}
 func (m *configStorageMock) GetReasonerPerformanceMetrics(ctx context.Context, reasonerID string) (*types.ReasonerPerformanceMetrics, error) {
 	return nil, nil
 }
