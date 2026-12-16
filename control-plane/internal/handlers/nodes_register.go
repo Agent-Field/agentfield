@@ -570,10 +570,14 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		}
 		newNode.Metadata.Custom["callback_discovery"] = newNode.CallbackDiscovery
 
-		// Evaluate tag approval rules if the service is available and enabled.
-		// With default_mode=auto and no rules, this is a no-op (all tags auto-approved).
+		// Evaluate tag approval rules whenever the service is available.
+		// This must run even when default_mode is "auto" and no rules are
+		// configured: ProcessRegistrationTags is what copies proposed tags
+		// into approved_tags (agent-level and per reasoner/skill/session) so
+		// that policy evaluation sees them. Skipping it left such agents with
+		// approved_tags unset and no way to approve them later.
 		var tagApprovalResult *services.TagApprovalResult
-		if tagApprovalService != nil && tagApprovalService.IsEnabled() {
+		if tagApprovalService != nil {
 			result := tagApprovalService.ProcessRegistrationTags(&newNode)
 			tagApprovalResult = &result
 			if len(result.Forbidden) > 0 {
