@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Validation contract item 1: env vars work even with AGENTFIELD_CONFIG_FILE=/dev/null.
+// Env vars work even with AGENTFIELD_CONFIG_FILE=/dev/null.
 func TestLoadConfig_ObservabilityWebhookEnvWithDevNull(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
@@ -31,7 +31,7 @@ func TestLoadConfig_ObservabilityWebhookEnvWithDevNull(t *testing.T) {
 	}, cfg.Observability.Webhook.Headers)
 }
 
-// Fix item 8: invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED or _HEADERS fails startup cleanly.
+// Invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED or _HEADERS fails startup cleanly.
 func TestLoadConfig_ObservabilityWebhookInvalidEnvErrors(t *testing.T) {
 	t.Run("invalid enabled value rejected", func(t *testing.T) {
 		viper.Reset()

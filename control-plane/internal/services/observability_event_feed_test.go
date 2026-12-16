@@ -36,7 +36,7 @@ func waitForEvent(t *testing.T, getEvents func() []types.ObservabilityEvent, mat
 	return found
 }
 
-// Validation contract item 3: Every delivered event has an event_id (UUID);
+// Every delivered event has an event_id (UUID);
 // a retried event keeps the same event_id across attempts.
 func TestObservabilityForwarder_EventIDStableAcrossRetries(t *testing.T) {
 	var mu sync.Mutex
@@ -107,7 +107,7 @@ func TestObservabilityForwarder_EventIDStableAcrossRetries(t *testing.T) {
 	}
 }
 
-// Validation contract item 3: A redriven event from the real SQLite DLQ keeps the exact same event_id.
+// A redriven event from the real SQLite DLQ keeps the exact same event_id.
 func TestObservabilityForwarder_EventIDStableAcrossDLQRedrive(t *testing.T) {
 	ctx := context.Background()
 	tempDir := t.TempDir()
@@ -207,7 +207,7 @@ func TestObservabilityForwarder_EventIDStableAcrossDLQRedrive(t *testing.T) {
 	require.Equal(t, initialID, redrivenIDs[0], "redriven event must keep original event_id")
 }
 
-// Validation contract items 4, 5, 6, 7: New access, identity (tag approve/reject/revoke + did_registered),
+// New access, identity (tag approve/reject/revoke + did_registered),
 // credential (execution_credential_issued + workflow_credential_issued), and enriched execution events
 // are forwarded with unique UUID event_ids and exact contract fields.
 func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testing.T) {
@@ -254,7 +254,7 @@ func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testin
 	require.NoError(t, fwd.Start(ctx))
 	defer func() { _ = fwd.Stop(context.Background()) }()
 
-	// Item 4: Access decision event with failed_constraint
+	// Access decision event with failed_constraint
 	events.PublishAccessDecision(events.AccessEvent{
 		Decision:     "deny",
 		PolicyID:     7,
@@ -293,7 +293,7 @@ func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testin
 	require.Equal(t, float64(100), fc["expected"])
 	require.Equal(t, float64(250), fc["actual"])
 
-	// Item 5: Tag approval, rejection, and revocation produce identity events with actor
+	// Tag approval, rejection, and revocation produce identity events with actor
 	tagStore := newMockTagApprovalStorage()
 	tagSvc := NewTagApprovalService(testApprovalConfig(), tagStore)
 
@@ -346,7 +346,7 @@ func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testin
 	require.Equal(t, "admin-carol", rejectedData["actor"])
 	require.ElementsMatch(t, []any{"sensitive"}, rejectedData["tags"])
 
-	// Item 5 (did_registered) + Item 6 (execution_credential_issued & workflow_credential_issued)
+	// did_registered, execution_credential_issued and workflow_credential_issued events
 	didCfg := &config.DIDConfig{
 		Enabled: true,
 		Method:  "did:key",
@@ -399,7 +399,7 @@ func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testin
 	didEvData := didEv.Data.(map[string]any)
 	require.Equal(t, "key", didEvData["method"])
 
-	// Fix item 7: DIDWebService emits did_registered with method="web"
+	// DIDWebService emits did_registered with method="web"
 	didWebSvc := NewDIDWebService("localhost:8080", didSvc, vcLocalStore)
 	didWebDoc, _, err := didWebSvc.GetOrCreateDIDDocument(ctx, "node-did-1")
 	require.NoError(t, err)
@@ -473,7 +473,7 @@ func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testin
 	}
 }
 
-// Validation contract item 9: API-managed configs refresh on other replicas:
+// API-managed configs refresh on other replicas:
 // the forwarder re-reads its stored config at least every 30 seconds.
 func TestObservabilityForwarder_PeriodicConfigRefresh(t *testing.T) {
 	// Default refresh interval must be <= 30s
@@ -537,7 +537,7 @@ func (s *didSpyObservabilityStore) GetDIDDocumentByAgentID(_ context.Context, ag
 	return nil, nil
 }
 
-// Fix items 1 & 4: With the webhook disabled, execution events trigger zero storage DID lookups.
+// With the webhook disabled, execution events trigger zero storage DID lookups.
 // When enabled, the forwarder resolves missing target_did using did:web (matching access_decision)
 // via a bounded TTL cache.
 func TestObservabilityForwarder_DIDLookupOnlyWhenEnabledAndSameMethod(t *testing.T) {
@@ -623,7 +623,7 @@ func TestObservabilityForwarder_DIDLookupOnlyWhenEnabledAndSameMethod(t *testing
 	})
 }
 
-// Fix item 1: agentDIDCache uses bounded oldest-entry eviction and TTL (never clears all).
+// agentDIDCache uses bounded oldest-entry eviction and TTL (never clears all).
 func TestAgentDIDCache_BoundedOldestAndTTLEviction(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	cache := newAgentDIDCache(2, 5*time.Minute)
@@ -650,7 +650,7 @@ func TestAgentDIDCache_BoundedOldestAndTTLEviction(t *testing.T) {
 	require.False(t, ok3After)
 }
 
-// Fix item 8: legacy DLQ rows with empty event_id derive a deterministic stable UUID from row ID across redrives.
+// Legacy DLQ rows with empty event_id derive a deterministic stable UUID from row ID across redrives.
 func TestObservabilityForwarder_LegacyDLQRowStableEventID(t *testing.T) {
 	var allow atomic.Bool
 	var mu sync.Mutex
@@ -722,7 +722,7 @@ func TestObservabilityForwarder_LegacyDLQRowStableEventID(t *testing.T) {
 	require.Equal(t, legacyDLQEventID(99), seenIDs[0])
 }
 
-// Fix item 8: GetStatus reports BusEventsDropped reflecting dropped bus events.
+// GetStatus reports BusEventsDropped reflecting dropped bus events.
 func TestObservabilityForwarder_StatusReportsBusEventsDropped(t *testing.T) {
 	store := newMockObservabilityStore()
 	fwd := NewObservabilityForwarder(store, ObservabilityForwarderConfig{

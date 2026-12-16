@@ -67,7 +67,7 @@ func drainAccessEvents(ch chan events.AccessEvent, wait time.Duration) []events.
 	}
 }
 
-// Validation contract item 4: A call allowed by a policy and a call denied by a policy
+// A call allowed by a policy and a call denied by a policy
 // each produce exactly one access_decision event with the right decision, policy id/name,
 // caller/target, and (for a constraint failure) the failed constraint. Also covers
 // default-allow, default-deny, and lifecycle refusals.

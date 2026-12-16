@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Validation contract items 1 & 2 (plus admin-token auth):
 // With only env vars set (no config file, no API call), a fresh control plane delivers
 // signed batches with X-AgentField-Signature: sha256=<hmac> and configured headers,
 // reports managed_by_config: true without the secret on GET, rejects POST/DELETE with 409,
@@ -90,7 +89,7 @@ func TestObservabilityWebhook_EnvOnlyFreshServerAndAdminAuth(t *testing.T) {
 		_ = srv.Stop()
 	})
 
-	// Item 1: Fresh control plane delivers signed batch with configured headers (no API call)
+	// Fresh control plane delivers signed batch with configured headers (no API call)
 	events.PublishExecutionStarted("exec-env-1", "wf-env-1", "node-env-1", map[string]any{
 		"parent_execution_id": "exec-parent-0",
 	})
@@ -132,7 +131,7 @@ func TestObservabilityWebhook_EnvOnlyFreshServerAndAdminAuth(t *testing.T) {
 	srv.Router.ServeHTTP(recNoAdmin, reqNoAdmin)
 	require.Equal(t, http.StatusForbidden, recNoAdmin.Code)
 
-	// Item 2: With X-Admin-Token, GET reports managed_by_config: true and never returns secret or raw header values
+	// With X-Admin-Token, GET reports managed_by_config: true and never returns secret or raw header values
 	reqGet := httptest.NewRequest(http.MethodGet, "/api/v1/settings/observability-webhook", nil)
 	reqGet.Header.Set("X-API-Key", "test-api-key")
 	reqGet.Header.Set("X-Admin-Token", "test-admin-token")
@@ -154,7 +153,7 @@ func TestObservabilityWebhook_EnvOnlyFreshServerAndAdminAuth(t *testing.T) {
 	require.Equal(t, "***", getResp.Config.Headers["Authorization"])
 	require.Equal(t, "***", getResp.Config.Headers["X-Custom-Feed"])
 
-	// Item 2: POST and DELETE return 409 Conflict when managed by config
+	// POST and DELETE return 409 Conflict when managed by config
 	reqPost := httptest.NewRequest(http.MethodPost, "/api/v1/settings/observability-webhook", bytes.NewBufferString(`{"url":"https://other.example.test/hook"}`))
 	reqPost.Header.Set("Content-Type", "application/json")
 	reqPost.Header.Set("X-API-Key", "test-api-key")

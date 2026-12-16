@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Validation contract item 7: Execution events include parent_execution_id for child
+// Execution events include parent_execution_id for child
 // executions and caller_did / target_did when present.
 func TestExecutionEvents_ParentAndDIDFields(t *testing.T) {
 	t.Run("root execution omits parent_execution_id; child includes it with caller/target DIDs", func(t *testing.T) {
@@ -123,7 +123,7 @@ func (s *didLookupSpyExecutionStore) GetDIDDocumentByAgentID(_ context.Context, 
 	return &types.DIDDocumentRecord{DID: "did:web:localhost%3A8080:agents:should-not-be-called"}, nil
 }
 
-// Fix item 1: publishing execution lifecycle events never triggers synchronous DB DID lookups on the hot path.
+// Publishing execution lifecycle events never triggers synchronous DB DID lookups on the hot path.
 func TestExecutionEvents_ZeroHotPathDIDLookups(t *testing.T) {
 	bus := events.NewExecutionEventBus()
 	ch := bus.Subscribe(t.Name())
@@ -145,7 +145,7 @@ func TestExecutionEvents_ZeroHotPathDIDLookups(t *testing.T) {
 	require.Equal(t, int64(0), spy.didLookups.Load(), "request hot path must not perform DB DID lookups")
 }
 
-// Fix item 6: execution DID cache uses bounded oldest-entry eviction + TTL instead of clearing everything.
+// Execution DID cache uses bounded oldest-entry eviction + TTL instead of clearing everything.
 func TestExecutionDIDCache_BoundedOldestAndTTLEviction(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	cache := newExecutionDIDCache(3, 10*time.Minute)

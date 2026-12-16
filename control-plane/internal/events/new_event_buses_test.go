@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Validation contract item 8: with event buses full, the call path is not blocked and drops are counted.
+// With event buses full, the call path is not blocked and drops are counted.
 func TestNewEventBuses_FullChannelNonBlockingAndCountsDrops(t *testing.T) {
 	t.Run("access event bus", func(t *testing.T) {
 		bus := NewEventBus[AccessEvent]()
@@ -91,7 +91,7 @@ func TestNewEventBuses_FullChannelNonBlockingAndCountsDrops(t *testing.T) {
 	})
 }
 
-// Validation contract item 8 (global buses): publishing to global buses with a full subscriber does not block.
+// Publishing to global buses with a full subscriber does not block.
 func TestGlobalNewEventBuses_FullSubscriberDoesNotBlock(t *testing.T) {
 	accessSub := GlobalAccessEventBus.Subscribe("full-access-sub")
 	defer GlobalAccessEventBus.Unsubscribe("full-access-sub")
@@ -128,7 +128,7 @@ func TestGlobalNewEventBuses_FullSubscriberDoesNotBlock(t *testing.T) {
 	require.Len(t, credSub, 100)
 }
 
-// Fix item 5: access_decision truncates reason and constraint actual strings to 1024 bytes with trailing "…".
+// The access_decision event truncates reason and constraint actual strings to 1024 bytes with trailing "…".
 func TestPublishAccessDecision_TruncatesOversizedStrings(t *testing.T) {
 	ch := GlobalAccessEventBus.Subscribe(t.Name())
 	defer GlobalAccessEventBus.Unsubscribe(t.Name())

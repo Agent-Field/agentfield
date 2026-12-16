@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Validation contract item 1: YAML + env loading for observability.webhook.{enabled,url,secret,headers}.
+// YAML + env loading for observability.webhook.{enabled,url,secret,headers}.
 func TestObservabilityWebhookConfig_YAMLAndEnv(t *testing.T) {
 	t.Run("env only defaults enabled to true when url is set", func(t *testing.T) {
 		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_URL", "https://collector.example.test/events")
@@ -95,7 +95,7 @@ observability:
 		require.NoError(t, cfg.Observability.Webhook.Validate())
 	})
 
-	// Fix item 8: AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED accepts only true/false/1/0; rejects anything else.
+	// AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED accepts only true/false/1/0; rejects anything else.
 	t.Run("enabled accepts true false 1 0 and rejects invalid values", func(t *testing.T) {
 		for _, tc := range []struct {
 			val  string
@@ -131,7 +131,7 @@ observability:
 		}
 	})
 
-	// Fix item 8: invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS JSON is a startup error.
+	// Invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS JSON is a startup error.
 	t.Run("invalid headers JSON fails validation and LoadConfig", func(t *testing.T) {
 		dir := t.TempDir()
 		yamlPath := filepath.Join(dir, "agentfield.yaml")

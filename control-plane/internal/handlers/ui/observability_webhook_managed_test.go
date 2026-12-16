@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Validation contract item 2: With the webhook managed by config, GET shows it as managed
+// With the webhook managed by config, GET shows it as managed
 // without the secret, and POST/DELETE are refused with 409; API-managed path behaves as before.
 func TestObservabilityWebhookHandler_ManagedByConfig(t *testing.T) {
 	_, _, handler, router := setupTestEnvironment(t)
@@ -80,7 +80,7 @@ func TestObservabilityWebhookHandler_ManagedByConfig(t *testing.T) {
 	})
 }
 
-// Validation contract item 2: API-managed path behaves as before when no config is set.
+// API-managed path behaves as before when no config is set.
 func TestObservabilityWebhookHandler_APIManagedUnchanged(t *testing.T) {
 	_, _, _, router := setupTestEnvironment(t)
 
