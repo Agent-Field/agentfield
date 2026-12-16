@@ -30,7 +30,7 @@ from typing import (
 )
 from agentfield.agent_ai import AgentAI
 from agentfield.agent_cli import AgentCLI
-from agentfield.agent_field_handler import AgentFieldHandler
+from agentfield.agent_field_handler import AgentFieldHandler, report_instance_offline
 from agentfield.agent_registry import clear_current_agent, set_current_agent
 from agentfield.agent_server import AgentServer
 from agentfield.agent_workflow import AgentWorkflow
@@ -840,6 +840,29 @@ class Agent(FastAPI):
 
         super().__init__(**kwargs)
 
+        base_lifespan = self.router.lifespan_context
+
+        @asynccontextmanager
+        async def _agent_lifespan(app: FastAPI):
+            async with base_lifespan(app) as state:
+                try:
+                    yield state
+                finally:
+                    if not getattr(self, "_server_lifespan_active", False):
+                        was_reported = getattr(self, "_offline_reported", False)
+                        await report_instance_offline(self)
+                        if not was_reported and getattr(
+                            self, "_offline_reported", False
+                        ):
+                            client = getattr(self, "client", None)
+                            if client is not None and hasattr(client, "aclose"):
+                                try:
+                                    await client.aclose()
+                                except Exception:
+                                    pass
+
+        self.router.lifespan_context = _agent_lifespan
+
         self.node_id = node_id
         self.agentfield_server = agentfield_server
         self.version = version
@@ -847,13 +870,8 @@ class Agent(FastAPI):
         self.agent_tags = tags or []
         self.author = author
 
-        # Per-process identifier sent in registration and heartbeats. The control
-        # plane uses a change in this value across re-registrations to detect a
-        # mid-flight redeploy and fail every in-flight execution that was
-        # awaiting a result inside the previous OS process. A fresh UUID per
-        # __init__ is exactly what we want — every Python process gets a unique
-        # one, and a re-import in the same process keeps the same one (since the
-        # same Agent instance is being used).
+        # Keep this identity across reconnects. Setting it to "" before
+        # serving opts out of instance pooling for legacy control planes.
         import uuid as _uuid
         self.agent_instance_id = _uuid.uuid4().hex
 
@@ -3006,6 +3024,10 @@ class Agent(FastAPI):
             return
 
         safe_payload = jsonable_encoder(payload)
+        headers = {"Content-Type": "application/json"}
+        if self.agent_instance_id:
+            safe_payload["instance_id"] = self.agent_instance_id
+            headers["X-Agent-Instance-ID"] = self.agent_instance_id
         shutting_down = getattr(self, "_shutdown_cancelling", False)
         attempts = 1 if shutting_down else max_retries
         # Match the Go SDK: 30s per attempt, five attempts, backoff of
@@ -3019,7 +3041,7 @@ class Agent(FastAPI):
                     "POST",
                     callback_url,
                     json=safe_payload,
-                    headers={"Content-Type": "application/json"},
+                    headers=headers,
                     timeout=request_timeout,
                 )
                 if 200 <= response.status_code < 300:
@@ -5022,6 +5044,9 @@ class Agent(FastAPI):
             if self.dev_mode:
                 log_error(f"Error while shutdown notification dispatcher: {e}")
 
+        if getattr(self, "_shutdown_requested", False):
+            await report_instance_offline(self)
+
         if getattr(self, "client", None) is not None:
             try:
                 await self.client.aclose()
@@ -5552,7 +5577,9 @@ class Agent(FastAPI):
                 and hasattr(self, "client")
                 and self.client
             ):
-                success = await self.client.notify_graceful_shutdown(self.node_id)
+                success = await self.client.notify_graceful_shutdown(
+                    self.node_id, instance_id=self.agent_instance_id
+                )
                 if self.dev_mode:
                     from agentfield.logger import log_info
 

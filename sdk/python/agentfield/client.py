@@ -7,7 +7,7 @@ import threading
 import time
 import weakref
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING, Union
 
 import requests
 
@@ -264,6 +264,12 @@ class AgentFieldClient:
         if not self.api_key:
             return {}
         return {"X-API-Key": self.api_key}
+
+    def _lifecycle_headers(self, instance_id: Optional[str]) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json", **self._get_auth_headers()}
+        if instance_id:
+            headers["X-Agent-Instance-ID"] = instance_id
+        return headers
 
     def set_did_credentials(self, did: str, private_key_jwk: str) -> bool:
         """
@@ -727,7 +733,7 @@ class AgentFieldClient:
             response = requests.post(
                 f"{self.api_base}/nodes/register",
                 json=node_data,
-                headers=self._get_auth_headers(),
+                headers=self._lifecycle_headers(node_data.get("instance_id")),
             )
             response.raise_for_status()
             return response.json()
@@ -796,10 +802,7 @@ class AgentFieldClient:
                 "reasoners": reasoners,
                 "skills": skills,
                 "proposed_tags": agent_tags,
-                # instance_id distinguishes this OS process from any prior one.
-                # Empty string is the back-compat sentinel; the control plane
-                # treats empty as "no orphan-reap on this re-registration".
-                "instance_id": instance_id or "",
+                **({"instance_id": instance_id} if instance_id else {}),
                 "communication_config": {
                     "protocols": ["http"],
                     "websocket_endpoint": "",
@@ -837,7 +840,7 @@ class AgentFieldClient:
                 "POST",
                 f"{self.api_base}/nodes/register",
                 json=registration_data,
-                headers=self._get_auth_headers(),
+                headers=self._lifecycle_headers(instance_id),
                 timeout=30.0,
             )
             payload: Optional[Dict[str, Any]] = None
@@ -1304,7 +1307,11 @@ class AgentFieldClient:
         return max(0.05, min(current * jitter, self.async_config.max_poll_interval))
 
     async def send_enhanced_heartbeat(
-        self, node_id: str, heartbeat_data: HeartbeatData
+        self,
+        node_id: str,
+        heartbeat_data: HeartbeatData,
+        *,
+        on_conflict: Optional[Callable[[str], Awaitable[bool]]] = None,
     ) -> bool:
         """
         Send enhanced heartbeat with status information to AgentField server.
@@ -1312,20 +1319,21 @@ class AgentFieldClient:
         Args:
             node_id: The agent node ID
             heartbeat_data: Enhanced heartbeat data with status info
+            on_conflict: Handle a pooled heartbeat conflict and return the recovery result.
 
         Returns:
             True if heartbeat was successful, False otherwise
         """
         try:
-            headers = {"Content-Type": "application/json"}
-            headers.update(self._get_auth_headers())
             response = await self._async_request(
                 "POST",
                 f"{self.api_base}/nodes/{node_id}/heartbeat",
                 json=heartbeat_data.to_dict(),
-                headers=headers,
+                headers=self._lifecycle_headers(heartbeat_data.instance_id),
                 timeout=5.0,
             )
+            if on_conflict and heartbeat_data.instance_id and response.status_code == 409:
+                return await on_conflict(response.json().get("error", ""))
             response.raise_for_status()
             return True
         except Exception:
@@ -1345,12 +1353,10 @@ class AgentFieldClient:
             True if heartbeat was successful, False otherwise
         """
         try:
-            headers = {"Content-Type": "application/json"}
-            headers.update(self._get_auth_headers())
             response = requests.post(
                 f"{self.api_base}/nodes/{node_id}/heartbeat",
                 json=heartbeat_data.to_dict(),
-                headers=headers,
+                headers=self._lifecycle_headers(heartbeat_data.instance_id),
                 timeout=5.0,
             )
             response.raise_for_status()
@@ -1362,6 +1368,7 @@ class AgentFieldClient:
         self,
         node_id: str,
         *,
+        instance_id: Optional[str] = None,
         reason: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
     ) -> bool:
@@ -1375,9 +1382,9 @@ class AgentFieldClient:
             True if notification was successful, False otherwise
         """
         try:
-            headers = {"Content-Type": "application/json"}
-            headers.update(self._get_auth_headers())
-            payload = {}
+            payload: Dict[str, Any] = {}
+            if instance_id:
+                payload["instance_id"] = instance_id
             if reason is not None:
                 payload["reason"] = reason
             if timeout_seconds is not None:
@@ -1386,7 +1393,7 @@ class AgentFieldClient:
                 "POST",
                 f"{self.api_base}/nodes/{node_id}/shutdown",
                 json=payload or None,
-                headers=headers,
+                headers=self._lifecycle_headers(instance_id),
                 timeout=5.0,
             )
             response.raise_for_status()
@@ -1398,6 +1405,7 @@ class AgentFieldClient:
         self,
         node_id: str,
         *,
+        instance_id: Optional[str] = None,
         reason: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
     ) -> bool:
@@ -1411,9 +1419,9 @@ class AgentFieldClient:
             True if notification was successful, False otherwise
         """
         try:
-            headers = {"Content-Type": "application/json"}
-            headers.update(self._get_auth_headers())
-            payload = {}
+            payload: Dict[str, Any] = {}
+            if instance_id:
+                payload["instance_id"] = instance_id
             if reason is not None:
                 payload["reason"] = reason
             if timeout_seconds is not None:
@@ -1421,7 +1429,7 @@ class AgentFieldClient:
             response = requests.post(
                 f"{self.api_base}/nodes/{node_id}/shutdown",
                 json=payload or None,
-                headers=headers,
+                headers=self._lifecycle_headers(instance_id),
                 timeout=5.0,
             )
             response.raise_for_status()
@@ -1459,8 +1467,7 @@ class AgentFieldClient:
                 "reasoners": reasoners,
                 "skills": skills,
                 "proposed_tags": agent_tags,
-                # See register_agent for instance_id semantics.
-                "instance_id": instance_id or "",
+                **({"instance_id": instance_id} if instance_id else {}),
                 "lifecycle_status": status.value,
                 "communication_config": {
                     "protocols": ["http"],
@@ -1499,7 +1506,7 @@ class AgentFieldClient:
                 "POST",
                 f"{self.api_base}/nodes/register",
                 json=registration_data,
-                headers=self._get_auth_headers(),
+                headers=self._lifecycle_headers(instance_id),
                 timeout=10.0,
             )
 

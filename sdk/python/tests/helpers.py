@@ -81,16 +81,16 @@ class DummyAgentFieldClient:
         )
 
     async def send_enhanced_heartbeat(
-        self, node_id: str, heartbeat: HeartbeatData
+        self, node_id: str, heartbeat: HeartbeatData, *, on_conflict=None
     ) -> bool:
         self.heartbeat_calls.append({"node_id": node_id, "heartbeat": heartbeat})
         return True
 
-    async def notify_graceful_shutdown(self, node_id: str) -> bool:
+    async def notify_graceful_shutdown(self, node_id: str, *, instance_id=None) -> bool:
         self.shutdown_calls.append(node_id)
         return True
 
-    def notify_graceful_shutdown_sync(self, node_id: str) -> bool:
+    def notify_graceful_shutdown_sync(self, node_id: str, *, instance_id=None) -> bool:
         self.shutdown_calls.append(node_id)
         return True
 

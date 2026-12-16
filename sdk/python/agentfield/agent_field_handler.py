@@ -1,11 +1,15 @@
 import asyncio
 import os
+import random
 import signal
 import threading
 from datetime import datetime
+from time import monotonic
+from typing import Optional
 
 import requests
 from agentfield.types import AgentStatus, HeartbeatData
+from agentfield.connection_manager import register_current_agent
 from agentfield.logger import (
     log_heartbeat,
     log_debug,
@@ -15,6 +19,37 @@ from agentfield.logger import (
     log_setup,
     log_info,
 )
+
+
+async def report_instance_offline(agent) -> None:
+    """Retire this boot after draining, without trying to register it again."""
+    instance_id = getattr(agent, "agent_instance_id", "")
+    if not instance_id or not getattr(agent, "agentfield_connected", False):
+        return
+    if getattr(agent, "_offline_reported", False):
+        return
+    agent._offline_reported = True
+    # A late ready heartbeat must not race the terminal update.
+    handler = getattr(agent, "agentfield_handler", None)
+    pending = getattr(handler, "_heartbeat_inflight", None)
+    if isinstance(pending, asyncio.Task) and not pending.done():
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+    data = HeartbeatData(
+        status=AgentStatus.OFFLINE,
+        timestamp=datetime.now().isoformat(),
+        version=agent.version,
+        instance_id=instance_id,
+    )
+    try:
+        sent = await asyncio.wait_for(
+            agent.client.send_enhanced_heartbeat(agent.node_id, data, on_conflict=None),
+            timeout=5.0,
+        )
+        if not sent:
+            log_warn("Could not report the instance offline during shutdown")
+    except Exception as exc:
+        log_warn(f"Failed to report instance offline: {type(exc).__name__}")
 
 
 class AgentFieldHandler:
@@ -37,6 +72,10 @@ class AgentFieldHandler:
             agent_instance: The Agent instance this handler belongs to
         """
         self.agent = agent_instance
+        self._heartbeat_inflight: Optional[asyncio.Task[bool]] = None
+        self._reregister_not_before = 0.0
+        self._retry_delay = 2.0
+        self.registration_stopped = False
 
     async def register_with_agentfield_server(self, port: int):
         """Register this agent node with AgentField server"""
@@ -154,6 +193,7 @@ class AgentFieldHandler:
                         f"Registered node '{self.agent.node_id}' with AgentField server"
                     )
                 self.agent.agentfield_connected = True
+                self.agent._current_status = AgentStatus.READY
 
                 # Attempt DID registration after successful AgentField registration
                 if self.agent.did_manager:
@@ -162,7 +202,14 @@ class AgentFieldHandler:
                         log_warn(
                             "DID registration failed, continuing without DID functionality"
                         )
+
+                # Pooled registrations join with Ready=false on the control plane;
+                # send an initial ready heartbeat now so immediate calls succeed.
+                if getattr(self.agent, "agent_instance_id", ""):
+                    await self.send_enhanced_heartbeat()
             else:
+                if payload:
+                    self.stop_on_terminal_conflict(payload.get("error", ""))
                 log_error("Registration failed")
                 self.agent.agentfield_connected = False
 
@@ -230,6 +277,13 @@ class AgentFieldHandler:
             return  # Skip heartbeat if not connected to AgentField
 
         try:
+            if getattr(self.agent, "agent_instance_id", ""):
+                if self.registration_stopped or self.agent._shutdown_requested:
+                    return
+                self.agent.client.send_enhanced_heartbeat_sync(
+                    self.agent.node_id, self._heartbeat_data()
+                )
+                return
             headers = {"Content-Type": "application/json"}
             if self.agent.api_key:
                 headers["X-API-Key"] = self.agent.api_key
@@ -284,37 +338,94 @@ class AgentFieldHandler:
             self.agent._heartbeat_stop_event.set()
             self.agent._heartbeat_thread.join(timeout=5)
 
-    async def send_enhanced_heartbeat(self) -> bool:
-        """
-        Send enhanced heartbeat with current status information.
+    def _heartbeat_data(self) -> HeartbeatData:
+        return HeartbeatData(
+            status=self.agent._current_status,
+            timestamp=datetime.now().isoformat(),
+            version=getattr(self.agent, "version", "") or "",
+            instance_id=getattr(self.agent, "agent_instance_id", "") or "",
+        )
 
-        Returns:
-            True if heartbeat was successful, False otherwise
-        """
-        if not self.agent.agentfield_connected:
+    @property
+    def recovery_pending(self) -> bool:
+        return self._reregister_not_before > 0
+
+    def stop_on_terminal_conflict(self, message: str) -> bool:
+        if (
+            "node instance lost" not in message
+            and "same version and capabilities" not in message
+        ):
             return False
+        if not self.registration_stopped:
+            self.registration_stopped = True
+            log_error(f"Instance for {self.agent.node_id} cannot register: {message}")
+        return True
 
+    async def _record_conflict(self, message: str) -> bool:
+        self.stop_on_terminal_conflict(message)
+        return False
+
+    async def _reregister_instance(self, message: str) -> bool:
+        if self.stop_on_terminal_conflict(message) or "not registered" not in message:
+            return False
+        if self.agent._shutdown_requested:
+            return False
+        recovered = False
         try:
-            # Create heartbeat data
-            heartbeat_data = HeartbeatData(
-                status=self.agent._current_status,
-                timestamp=datetime.now().isoformat(),
-                version=getattr(self.agent, 'version', '') or '',
-                instance_id=getattr(self.agent, 'agent_instance_id', '') or '',
+            success, payload = await register_current_agent(self.agent)
+            if not success:
+                return False
+            if payload:
+                self.agent._apply_discovery_response(payload)
+                if payload.get("status") == "pending_approval":
+                    await self._wait_for_approval()
+            if self.agent._shutdown_requested:
+                return False
+            # Registration alone does not mark the boot ready. Retry once.
+            recovered = await self.agent.client.send_enhanced_heartbeat(
+                self.agent.node_id,
+                self._heartbeat_data(),
+                on_conflict=self._record_conflict,
             )
+            return recovered
+        finally:
+            if not recovered and not self.registration_stopped:
+                # Equal jitter avoids lockstep retries and bounds the delay at 60s.
+                self._reregister_not_before = monotonic() + random.uniform(
+                    self._retry_delay / 2, self._retry_delay
+                )
+                self._retry_delay = min(60.0, self._retry_delay * 2)
 
-            # Send enhanced heartbeat
+    async def send_enhanced_heartbeat(self) -> bool:
+        """Share one heartbeat and any registration it triggers across callers."""
+        if (
+            not self.agent.agentfield_connected
+            or self.registration_stopped
+            or getattr(self.agent, "_shutdown_requested", False)
+        ):
+            return False
+        task = self._heartbeat_inflight
+        if task is None or task.done():
+            task = asyncio.create_task(self._send_heartbeat())
+            self._heartbeat_inflight = task
+        return await asyncio.shield(task)
+
+    async def _send_heartbeat(self) -> bool:
+        try:
             success = await self.agent.client.send_enhanced_heartbeat(
-                self.agent.node_id, heartbeat_data
+                self.agent.node_id,
+                self._heartbeat_data(),
+                on_conflict=self._reregister_instance
+                if monotonic() >= self._reregister_not_before
+                else self._record_conflict,
             )
-
             if success:
+                self._reregister_not_before = 0.0
+                self._retry_delay = 2.0
                 log_heartbeat(
                     f"Enhanced heartbeat sent - Status: {self.agent._current_status.value}"
                 )
-
             return success
-
         except Exception as e:
             if self.agent.dev_mode:
                 log_error(f"Enhanced heartbeat failed: {e}")
@@ -332,7 +443,7 @@ class AgentFieldHandler:
 
         try:
             success = await self.agent.client.notify_graceful_shutdown(
-                self.agent.node_id
+                self.agent.node_id, instance_id=getattr(self.agent, "agent_instance_id", "")
             )
             if self.agent.dev_mode and success:
                 log_success("Graceful shutdown notification sent")
@@ -368,7 +479,7 @@ class AgentFieldHandler:
                 # Best-effort immediate notification to AgentField
                 try:
                     success = self.agent.client.notify_graceful_shutdown_sync(
-                        self.agent.node_id
+                        self.agent.node_id, instance_id=getattr(self.agent, "agent_instance_id", "")
                     )
                     if self.agent.dev_mode:
                         state = "sent" if success else "failed"
@@ -533,6 +644,8 @@ class AgentFieldHandler:
                 # Send enhanced heartbeat
                 success = await self.send_enhanced_heartbeat()
 
+                if self.registration_stopped:
+                    break
                 if not success and self.agent.dev_mode:
                     log_warn("Enhanced heartbeat failed - retrying next cycle")
 
