@@ -59,7 +59,9 @@ async def test_agent_stop_is_idempotent():
     assert agent._current_status == AgentStatus.OFFLINE
     assert Agent.get_current() is None
     heartbeat_stop.assert_called_once()
-    notify_shutdown.assert_awaited_once_with(agent.node_id)
+    notify_shutdown.assert_awaited_once_with(
+        agent.node_id, instance_id=agent.agent_instance_id
+    )
     stop_connection_manager.assert_awaited_once()
     close_memory_event_client.assert_awaited_once()
     agent._cleanup_async_resources.assert_awaited_once()
@@ -355,6 +357,7 @@ async def test_hanging_terminal_callback_is_abandoned_after_settlement(monkeypat
 async def test_repeated_http_shutdown_sends_one_notice_and_schedules_one_task():
     agent = FastAPI()
     agent.node_id = "shutdown-http"
+    agent.agent_instance_id = "boot-http"
     agent.version = "1.0.0"
     agent.reasoners = []
     agent.skills = []
@@ -378,7 +381,7 @@ async def test_repeated_http_shutdown_sends_one_notice_and_schedules_one_task():
 
     assert [response.status_code for response in responses] == [202, 202]
     agent.client.notify_graceful_shutdown_sync.assert_called_once_with(
-        agent.node_id, reason="http", timeout_seconds=1
+        agent.node_id, instance_id="boot-http", reason="http", timeout_seconds=1
     )
     server._graceful_shutdown.assert_awaited_once_with(1)
 

@@ -9,9 +9,33 @@ from agentfield.types import AgentStatus
 import asyncio
 import time
 from enum import Enum
-from typing import Optional, Callable, Any, Dict
+from typing import Optional, Callable
 from dataclasses import dataclass
 from agentfield.logger import log_debug, log_info, log_warn, log_error
+
+
+async def register_current_agent(agent):
+    """Register the current boot without restarting connection monitoring."""
+    handler = agent.agentfield_handler
+    if handler.registration_stopped is True:
+        return False, None
+    success, payload = await agent.client.register_agent_with_status(
+        node_id=agent.node_id,
+        reasoners=agent.reasoners,
+        skills=agent.skills,
+        base_url=agent.base_url,
+        status=agent._current_status,
+        discovery=agent._build_callback_discovery_payload(),
+        suppress_errors=True,  # Suppress verbose error logging for connection attempts
+        vc_metadata=agent._build_vc_metadata(),
+        version=agent.version,
+        agent_metadata=agent._build_agent_metadata(),
+        tags=agent.agent_tags,
+        instance_id=getattr(agent, "agent_instance_id", "") or "",
+    )
+    if not success and payload:
+        handler.stop_on_terminal_conflict(payload.get("error", ""))
+    return success, payload
 
 
 class ConnectionState(Enum):
@@ -127,26 +151,8 @@ class ConnectionManager:
             httpx_logger.setLevel(logging.ERROR)
             httpcore_logger.setLevel(logging.ERROR)
 
-            discovery_payload = self.agent._build_callback_discovery_payload()
-
-            success = False
-            payload: Optional[Dict[str, Any]] = None
-
             try:
-                success, payload = await self.agent.client.register_agent_with_status(
-                    node_id=self.agent.node_id,
-                    reasoners=self.agent.reasoners,
-                    skills=self.agent.skills,
-                    base_url=self.agent.base_url,
-                    status=self.agent._current_status,
-                    discovery=discovery_payload,
-                    suppress_errors=True,  # Suppress verbose error logging for connection attempts
-                    vc_metadata=self.agent._build_vc_metadata(),
-                    version=self.agent.version,
-                    agent_metadata=self.agent._build_agent_metadata(),
-                    tags=self.agent.agent_tags,
-                    instance_id=getattr(self.agent, "agent_instance_id", "") or "",
-                )
+                success, payload = await register_current_agent(self.agent)
             finally:
                 # Restore original logging levels
                 httpx_logger.setLevel(original_httpx_level)
@@ -193,6 +199,17 @@ class ConnectionManager:
                 success = await self.agent.agentfield_handler.send_enhanced_heartbeat()
 
                 if not success:
+                    # A draining agent skips ready heartbeats but remains
+                    # connected until it can send the terminal update.
+                    if getattr(self.agent, "_shutdown_requested", False) is True:
+                        break
+                    handler = self.agent.agentfield_handler
+                    if handler.registration_stopped is True:
+                        self._on_connection_failure()
+                        break
+                    if handler.recovery_pending is True:
+                        # The heartbeat loop owns the registration cooldown.
+                        continue
                     log_warn("Health check failed - connection lost")
                     self._on_connection_failure()
                     # Start reconnection attempts
@@ -215,6 +232,9 @@ class ConnectionManager:
         self.state = ConnectionState.RECONNECTING
 
         while not self._shutdown_requested and self.state != ConnectionState.CONNECTED:
+            if self.agent.agentfield_handler.registration_stopped is True:
+                self.state = ConnectionState.DEGRADED
+                break
             try:
                 log_debug(
                     f"Attempting reconnection in {self.config.retry_interval} seconds..."

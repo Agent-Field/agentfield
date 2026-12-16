@@ -1,35 +1,12 @@
-"""Tests for the per-process ``agent_instance_id`` redeploy-orphan signal.
+"""An Agent keeps its boot ID across registrations, heartbeats and callbacks.
 
-Background
-----------
-When a Python agent process is killed mid-flight (graceful redeploy, OOM,
-SIGKILL), every cross-agent ``Agent.call`` that was inside its
-``wait_for_execution_result`` poll loses its in-memory state with the process.
-The control plane has no way to know those waits died — the parent reasoner
-sits in ``running`` forever (this is exactly what happened in production run
-``run_1778004368903_9345a88f``: pr-af succeeded, but github-buddy's parent
-reasoner had been redeployed in the middle and the success was never
-delivered).
-
-Fix shape
----------
-Each Agent process generates a fresh ``agent_instance_id`` (UUID4 hex) in
-``__init__``. That value is sent in:
-
-  * the registration payload (``register_agent`` and
-    ``register_agent_with_status``)
-  * every heartbeat (``HeartbeatData.instance_id``)
-
-The Go control plane uses a *change* in this value across re-registrations
-to fail every still-running execution owned by the previous instance.
-
-These tests pin the SDK side of that contract: the value must exist, it must
-be unique per process/instance, and it must reach the control plane on the
-right wires. They are the regression net for the Python half of PR #532.
+A matching header and body opt the process into pooling. Setting the ID to
+an empty string keeps the agent on the legacy lifecycle.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sys
@@ -194,10 +171,7 @@ async def test_register_agent_includes_instance_id(monkeypatch):
     assert ok is True
     assert captured["url"].endswith("/nodes/register")
     body = captured["json"]
-    assert body["instance_id"] == instance_id, (
-        "instance_id must be sent on the wire; the control plane reads it "
-        "off the registration body to drive orphan-reap"
-    )
+    assert body["instance_id"] == instance_id
 
 
 @pytest.mark.asyncio
@@ -231,16 +205,8 @@ async def test_register_agent_with_status_includes_instance_id(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_register_agent_omits_instance_id_uses_empty_string(monkeypatch):
-    """Backward compatibility: callers that don't pass instance_id (older
-    integration code, tests, etc.) must still produce a valid registration.
-
-    The Go side treats empty instance_id as "no orphan-reap on this
-    re-registration" — opt-in behavior — so empty is safe and expected.
-    What we're guarding against is JSON serialization breaking with None or
-    the field disappearing entirely; either would crash the server's strict
-    JSON binding.
-    """
+async def test_register_agent_omits_missing_instance_id(monkeypatch):
+    """Unidentified callers stay on the legacy registration path."""
     from agentfield.client import AgentFieldClient
 
     captured = {}
@@ -259,10 +225,7 @@ async def test_register_agent_omits_instance_id_uses_empty_string(monkeypatch):
         base_url="http://agent.local",
     )
     assert ok is True
-    assert captured["json"]["instance_id"] == "", (
-        "instance_id must default to '' (not None, not absent) so the Go "
-        "JSON binding parses it cleanly into the AgentNode.InstanceID field"
-    )
+    assert "instance_id" not in captured["json"]
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +262,7 @@ def test_heartbeat_data_default_instance_id_is_empty_string():
         version="1.0.0",
     )
     assert hd.instance_id == ""
-    assert hd.to_dict()["instance_id"] == ""
+    assert "instance_id" not in hd.to_dict()
 
 
 # ---------------------------------------------------------------------------
@@ -376,3 +339,385 @@ async def test_agent_field_handler_threads_agent_instance_id(monkeypatch):
         "agent_field_handler must forward agent.agent_instance_id verbatim "
         "into the registration call"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("instance_id", ["boot-1", ""])
+async def test_lifecycle_instance_identity(monkeypatch, instance_id):
+    agent = _build_agent(monkeypatch)
+    agent.agent_instance_id = instance_id
+    agent.agentfield_connected = True
+    agent._current_status = AgentStatus.READY
+    requests = []
+
+    async def record(method, url, **kwargs):
+        requests.append(kwargs)
+        return _StubResponse(200)
+
+    monkeypatch.setattr(agent.client, "_async_request", record)
+    from agentfield.connection_manager import register_current_agent
+
+    await agent.client.register_agent(
+        agent.node_id, [], [], agent.base_url, instance_id=instance_id
+    )
+    await register_current_agent(agent)
+    assert await agent.agentfield_handler.send_enhanced_heartbeat()
+    await agent._post_execution_status(
+        "http://example.invalid/status", {"status": "succeeded"}, "exec"
+    )
+    assert await agent.agentfield_handler.notify_shutdown()
+    assert len(requests) == 5
+    for request in requests:
+        if instance_id:
+            assert request["headers"]["X-Agent-Instance-ID"] == instance_id
+            assert request["json"]["instance_id"] == instance_id
+        else:
+            assert "X-Agent-Instance-ID" not in request["headers"]
+            assert "instance_id" not in (request["json"] or {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response_codes, expected",
+    [
+        ([409, 201, 200], True),
+        ([409, 201, 409], False),
+        ([409, 503], False),
+        ([503], False),
+    ],
+)
+async def test_heartbeat_reregisters_once_on_conflict(
+    monkeypatch, response_codes, expected
+):
+    agent = _build_agent(monkeypatch)
+    agent.agentfield_connected = True
+    agent._current_status = AgentStatus.READY
+    paths = []
+    identities = []
+
+    async def respond(method, url, **kwargs):
+        paths.append(url.rsplit("/", 1)[-1])
+        identities.append(
+            (
+                kwargs["headers"].get("X-Agent-Instance-ID"),
+                kwargs["json"].get("instance_id"),
+            )
+        )
+        code = response_codes[len(paths) - 1]
+        return _StubResponse(
+            code, {"error": "node instance is not registered"} if code == 409 else {}
+        )
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    assert await agent.agentfield_handler.send_enhanced_heartbeat() is expected
+    assert paths == ["heartbeat", "register", "heartbeat"][: len(response_codes)]
+    assert identities == [(agent.agent_instance_id, agent.agent_instance_id)] * len(
+        paths
+    )
+
+
+@pytest.mark.parametrize("instance_id", ["boot-1", ""])
+def test_sync_lifecycle_instance_identity(monkeypatch, instance_id):
+    agent = _build_agent(monkeypatch)
+    calls = []
+
+    def record(url, **kwargs):
+        calls.append(kwargs)
+        return _StubResponse(200)
+
+    monkeypatch.setattr("requests.post", record)
+    node = {"id": agent.node_id}
+    if instance_id:
+        node["instance_id"] = instance_id
+    agent.client.register_node(node)
+    heartbeat = HeartbeatData(AgentStatus.READY, "now", instance_id=instance_id)
+    assert agent.client.send_enhanced_heartbeat_sync(agent.node_id, heartbeat)
+    assert agent.client.notify_graceful_shutdown_sync(
+        agent.node_id, instance_id=instance_id
+    )
+    assert len(calls) == 3
+    for call in calls:
+        assert call["headers"].get("X-Agent-Instance-ID") == (instance_id or None)
+        assert (call["json"] or {}).get("instance_id") == (instance_id or None)
+
+
+def _ready_agent(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    agent.agentfield_connected = True
+    agent._current_status = AgentStatus.READY
+    return agent
+
+
+def _missing():
+    return _StubResponse(409, {"error": "node instance is not registered"})
+
+
+@pytest.mark.asyncio
+async def test_overlapping_heartbeats_share_registration(monkeypatch):
+    agent = _ready_agent(monkeypatch)
+    registered = False
+    registrations = []
+
+    async def respond(method, url, **kwargs):
+        nonlocal registered
+        if url.endswith("/register"):
+            registrations.append(kwargs["json"]["instance_id"])
+            await asyncio.sleep(0)
+            registered = True
+            return _StubResponse(201)
+        return _StubResponse(200) if registered else _missing()
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    heartbeat = agent.agentfield_handler.send_enhanced_heartbeat
+    assert all(await asyncio.gather(*(heartbeat() for _ in range(8))))
+    assert registrations == [agent.agent_instance_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registration_code", [201, 503])
+async def test_recovery_backoff_caps_and_resets(monkeypatch, registration_code):
+    import random
+    from agentfield import agent_field_handler
+
+    agent = _ready_agent(monkeypatch)
+    now = 1000.0
+    registrations = []
+    healthy = False
+    jitter = []
+
+    def sample(low, high):
+        assert low < high
+        jitter.append((low, high))
+        return high
+
+    async def respond(method, url, **kwargs):
+        if url.endswith("/register"):
+            registrations.append(now)
+            return _StubResponse(registration_code)
+        return _StubResponse(200) if healthy else _missing()
+
+    monkeypatch.setattr(agent_field_handler, "monotonic", lambda: now, raising=False)
+    monkeypatch.setattr(random, "uniform", sample)
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    heartbeat = agent.agentfield_handler.send_enhanced_heartbeat
+    for count, delay in enumerate([2, 4, 8, 16, 32, 60, 60], 1):
+        assert not await heartbeat()
+        now += delay - 0.1
+        assert not await heartbeat()
+        assert len(registrations) == count
+        now += 0.1
+    assert len(jitter) == 7
+    healthy = True
+    assert await heartbeat()
+    healthy = False
+    assert not await heartbeat()
+    assert jitter[-1] == jitter[0]
+    assert len(registrations) == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message, during_registration",
+    [
+        ("node instance lost", False),
+        ("node instance lost; restart the process with a new boot id", True),
+        ("node instances must register the same version and capabilities", True),
+    ],
+)
+async def test_terminal_conflict_stops_heartbeats_and_reconnects(
+    monkeypatch, message, during_registration
+):
+    from agentfield.connection_manager import ConnectionManager
+
+    agent = _ready_agent(monkeypatch)
+    requests = []
+    errors = []
+
+    async def respond(method, url, **kwargs):
+        requests.append(url.rsplit("/", 1)[-1])
+        if during_registration and url.endswith("/heartbeat"):
+            return _missing()
+        return _StubResponse(409, {"error": message})
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    monkeypatch.setattr("agentfield.agent_field_handler.log_error", errors.append)
+    for _ in range(3):
+        assert not await agent.agentfield_handler.send_enhanced_heartbeat()
+    assert not await ConnectionManager(agent)._attempt_connection()
+    assert requests == (
+        ["heartbeat", "register"] if during_registration else ["heartbeat"]
+    )
+    assert len(errors) == 1
+    assert message in errors[0]
+
+
+@pytest.mark.asyncio
+async def test_unrelated_409_does_not_reregister(monkeypatch):
+    agent = _ready_agent(monkeypatch)
+    requests = []
+
+    async def respond(method, url, **kwargs):
+        requests.append(url.rsplit("/", 1)[-1])
+        return _StubResponse(409, {"error": "other conflict"})
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    assert not await agent.agentfield_handler.send_enhanced_heartbeat()
+    assert requests == ["heartbeat"]
+
+
+@pytest.mark.asyncio
+async def test_sync_heartbeat_in_running_loop_uses_sync_client(monkeypatch):
+    agent = _ready_agent(monkeypatch)
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(kwargs)
+        return _StubResponse(200)
+
+    monkeypatch.setattr("requests.post", post)
+    agent.agentfield_handler.send_heartbeat()
+    await asyncio.to_thread(agent.agentfield_handler.send_heartbeat)
+    assert len(calls) == 2
+    for call in calls:
+        assert call["headers"]["X-Agent-Instance-ID"] == agent.agent_instance_id
+        assert call["json"]["instance_id"] == agent.agent_instance_id
+        assert call["json"]["status"] == "ready"
+    assert agent.client._async_http_client is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["stop", "http"])
+async def test_final_heartbeat_follows_drain_without_recovery(monkeypatch, entry):
+    from agentfield.agent_server import AgentServer
+
+    agent = _ready_agent(monkeypatch)
+    events = []
+    sent = []
+
+    async def respond(method, url, **kwargs):
+        events.append(url.rsplit("/", 1)[-1])
+        if url.endswith("/heartbeat"):
+            sent.append(kwargs)
+            return _missing()
+        return _StubResponse(202)
+
+    async def finish():
+        await asyncio.sleep(0)
+        events.append("drained")
+
+    async def close():
+        events.append("close")
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    monkeypatch.setattr(agent.client, "aclose", close)
+    agent._background_tasks.add(asyncio.create_task(finish()))
+    if entry == "stop":
+        await agent.stop()
+        await agent.stop()
+        assert events == ["shutdown", "drained", "heartbeat", "close"]
+    else:
+        agent._shutdown_requested = True
+        monkeypatch.setattr(
+            "agentfield.agent_server.os._exit", lambda code: events.append("exit")
+        )
+        await AgentServer(agent)._graceful_shutdown()
+        assert events == ["drained", "heartbeat", "exit"]
+    assert len(sent) == 1
+    assert sent[0]["json"]["status"] == "offline"
+    assert sent[0]["headers"]["X-Agent-Instance-ID"] == agent.agent_instance_id
+    assert sent[0]["json"]["instance_id"] == agent.agent_instance_id
+    assert sent[0]["timeout"] <= 5
+
+
+@pytest.mark.asyncio
+async def test_lost_instance_on_retry_is_terminal(monkeypatch):
+    agent = _ready_agent(monkeypatch)
+    errors = []
+    responses = iter(
+        [
+            _missing(),
+            _StubResponse(201),
+            _StubResponse(409, {"error": "node instance lost"}),
+        ]
+    )
+
+    async def respond(method, url, **kwargs):
+        return next(responses)
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    monkeypatch.setattr("agentfield.agent_field_handler.log_error", errors.append)
+    assert not await agent.agentfield_handler.send_enhanced_heartbeat()
+    assert agent.agentfield_handler.registration_stopped
+    assert errors == [
+        f"Instance for {agent.node_id} cannot register: node instance lost"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_heartbeat_before_offline(monkeypatch):
+    agent = _ready_agent(monkeypatch)
+    started = asyncio.Event()
+    events = []
+
+    async def respond(method, url, **kwargs):
+        if url.endswith("/heartbeat"):
+            status = kwargs["json"]["status"]
+            events.append(status)
+            if status == "ready":
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    events.append("cancelled")
+        return _StubResponse(200)
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    task = asyncio.create_task(agent.agentfield_handler.send_enhanced_heartbeat())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await agent.stop()
+        assert events == ["ready", "cancelled", "offline"]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_one_cancelled_waiter_does_not_interrupt_recovery(monkeypatch):
+    agent = _ready_agent(monkeypatch)
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def respond(method, url, **kwargs):
+        if url.endswith("/register"):
+            started.set()
+            await finish.wait()
+            return _StubResponse(201)
+        return _StubResponse(200) if finish.is_set() else _missing()
+
+    monkeypatch.setattr(agent.client, "_async_request", respond)
+    heartbeat = agent.agentfield_handler.send_enhanced_heartbeat
+    first = asyncio.create_task(heartbeat())
+    second = asyncio.create_task(heartbeat())
+    await asyncio.wait_for(started.wait(), timeout=2)
+    first.cancel()
+    finish.set()
+    assert await second
+    assert first.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_health_check_during_drain_preserves_final_heartbeat(monkeypatch):
+    from agentfield.connection_manager import ConnectionManager, ConnectionState
+
+    agent = _ready_agent(monkeypatch)
+    agent._shutdown_requested = True
+    manager = ConnectionManager(agent)
+    manager.state = ConnectionState.CONNECTED
+    manager.config.health_check_interval = 0
+    try:
+        await asyncio.wait_for(manager._health_check_loop(), timeout=1)
+        assert agent.agentfield_connected
+        assert manager._reconnection_task is None
+    finally:
+        await manager.stop()

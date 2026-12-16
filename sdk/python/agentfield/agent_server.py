@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Optional
 
 import uvicorn
+from agentfield.agent_field_handler import report_instance_offline
 from agentfield.agent_utils import AgentUtils
 from agentfield.async_config import _env_flag_default_off
 from agentfield.logger import log_debug, log_error, log_info, log_success, log_warn
@@ -227,6 +228,7 @@ class AgentServer:
                     try:
                         success = self.agent.client.notify_graceful_shutdown_sync(
                             self.agent.node_id,
+                            instance_id=getattr(self.agent, "agent_instance_id", ""),
                             reason="http",
                             timeout_seconds=timeout_seconds,
                         )
@@ -497,6 +499,7 @@ class AgentServer:
             if self.agent.dev_mode:
                 log_success("Graceful shutdown completed")
 
+            await report_instance_offline(self.agent)
             # Exit the process
             os._exit(0)
 
@@ -553,6 +556,7 @@ class AgentServer:
             self._shutdown_notification_task = loop.create_task(
                 self.agent.client.notify_graceful_shutdown(
                     self.agent.node_id,
+                    instance_id=getattr(self.agent, "agent_instance_id", ""),
                     reason="signal",
                     timeout_seconds=self._shutdown_timeout,
                 )
@@ -943,17 +947,7 @@ class AgentServer:
                     log_info(
                         "Connected to AgentField server - full functionality available"
                     )
-                # Kick a heartbeat immediately so the control plane renews the lease
-                try:
-                    self._track_task(
-                        asyncio.create_task(
-                            self.agent.agentfield_handler.send_enhanced_heartbeat()
-                        )
-                    )
-                except RuntimeError:
-                    # Event loop not running; the heartbeat worker will recover shortly
-                    pass
-                # Start enhanced heartbeat when connected
+                # The loop sends its first heartbeat before sleeping.
                 if (
                     not hasattr(self.agent, "_heartbeat_task")
                     or self.agent._heartbeat_task.done()
@@ -1004,7 +998,7 @@ class AgentServer:
 
         async def shutdown_cleanup():
             """Cleanup all resources when FastAPI shuts down"""
-
+            self.agent._shutdown_requested = True
             await self._drain_reasoner_tasks(self._shutdown_timeout)
 
             if self._shutdown_notification_task is not None:
@@ -1018,6 +1012,8 @@ class AgentServer:
             # Stop connection manager
             if self.agent.connection_manager:
                 await self.agent.connection_manager.stop()
+
+            await report_instance_offline(self.agent)
 
             # Close memory event client
             if self.agent.memory_event_client:

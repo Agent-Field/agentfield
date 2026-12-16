@@ -902,3 +902,61 @@ def test_auto_port_flag_off_uses_default_port(monkeypatch, value):
     with pytest.raises(_AutoPortPicked):
         AgentServer(make_agent_app()).serve()
     assert checked == [8001]
+
+
+def test_connected_lifespan_sends_one_initial_heartbeat_and_final_offline(monkeypatch):
+    events = []
+    app = make_agent_app()
+    app.agent_instance_id = "boot"
+    app.agentfield_connected = True
+    app._shutdown_requested = False
+    app.memory_event_client = None
+    app._background_tasks = set()
+
+    async def initial():
+        events.append("ready")
+
+    async def heartbeat_loop(interval):
+        await initial()
+
+    async def send(node, data, **kwargs):
+        events.append(data.status.value)
+        assert kwargs.get("on_conflict") is None
+        return True
+
+    async def close():
+        events.append("closed")
+
+    app.agentfield_handler = SimpleNamespace(
+        start_heartbeat=MagicMock(),
+        stop_heartbeat=MagicMock(),
+        setup_fast_lifecycle_signal_handlers=MagicMock(),
+        send_enhanced_heartbeat=initial,
+        enhanced_heartbeat_loop=heartbeat_loop,
+    )
+    app.client = SimpleNamespace(send_enhanced_heartbeat=send, aclose=close)
+
+    class Connected(_FakeConnectionManager):
+        async def start(self):
+            self.on_connected()
+            await asyncio.sleep(0)
+            return True
+
+        async def stop(self):
+            events.append("stopped")
+
+    class Server:
+        def __init__(self, config):
+            pass
+
+        def run(self):
+            async def exercise():
+                async with app.router.lifespan_context(app):
+                    events.append("serving")
+
+            asyncio.run(exercise())
+
+    monkeypatch.setattr("agentfield.connection_manager.ConnectionManager", Connected)
+    monkeypatch.setattr("agentfield.agent_server.uvicorn.Server", Server)
+    AgentServer(app).serve(port=8001)
+    assert events == ["ready", "serving", "stopped", "offline", "closed"]

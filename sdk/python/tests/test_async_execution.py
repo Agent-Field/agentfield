@@ -268,14 +268,15 @@ async def test_post_execution_status_requests_fallback(monkeypatch, first_respon
         await agent._post_execution_status(
             f"http://127.0.0.1:{server.server_port}{path}", payload, "exec-1"
         )
+        expected = (path, {**payload, "instance_id": agent.agent_instance_id})
         if isinstance(first_response, int):
-            assert received == [(path, payload)]
+            assert received == [expected]
             assert sleeps == []
             assert len(errors) == 1
             assert str(first_response) in errors[0]
             assert "not retrying" in errors[0]
         else:
-            assert received == [(path, payload), (path, payload)]
+            assert received == [expected, expected]
             assert sleeps == [1]
             assert errors == []
     finally:
