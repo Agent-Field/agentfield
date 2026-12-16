@@ -524,11 +524,14 @@ func TestExecuteSync_PendingApproval_TimeoutKeepsExecutionWaitingAndReturnsPollU
 func TestApprovalHoldManager_FIFOOrderingAndConcurrencyPacing(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ResetAsyncWorkerPoolForTesting()
-	t.Cleanup(ResetAsyncWorkerPoolForTesting)
 
 	oldLimiter := concurrencyLimiter
 	concurrencyLimiter = &AgentConcurrencyLimiter{maxPerAgent: 1}
 	t.Cleanup(func() { concurrencyLimiter = oldLimiter })
+	// Cleanups run last-in first-out: stop the async pool (which waits for its
+	// jobs, and they release their slots through concurrencyLimiter) before the
+	// limiter is restored.
+	t.Cleanup(ResetAsyncWorkerPoolForTesting)
 
 	store, ctx := setupApprovalHoldSQLiteStore(t)
 	payloads := services.NewFilePayloadStore(t.TempDir())

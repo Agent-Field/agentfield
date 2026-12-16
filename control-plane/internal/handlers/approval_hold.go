@@ -83,10 +83,11 @@ type ApprovalHoldManager struct {
 	sweepInterval     time.Duration
 	claimLeaseTTL     time.Duration
 
-	nodeLocks      sync.Map      // agentNodeID -> *sync.Mutex
-	nodeBackoff    sync.Map      // agentNodeID -> time.Duration
-	retryScheduled sync.Map      // agentNodeID -> struct{}
-	nodeSem        chan struct{} // bounds concurrent per-agent reconcile workers
+	nodeLocks       sync.Map      // agentNodeID -> *sync.Mutex
+	nodeBackoff     sync.Map      // agentNodeID -> time.Duration
+	retryScheduled  sync.Map      // agentNodeID -> struct{}
+	reconcileQueued sync.Map      // agentNodeID -> struct{}: a periodic reconcile is queued or running
+	nodeSem         chan struct{} // bounds concurrent per-agent reconcile workers
 
 	mu         sync.Mutex
 	started    bool
@@ -353,9 +354,15 @@ func (m *ApprovalHoldManager) reconcileAllAsync(ctx context.Context) {
 			return
 		}
 		id := nodeID
+		// At most one queued or running reconcile per agent, so ticks do not pile
+		// up goroutines behind nodeSem while the store is slow.
+		if _, queued := m.reconcileQueued.LoadOrStore(id, struct{}{}); queued {
+			continue
+		}
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
+			defer m.reconcileQueued.Delete(id)
 			select {
 			case m.nodeSem <- struct{}{}:
 			case <-ctx.Done():
