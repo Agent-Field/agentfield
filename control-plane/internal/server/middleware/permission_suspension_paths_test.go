@@ -291,7 +291,7 @@ func TestPermissionCheckMiddleware_ParentExecutionSuspensionLookup(t *testing.T)
 		called := false
 		resolver := newResolver(nil)
 		resolver.suspensions = map[string]*types.SuspendedNode{
-			"parent-node": {NodeID: "parent-node", Reason: "internal-quarantine-note", Actor: "ops"},
+			"parent-node": {NodeID: "parent-node", Reason: "operator-suspension-reason", Actor: "ops"},
 		}
 
 		router := setupPermissionRouter("", allowAllPolicy, nil, resolver, didResolver, func(c *gin.Context) {
@@ -311,7 +311,7 @@ func TestPermissionCheckMiddleware_ParentExecutionSuspensionLookup(t *testing.T)
 		require.Equal(t, "agent_suspended", body["error"])
 		require.Equal(t, "parent-node", body["node_id"], "refusal names the parent node, not the caller")
 		require.Equal(t, "agent is suspended", body["message"])
-		require.NotContains(t, rec.Body.String(), "internal-quarantine-note")
+		require.NotContains(t, rec.Body.String(), "operator-suspension-reason")
 		require.Equal(t, 1, resolver.getSuspensionCalls)
 	})
 

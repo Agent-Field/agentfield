@@ -49,7 +49,6 @@ func (s *permissionSuspensionResolverStub) GetWorkflowExecution(_ context.Contex
 	return nil, nil
 }
 
-// Validation contract items 1, 2, 9 & review fixes 4, 5:
 // PermissionCheckMiddleware refuses suspended targets/callers without echoing
 // operator reasons, skips redundant target lookups, uses primary-key suspension
 // lookup for callers, and fails closed with 503 suspension_check_failed on DB errors.
@@ -68,7 +67,7 @@ func TestPermissionCheckMiddleware_SuspensionEnforcement(t *testing.T) {
 		},
 	}
 
-	t.Run("contract 1 & fix 5: suspended target returns 403 without echoing operator reason or extra DB lookup", func(t *testing.T) {
+	t.Run("suspended target returns 403 without echoing operator reason or extra DB lookup", func(t *testing.T) {
 		called := false
 		resolver := &permissionSuspensionResolverStub{
 			agents: map[string]*types.AgentNode{
@@ -107,7 +106,7 @@ func TestPermissionCheckMiddleware_SuspensionEnforcement(t *testing.T) {
 		require.Equal(t, 0, resolver.getSuspensionCalls, "target check must use joined agent.Suspension without extra lookup")
 	})
 
-	t.Run("contract 2a & fix 4: suspended caller via verified DID uses GetNodeSuspension (not GetAgent)", func(t *testing.T) {
+	t.Run("suspended caller via verified DID uses GetNodeSuspension (not GetAgent)", func(t *testing.T) {
 		called := false
 		resolver := &permissionSuspensionResolverStub{
 			agents: map[string]*types.AgentNode{
@@ -115,7 +114,7 @@ func TestPermissionCheckMiddleware_SuspensionEnforcement(t *testing.T) {
 				"caller-node": {ID: "caller-node", LifecycleStatus: types.AgentStatusReady},
 			},
 			suspensions: map[string]*types.SuspendedNode{
-				"caller-node": {NodeID: "caller-node", Reason: "internal-quarantine-note", Actor: "ops", SuspendedAt: time.Now().UTC()},
+				"caller-node": {NodeID: "caller-node", Reason: "operator-suspension-reason", Actor: "ops", SuspendedAt: time.Now().UTC()},
 			},
 		}
 
@@ -135,12 +134,12 @@ func TestPermissionCheckMiddleware_SuspensionEnforcement(t *testing.T) {
 		require.Equal(t, "agent_suspended", body["error"])
 		require.Equal(t, "caller-node", body["node_id"])
 		require.Equal(t, "agent is suspended", body["message"])
-		require.NotContains(t, rec.Body.String(), "internal-quarantine-note")
+		require.NotContains(t, rec.Body.String(), "operator-suspension-reason")
 		require.Equal(t, 1, resolver.getAgentCalls, "only target GetAgent should be called")
 		require.Equal(t, 1, resolver.getSuspensionCalls, "caller should use one GetNodeSuspension primary-key lookup")
 	})
 
-	t.Run("contract 2b: suspended caller via X-Parent-Execution-ID returns 403 agent_suspended", func(t *testing.T) {
+	t.Run("suspended caller via X-Parent-Execution-ID returns 403 agent_suspended", func(t *testing.T) {
 		called := false
 		resolver := &permissionSuspensionResolverStub{
 			agents: map[string]*types.AgentNode{
@@ -174,7 +173,7 @@ func TestPermissionCheckMiddleware_SuspensionEnforcement(t *testing.T) {
 		require.Equal(t, "agent is suspended", body["message"])
 	})
 
-	t.Run("fix 4: fail closed with 503 suspension_check_failed on storage errors", func(t *testing.T) {
+	t.Run("fail closed with 503 suspension_check_failed on storage errors", func(t *testing.T) {
 		called := false
 		resolver := &permissionSuspensionResolverStub{
 			agents: map[string]*types.AgentNode{
@@ -221,7 +220,7 @@ func TestPermissionCheckMiddleware_SuspensionEnforcement(t *testing.T) {
 		require.Equal(t, "suspension_check_failed", body["error"])
 	})
 
-	t.Run("contract 9: unsuspended nodes proceed unchanged", func(t *testing.T) {
+	t.Run("unsuspended nodes proceed unchanged", func(t *testing.T) {
 		called := false
 		resolver := &permissionSuspensionResolverStub{
 			agents: map[string]*types.AgentNode{

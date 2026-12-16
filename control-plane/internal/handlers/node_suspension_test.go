@@ -102,7 +102,6 @@ func assertSuspended403(t *testing.T, rec *httptest.ResponseRecorder, expectedNo
 	}
 }
 
-// Validation contract items 1, 5, and 9:
 // Suspending a node refuses every new execute request targeting that node (sync,
 // async, reasoner, skill, legacy routes, and versioned nodes) with 403 agent_suspended
 // before dispatch; nothing is dispatched. Resuming restores normal dispatch.
@@ -152,7 +151,7 @@ func TestNodeSuspension_TargetEnforcementAndResume(t *testing.T) {
 
 	router := buildSuspensionTestRouter(store, "", nil, nil)
 
-	// Contract 9: baseline unsuspended execution works.
+	// Baseline unsuspended execution works.
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/execute/worker-1.summarize", bytes.NewBufferString(`{"input":{"x":1}}`))
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -178,7 +177,7 @@ func TestNodeSuspension_TargetEnforcementAndResume(t *testing.T) {
 		t.Fatal("expected node_suspended event")
 	}
 
-	// Review fix 5: re-suspending an already suspended node must NOT publish another node_suspended event.
+	// Re-suspending an already suspended node must NOT publish another node_suspended event.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/nodes/worker-1/suspend", bytes.NewBufferString(`{"reason":"emergency-updated","actor":"ops2"}`))
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -200,7 +199,7 @@ func TestNodeSuspension_TargetEnforcementAndResume(t *testing.T) {
 	require.NoError(t, err)
 	hitsBefore := agentHits.Load()
 
-	// Contract 1 & fix 5: every target path is refused with 403 agent_suspended, does not echo operator reason, and dispatches nothing.
+	// Every target path is refused with 403 agent_suspended, does not echo operator reason, and dispatches nothing.
 	refusedPaths := []struct {
 		path   string
 		nodeID string
@@ -230,7 +229,7 @@ func TestNodeSuspension_TargetEnforcementAndResume(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, afterExecs, len(beforeExecs), "refused calls must not create execution records")
 
-	// Contract 5: resume restores normal dispatch.
+	// Resume restores normal dispatch.
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/nodes/worker-1/resume", bytes.NewBufferString(`{"actor":"ops"}`))
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -251,7 +250,6 @@ func TestNodeSuspension_TargetEnforcementAndResume(t *testing.T) {
 	require.Equal(t, hitsBefore+1, agentHits.Load())
 }
 
-// Validation contract item 2:
 // When the caller is known to be a suspended node via (a) verified DID (did:web or
 // did:key) or (b) parent execution ID / workflow context, the call is refused with
 // 403 agent_suspended and nothing is dispatched to the target.
@@ -363,7 +361,6 @@ func TestNodeSuspension_CallerEnforcement(t *testing.T) {
 	require.Equal(t, int32(1), targetHits.Load())
 }
 
-// Validation contract item 4:
 // Heartbeats, lease renewals, status refreshes, lifecycle updates, and
 // re-registration (including auto-approved tags and other versions of the same
 // node id) never clear a suspension.
@@ -475,7 +472,6 @@ func TestNodeSuspension_LifecycleAndReRegistrationNeverClear(t *testing.T) {
 	require.Equal(t, int32(0), hits.Load())
 }
 
-// Validation contract item 6:
 // A second control-plane replica sharing the database enforces suspension within
 // 5 seconds (immediately on direct DB read) without local cache invalidation.
 func TestNodeSuspension_MultiReplicaSharedDB(t *testing.T) {
@@ -529,7 +525,6 @@ func TestNodeSuspension_MultiReplicaSharedDB(t *testing.T) {
 	require.Equal(t, int32(1), hits.Load())
 }
 
-// Validation contract item 7:
 // Suspension does not cancel executions already running and does not touch
 // tags, DIDs, or credentials.
 func TestNodeSuspension_DoesNotTouchRunningExecutionsTagsDIDsOrVCs(t *testing.T) {
@@ -624,7 +619,6 @@ func TestNodeSuspension_DoesNotTouchRunningExecutionsTagsDIDsOrVCs(t *testing.T)
 	require.Nil(t, tagVC.RevokedAt)
 }
 
-// Review fix 2:
 // Queued async jobs, paused-then-resumed executions, draining-held calls, and
 // restart-retried calls must re-check suspension right before dispatch and fail
 // with agent_suspended without calling the agent server.
@@ -912,7 +906,6 @@ func (s *countingFaultSuspensionStore) GetExecutionRecord(ctx context.Context, e
 	return s.LocalStorage.GetExecutionRecord(ctx, executionID)
 }
 
-// Review fix 4:
 // Storage errors during suspension checks fail closed with 503 suspension_check_failed;
 // lookups use primary-key reads (GetNodeSuspension / GetAgentNodeIDByDID), skip redundant
 // target lookups, and never full-scan ListAgentDIDs.
@@ -1060,7 +1053,6 @@ func TestNodeSuspension_FailClosedAndLookupCounts(t *testing.T) {
 	})
 }
 
-// Review fix 5:
 // StartSessionHandler refuses a suspended node with 403 agent_suspended even when
 // authorization middleware is disabled.
 func TestNodeSuspension_StartSessionRefusedWithoutAuth(t *testing.T) {

@@ -29,7 +29,6 @@ func openPersistentLocalStorage(t *testing.T, dbPath, kvPath string) *LocalStora
 	return ls
 }
 
-// Validation contract item 3:
 // Suspension is stored in the database and survives a control-plane restart.
 func TestNodeSuspension_PersistsAcrossRestartAndIdempotent(t *testing.T) {
 	ctx := context.Background()
@@ -124,7 +123,6 @@ func TestNodeSuspension_PersistsAcrossRestartAndIdempotent(t *testing.T) {
 	require.Nil(t, agent.Suspension)
 }
 
-// Validation contract items 4 and 6:
 // Suspension persists across heartbeats, health/lifecycle updates, re-registration
 // of the same or other versions, and is visible from a second storage handle.
 func TestNodeSuspension_SurvivesMutationsVersionsAndSharedDB(t *testing.T) {
@@ -184,7 +182,6 @@ func TestNodeSuspension_SurvivesMutationsVersionsAndSharedDB(t *testing.T) {
 	}
 }
 
-// Validation contract item 3:
 // Verify PostgreSQL placeholder rebinding and model table name are valid for postgres mode.
 func TestNodeSuspension_PostgresRebindAndModel(t *testing.T) {
 	require.Equal(t, "node_suspensions", (NodeSuspensionModel{}).TableName())
@@ -201,7 +198,6 @@ func TestNodeSuspension_PostgresRebindAndModel(t *testing.T) {
 	require.NotContains(t, rebound, "?")
 }
 
-// Review fix 4:
 // Indexed primary-key lookup on agent_dids works on SQLite and rebinds properly for Postgres.
 func TestGetAgentNodeIDByDID_SQLiteAndPostgresRebind(t *testing.T) {
 	ctx := context.Background()

@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Review fix 1:
 // Cron and webhook triggers targeting a suspended node must fail with
 // agent_suspended and make zero HTTP calls to the agent server.
 func TestTriggerDispatcher_SuspendedNodeNeverCalled(t *testing.T) {

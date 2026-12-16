@@ -65,12 +65,11 @@ func newSuspensionTestServer(t *testing.T, apiKey, adminToken string, didAuthEna
 	return srv, ls
 }
 
-// Validation contract item 8 & API contract:
 // The three admin node suspension routes are ALWAYS mounted (even when DID
 // authorization is disabled), protected by AdminTokenAuth (falling back to APIKeyAuth),
 // and return the exact API contract JSON shapes.
 func TestAdminNodeSuspensionRoutes_AuthAndContract(t *testing.T) {
-	t.Run("contract 8: mounted with DID auth disabled and gated by AdminTokenAuth", func(t *testing.T) {
+	t.Run("mounted with DID auth disabled and gated by AdminTokenAuth", func(t *testing.T) {
 		srv, ls := newSuspensionTestServer(t, "api-secret", "admin-secret", false)
 		require.NoError(t, ls.RegisterAgent(context.Background(), &types.AgentNode{
 			ID:              "node-auth-1",
@@ -244,7 +243,7 @@ func TestAdminNodeSuspensionRoutes_AuthAndContract(t *testing.T) {
 		require.JSONEq(t, `{"suspended":[]}`, rec.Body.String())
 	})
 
-	t.Run("contract 8 & review fix 3: without admin token, suspend/resume return 403 admin_token_required while list falls back to APIKeyAuth", func(t *testing.T) {
+	t.Run("without admin token, suspend/resume return 403 admin_token_required while list falls back to APIKeyAuth", func(t *testing.T) {
 		srv, ls := newSuspensionTestServer(t, "api-only-key", "", false)
 		require.NoError(t, ls.RegisterAgent(context.Background(), &types.AgentNode{
 			ID:              "node-no-admin-token",
