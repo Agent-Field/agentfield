@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -142,7 +143,6 @@ func isPrivateIP(ip net.IP) bool {
 // Hosts matching the configured allowlist (see SetWebhookAllowedHosts) bypass
 // the private-IP check.
 func NewSSRFSafeClient(timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{Timeout: timeout}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
@@ -174,23 +174,71 @@ func NewSSRFSafeClient(timeout time.Duration) *http.Client {
 			// target is not listening on (for example "localhost" resolving to
 			// ::1 before 127.0.0.1 on macOS), so fall through to the next
 			// validated address instead of failing on the first one.
-			var firstErr error
-			for _, ipStr := range ips {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipStr, port))
-				if err == nil {
-					return conn, nil
-				}
-				if firstErr == nil {
-					firstErr = err
-				}
-				if ctx.Err() != nil {
-					break
-				}
-			}
-			return nil, firstErr
+			return dialValidatedAddresses(ctx, network, ips, port, timeout)
 		},
 	}
 	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+// dialValidatedAddresses dials the validated IP literals in order (never the
+// hostname) and returns the first connection that succeeds.
+//
+// Every attempt runs under ONE overall deadline: the caller's context
+// deadline, further shortened to timeout when timeout > 0. Each remaining
+// address gets a fair share of the time left (remaining / addresses left), so
+// a blackholed address cannot starve the ones after it. When every attempt
+// fails the errors are joined, so context.Canceled and DeadlineExceeded stay
+// visible through errors.Is instead of being masked by an earlier attempt's
+// error.
+func dialValidatedAddresses(ctx context.Context, network string, ips []string, port string, timeout time.Duration) (net.Conn, error) {
+	dialCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	// The dialer has no timeout of its own: the per-attempt contexts bound it.
+	dialer := &net.Dialer{}
+
+	errs := make([]error, 0, len(ips))
+	for i, ipStr := range ips {
+		// Time left under the overall deadline; unlimited when there is none.
+		remaining := time.Duration(0)
+		deadline, hasDeadline := dialCtx.Deadline()
+		if hasDeadline {
+			remaining = time.Until(deadline)
+		}
+		if dialCtx.Err() != nil || (hasDeadline && remaining <= 0) {
+			break
+		}
+
+		attemptCtx, attemptCancel := dialCtx, context.CancelFunc(func() {})
+		if hasDeadline {
+			// Fair share: this address gets remaining / addresses left.
+			attemptCtx, attemptCancel = context.WithTimeout(dialCtx, remaining/time.Duration(len(ips)-i))
+		}
+		conn, err := dialer.DialContext(attemptCtx, network, net.JoinHostPort(ipStr, port))
+		attemptCancel()
+		if err == nil {
+			return conn, nil
+		}
+		errs = append(errs, err)
+		if dialCtx.Err() != nil {
+			break
+		}
+	}
+	if ctxErr := dialCtx.Err(); ctxErr != nil {
+		// net maps a context deadline to "i/o timeout" (net.mapErr), which
+		// errors.Is cannot match against context.DeadlineExceeded; add the
+		// own error of the context so cancellation and the overall deadline
+		// stay visible whichever timer fired first.
+		errs = append(errs, ctxErr)
+	}
+	if len(errs) == 0 {
+		// Unreachable for a non-empty ips; keeps the contract explicit.
+		return nil, errors.New("no validated addresses to dial")
+	}
+	return nil, errors.Join(errs...)
 }
 
 // ValidateWebhookURL checks that a webhook URL does not point to a

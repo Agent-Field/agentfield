@@ -6,8 +6,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -589,4 +591,88 @@ func TestNewSSRFSafeClient_RefusesRedirectToTransitionAddress(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "private/internal address 64:ff9b::7f00:1")
 	assert.Equal(t, 1, hits, "the trusted origin is reached once, the redirect target never")
+}
+
+// A blackholed first address must not starve a working second one: each
+// address gets a fair share of the overall dial timeout, so the second is
+// still dialled well inside the timeout. Both share one port: the blackhole
+// is a full-queue listener on 127.0.0.1, the working listener is on [::1].
+func TestDialValidatedAddresses_BlackholedFirstAddressFallsThrough(t *testing.T) {
+	blackhole, port := blackholeListener(t, "")
+	newLoopbackListener(t, port)
+
+	timeout := 1 * time.Second
+	start := time.Now()
+	conn, err := dialValidatedAddresses(context.Background(), "tcp", []string{blackhole, "::1"}, port, timeout)
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	defer conn.Close()
+	assert.Equal(t, "::1", conn.RemoteAddr().(*net.TCPAddr).IP.String(), "the second address must be the one connected")
+	assert.Less(t, elapsed, timeout+200*time.Millisecond, "second address must be reached within the timeout")
+}
+
+// Without a context deadline the overall timeout bounds the total dial time,
+// not each attempt: three blackholed addresses with a 400 ms timeout must not
+// take 3 x 400 ms. The deadline is visible through errors.Is on the joined
+// error.
+func TestDialValidatedAddresses_TotalTimeBoundedWithoutContextDeadline(t *testing.T) {
+	_, port := blackholeListener(t, "")
+	ips := []string{"127.0.0.1", "127.0.0.1", "127.0.0.1"} // one socket, three attempts
+
+	timeout := 400 * time.Millisecond
+	start := time.Now()
+	_, err := dialValidatedAddresses(context.Background(), "tcp", ips, port, timeout)
+	elapsed := time.Since(start)
+	require.Error(t, err)
+	assert.Less(t, elapsed, 2*timeout, "total time must be bounded by the single overall timeout")
+	assert.True(t, errors.Is(err, context.DeadlineExceeded), "overall deadline must be visible: %v", err)
+	assert.NotContains(t, err.Error(), "ssrf:")
+}
+
+// A context cancelled before the dial must stay visible through errors.Is.
+func TestDialValidatedAddresses_CancelledContext(t *testing.T) {
+	host, port := blackholeListener(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := dialValidatedAddresses(ctx, "tcp", []string{host}, port, time.Second)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, context.Canceled), "cancellation must be visible: %v", err)
+	assert.NotContains(t, err.Error(), "ssrf:")
+}
+
+// A refusal from the first address must not hide the context deadline hit on
+// the second: the joined error satisfies errors.Is for DeadlineExceeded.
+// Under the old semantics only the refusal came back.
+func TestDialValidatedAddresses_RefusalDoesNotMaskDeadline(t *testing.T) {
+	// Reserve a free port on [::1], release it, then blackhole the same port
+	// number on 127.0.0.1: ::1 now refuses instantly, 127.0.0.1 hangs. The
+	// kernel hands out ephemeral port numbers across address families, so a
+	// parallel test may take the number between the release and the bind;
+	// then the bind fails with EADDRINUSE and another port is tried. Should a
+	// test take it on [::1] instead, the first address hangs rather than
+	// refuses, which changes the timing of the attempt but not the outcome
+	// asserted below.
+	var port, blackhole string
+	var err error
+	for attempt := 0; ; attempt++ {
+		l, err := net.Listen("tcp6", "[::1]:0")
+		require.NoError(t, err)
+		port = strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+		l.Close()
+		blackhole, _, err = blackholeListenerErr(t, port)
+		if err == nil {
+			break
+		}
+		if attempt >= 20 || !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("blackhole on 127.0.0.1:%s: %v", port, err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = dialValidatedAddresses(ctx, "tcp", []string{"::1", blackhole}, port, 5*time.Second)
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 2*time.Second, "the context deadline, not the 5s timeout, must bound the dial")
+	assert.True(t, errors.Is(err, context.DeadlineExceeded), "context deadline must not be masked by the first refusal: %v", err)
 }

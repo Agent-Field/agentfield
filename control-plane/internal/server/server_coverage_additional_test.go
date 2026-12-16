@@ -6,12 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -45,8 +43,12 @@ func (f *forwarderStub) Redrive(context.Context) types.ObservabilityRedriveRespo
 // example one running a Postgres-backed control plane) made every
 // NewAgentFieldServer call fail with "failed to initialize postgres storage".
 func TestMain(m *testing.M) {
-	// The tests in this package configure the local SQLite/Bolt backend only.
-	_ = os.Setenv("AGENTFIELD_STORAGE_MODE", "local")
+	// The tests in this package configure the local SQLite/Bolt backend only,
+	// so the storage mode must come from each test's config, exactly as on
+	// CI where the variable is unset: pinning it here would let a test that
+	// deliberately passes another or an invalid mode silently fall back to
+	// local storage.
+	_ = os.Unsetenv("AGENTFIELD_STORAGE_MODE")
 	os.Exit(m.Run())
 }
 
@@ -145,13 +147,11 @@ func TestStartAndStopCoverAdditionalBranches(t *testing.T) {
 	cfg.Storage.Local.KVStorePath = filepath.Join(home, "server.bolt")
 
 	// The admin gRPC port defaults to the HTTP port + 100 (8180), which another
-	// process on a developer machine may already hold; reserve a free port so
-	// the Start error below comes from the HTTP listener, as on CI.
-	adminListener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = adminListener.Close() })
-	t.Setenv("AGENTFIELD_ADMIN_GRPC_PORT", strconv.Itoa(adminListener.Addr().(*net.TCPAddr).Port))
-	_ = adminListener.Close()
+	// process on a developer machine may already hold. Port 0 lets the kernel
+	// pick a free one inside startAdminGRPCServer, so no other process can take
+	// the port between probing it and binding it; the Start error below comes
+	// from the HTTP listener, as on CI.
+	t.Setenv("AGENTFIELD_ADMIN_GRPC_PORT", "0")
 	t.Setenv("AGENTFIELD_HOME", home)
 	t.Setenv("AGENTFIELD_CONFIG_SOURCE", "")
 
