@@ -139,7 +139,7 @@ func (m *mockTagStorage) RevokeAgentTagVC(_ context.Context, _ string) error {
 func setupPolicyRouter(storage *mockPolicyStorage) (*gin.Engine, *services.AccessPolicyService) {
 	svc := services.NewAccessPolicyService(storage)
 	_ = svc.Initialize(context.Background())
-	handlers := NewAccessPolicyHandlers(svc)
+	handlers := NewAccessPolicyHandlers(svc, false)
 
 	r := gin.New()
 	api := r.Group("/api/v1")

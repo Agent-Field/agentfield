@@ -29,7 +29,7 @@ func (s *AgentFieldServer) registerAdminRoutes(agentAPI *gin.RouterGroup) {
 
 		// Access policy admin routes
 		if s.accessPolicyService != nil {
-			accessPolicyHandlers := admin.NewAccessPolicyHandlers(s.accessPolicyService)
+			accessPolicyHandlers := admin.NewAccessPolicyHandlers(s.accessPolicyService, s.config.Features.DID.Authorization.DefaultDeny)
 			accessPolicyHandlers.RegisterRoutes(adminGroup)
 		}
 

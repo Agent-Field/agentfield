@@ -554,7 +554,7 @@ func sampleAgent() *types.AgentNode {
 func setupRouter(store *mockStorage, statusMgr *services.StatusManager) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	h := NewHandlers(defaultConnectorConfig(), store, statusMgr, nil, nil, nil)
+	h := NewHandlers(defaultConnectorConfig(), store, statusMgr, nil, nil, nil, false)
 	group := router.Group("/connector")
 	h.RegisterRoutes(group)
 	return router
@@ -575,7 +575,7 @@ func parseBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]interfac
 func TestNewHandlers(t *testing.T) {
 	store := &mockStorage{}
 	cfg := defaultConnectorConfig()
-	h := NewHandlers(cfg, store, nil, nil, nil, nil)
+	h := NewHandlers(cfg, store, nil, nil, nil, nil, false)
 
 	require.NotNil(t, h)
 	assert.Equal(t, cfg, h.connectorConfig)
@@ -632,7 +632,7 @@ func TestGetManifest_WithDIDService(t *testing.T) {
 	router := gin.New()
 	store := &mockStorage{}
 	// Pass a non-nil didService (we can use an empty struct pointer through the services package)
-	h := NewHandlers(defaultConnectorConfig(), store, nil, nil, nil, &services.DIDService{})
+	h := NewHandlers(defaultConnectorConfig(), store, nil, nil, nil, &services.DIDService{}, false)
 	group := router.Group("/connector")
 	h.RegisterRoutes(group)
 
@@ -1302,7 +1302,7 @@ func TestCapabilityGating_BlockedWhenDisabled(t *testing.T) {
 				Enabled:      true,
 				Capabilities: map[string]config.ConnectorCapability{},
 			}
-			h := NewHandlers(cfg, store, nil, nil, nil, nil)
+			h := NewHandlers(cfg, store, nil, nil, nil, nil, false)
 			group := router.Group("/connector")
 			h.RegisterRoutes(group)
 
@@ -1324,7 +1324,7 @@ func TestCapabilityGating_ManifestAlwaysAllowed(t *testing.T) {
 		Enabled:      true,
 		Capabilities: map[string]config.ConnectorCapability{},
 	}
-	h := NewHandlers(cfg, store, nil, nil, nil, nil)
+	h := NewHandlers(cfg, store, nil, nil, nil, nil, false)
 	group := router.Group("/connector")
 	h.RegisterRoutes(group)
 

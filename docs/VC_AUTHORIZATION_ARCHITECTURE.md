@@ -775,6 +775,66 @@ PUT    /api/v1/admin/policies/:id
 DELETE /api/v1/admin/policies/:id
 ```
 
+#### Dry-Run Policies (Evaluate)
+Asks "what would the access policies decide for these calls?" without making the
+calls. It uses the same first-match-wins policy matching logic as the live
+permission middleware. The live check does more around that matching: it
+resolves the target agent, refuses agents whose tags are pending approval, and
+takes the caller tags from the caller's verified credential. A dry run only
+supplies those inputs by hand, so a result here is what the matching logic
+would decide, not a guarantee about the full middleware check.
+
+```http
+POST /api/v1/admin/policies/evaluate
+Content-Type: application/json
+
+{
+  "cases": [
+    {"caller_tags": ["finance"], "target_tags": ["billing"], "function": "charge_card", "input": {"amount": 5}},
+    {"caller_tags": ["support"], "target_tags": ["billing"], "function": "get_balance"}
+  ],
+  "policies": [
+    {"name": "draft_allow", "caller_tags": ["finance"], "target_tags": ["billing"], "action": "allow", "priority": 1},
+    {"name": "draft_deny",  "caller_tags": ["finance"], "target_tags": ["billing"], "action": "deny",  "priority": 10}
+  ]
+}
+
+Response 200:
+{
+  "default_deny": false,
+  "results": [
+    {"allowed": false, "matched": true, "policy_id": -2, "policy_name": "draft_deny",
+     "reason": "Policy \"draft_deny\" explicitly denies access", "decision": "deny"},
+    {"allowed": false, "matched": false, "policy_id": 0, "policy_name": "",
+     "reason": "No access policy matched", "decision": "allow"}
+  ]
+}
+```
+
+- `cases` — 1 to 1000 items; `caller_tags` / `target_tags` / `function` / `input`
+  are the same inputs the middleware derives from a real call. Results come back
+  in the same order.
+- `policies` — optional. Absent: the stored policies are evaluated (the
+  service's loaded set, not a fresh read). Present, even as an empty list:
+  only those drafts are evaluated and stored policies are ignored. Drafts carry
+  the same fields as `AccessPolicyRequest` plus optional `enabled` (default `true`).
+  Each draft gets a synthetic id (`-1`, `-2`, … in request order) and drafts are
+  ordered by `priority` descending with a stable sort, so on equal priority the
+  *first* listed draft wins — the same rule stored policies follow, where the
+  earliest created (lowest id) policy wins a tie. Drafts must pass the same
+  checks as `POST /admin/policies`: `name`, `caller_tags` and `target_tags` are
+  required and `action` must be exactly `allow` or `deny`. At most 200 drafts.
+- `decision` — `allow` or `deny`. When a policy matched it follows `allowed`;
+  when none matched it is `deny` only if `features.did.authorization.default_deny`
+  is on, otherwise `allow`. The response echoes that setting as `default_deny`.
+- Errors: `400` with `error: invalid_request` (malformed JSON), `invalid_cases`
+  (0 or >1000 cases) or `invalid_policies` (a missing required field, a bad
+  action/operator, or >200 drafts); `413` `request body too large` (body over 5 MiB).
+
+Use it to check a policy change before `PUT`-ing it: send the proposed policy
+list as `policies` and compare against the same cases evaluated without
+`policies`.
+
 ### Agent-Facing Endpoints (Decentralized Verification)
 
 #### Fetch Policies (for local caching)

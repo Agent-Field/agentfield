@@ -49,6 +49,56 @@ type PolicyEvaluationResult struct {
 	Reason     string `json:"reason"` // why allow/deny
 }
 
+// AccessPolicyDraft is a not-yet-stored policy to evaluate in a dry run. It
+// carries the same fields as AccessPolicyRequest plus an optional enabled flag
+// (default true).
+type AccessPolicyDraft struct {
+	Name           string                      `json:"name"`
+	CallerTags     []string                    `json:"caller_tags"`
+	TargetTags     []string                    `json:"target_tags"`
+	AllowFunctions []string                    `json:"allow_functions,omitempty"`
+	DenyFunctions  []string                    `json:"deny_functions,omitempty"`
+	Constraints    map[string]AccessConstraint `json:"constraints,omitempty"`
+	Action         string                      `json:"action"`
+	Priority       int                         `json:"priority,omitempty"`
+	Description    string                      `json:"description,omitempty"`
+	Enabled        *bool                       `json:"enabled,omitempty"`
+}
+
+// PolicyEvaluationCase is one call to dry-run: who is calling what, with which input.
+type PolicyEvaluationCase struct {
+	CallerTags []string       `json:"caller_tags"`
+	TargetTags []string       `json:"target_tags"`
+	Function   string         `json:"function"`
+	Input      map[string]any `json:"input,omitempty"`
+}
+
+// PolicyEvaluateRequest asks what the access policies would decide for a set
+// of cases without making the calls. Without Policies the stored set is used;
+// a present (even empty) Policies list replaces it for this evaluation only.
+type PolicyEvaluateRequest struct {
+	Cases    []PolicyEvaluationCase `json:"cases"`
+	Policies []AccessPolicyDraft    `json:"policies,omitempty"`
+}
+
+// PolicyEvaluateCaseResult is the decision for one case.
+type PolicyEvaluateCaseResult struct {
+	Allowed    bool   `json:"allowed"`
+	Matched    bool   `json:"matched"`
+	PolicyID   int64  `json:"policy_id"`
+	PolicyName string `json:"policy_name"`
+	Reason     string `json:"reason"`
+	// Decision is "allow" or "deny": it follows Allowed when a policy matched,
+	// and follows default_deny when none did.
+	Decision string `json:"decision"`
+}
+
+// PolicyEvaluateResponse is the dry-run result, in the same order as the cases.
+type PolicyEvaluateResponse struct {
+	DefaultDeny bool                       `json:"default_deny"`
+	Results     []PolicyEvaluateCaseResult `json:"results"`
+}
+
 // AccessPolicyListResponse represents the response for listing access policies.
 type AccessPolicyListResponse struct {
 	Policies []*AccessPolicy `json:"policies"`
