@@ -8,6 +8,7 @@ import (
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
+	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
@@ -118,7 +119,6 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 
 		// Try to parse enhanced heartbeat data (optional)
 		var enhancedHeartbeat struct {
-			InstanceID  string   `json:"instance_id,omitempty"`
 			Phase       string   `json:"phase,omitempty"`
 			Inflight    []string `json:"inflight"`
 			Version     string   `json:"version,omitempty"`
@@ -137,10 +137,12 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 			}
 		}
 
-		if enhancedHeartbeat.InstanceID == "" {
-			enhancedHeartbeat.InstanceID = c.GetHeader("X-Agent-Instance-ID")
+		// Older SDKs also send instance_id in the body. Only the header opts into pooling.
+		instanceID, ok := lifecycleInstance(c, nodeID)
+		if !ok {
+			return
 		}
-		if enhancedHeartbeat.InstanceID != "" && enhancedHeartbeat.InstanceID != nodeID {
+		if instanceID != "" {
 			phase := enhancedHeartbeat.Phase
 			if phase == "" {
 				phase = enhancedHeartbeat.Status
@@ -148,9 +150,9 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 			if phase == "running" {
 				phase = "ready"
 			}
-			aggregate, err := agenturl.RenewInstance(ctx, nodeID, enhancedHeartbeat.InstanceID, phase, DefaultLeaseTTL)
+			aggregate, err := agenturl.RenewInstance(ctx, nodeID, instanceID, phase, DefaultLeaseTTL)
 			if err != nil {
-				c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+				c.JSON(nodelink.CodeOf(err), gin.H{"error": err.Error()})
 				return
 			}
 			enhancedHeartbeat.Status = aggregate
@@ -159,8 +161,8 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 				enhancedHeartbeat.HealthScore = &score
 			}
 			if enhancedHeartbeat.Inflight != nil {
-				ResolveOfflineHolds(ctx, storageProvider, nodeID, enhancedHeartbeat.Inflight, enhancedHeartbeat.InstanceID)
-				TouchInflightExecutions(ctx, storageProvider, nodeID, enhancedHeartbeat.Inflight, enhancedHeartbeat.InstanceID)
+				ResolveOfflineHolds(ctx, storageProvider, nodeID, enhancedHeartbeat.Inflight, instanceID)
+				TouchInflightExecutions(ctx, storageProvider, nodeID, enhancedHeartbeat.Inflight, instanceID)
 			}
 		}
 		// Check if database update is needed using caching
