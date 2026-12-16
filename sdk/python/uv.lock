@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "agentfield"
-version = "0.1.148rc15"
+version = "0.1.148rc16"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
