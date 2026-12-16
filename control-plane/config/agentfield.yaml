@@ -81,6 +81,13 @@ logging:
   level: "info"            # Log level: "debug", "info", "warn", "error"
   redact_payloads: true    # Omit execution input/output from structured log events (prevents sensitive data leaks)
 
+# observability:
+#   webhook:
+#     enabled: true                       # Defaults to true when url is set
+#     url: ""                             # When set, webhook is managed by config (API POST/DELETE return 409)
+#     secret: ""                          # Optional HMAC-SHA256 signing secret (X-AgentField-Signature: sha256=<hex>)
+#     headers: {}                         # Optional map of custom HTTP headers
+
 storage:
   mode: "local"
   local:

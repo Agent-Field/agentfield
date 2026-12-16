@@ -294,6 +294,9 @@ func loadConfig(configFile string) (*config.Config, error) {
 	// This is needed because Viper's AutomaticEnv only works for keys that exist in config
 	_ = viper.BindEnv("api.auth.api_key", "AGENTFIELD_API_KEY")
 	_ = viper.BindEnv("api.auth.api_key", "AGENTFIELD_API_AUTH_API_KEY")
+	_ = viper.BindEnv("observability.webhook.url", "AGENTFIELD_OBSERVABILITY_WEBHOOK_URL")
+	_ = viper.BindEnv("observability.webhook.secret", "AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET")
+	_ = viper.BindEnv("observability.webhook.enabled", "AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED")
 
 	// Get the directory where the binary is located for UI paths
 	execPath, err := os.Executable()
@@ -303,30 +306,39 @@ func loadConfig(configFile string) (*config.Config, error) {
 	}
 	execDir := filepath.Dir(execPath)
 
-	if configFile != "" {
-		viper.SetConfigFile(configFile)
-	} else {
-		// Check for config file path from environment
+	if configFile == "" {
 		if envConfigFile := os.Getenv("AGENTFIELD_CONFIG_FILE"); envConfigFile != "" {
-			viper.SetConfigFile(envConfigFile)
-		} else {
-			// Look for config in user's home directory first, then relative to exec dir, then local
-			homeDir, _ := os.UserHomeDir()
-			viper.AddConfigPath(filepath.Join(homeDir, ".agentfield"))
-			viper.AddConfigPath(filepath.Join(execDir, "config"))
-			viper.AddConfigPath("./config")
-			viper.AddConfigPath(".")
-			viper.SetConfigName("agentfield")
-			viper.SetConfigType("yaml")
+			configFile = envConfigFile
 		}
 	}
-
-	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			fmt.Println("No config file found, using environment variables and defaults.")
-		} else {
-			return nil, fmt.Errorf("failed to read config file: %w", err)
+	if configFile != "" && configFile != "/dev/null" {
+		viper.SetConfigFile(configFile)
+		if err := viper.ReadInConfig(); err != nil {
+			if _, ok := err.(viper.ConfigFileNotFoundError); ok {
+				fmt.Println("No config file found, using environment variables and defaults.")
+			} else {
+				return nil, fmt.Errorf("failed to read config file: %w", err)
+			}
 		}
+	} else if configFile == "" {
+		// Look for config in user's home directory first, then relative to exec dir, then local
+		homeDir, _ := os.UserHomeDir()
+		viper.AddConfigPath(filepath.Join(homeDir, ".agentfield"))
+		viper.AddConfigPath(filepath.Join(execDir, "config"))
+		viper.AddConfigPath("./config")
+		viper.AddConfigPath(".")
+		viper.SetConfigName("agentfield")
+		viper.SetConfigType("yaml")
+
+		if err := viper.ReadInConfig(); err != nil {
+			if _, ok := err.(viper.ConfigFileNotFoundError); ok {
+				fmt.Println("No config file found, using environment variables and defaults.")
+			} else {
+				return nil, fmt.Errorf("failed to read config file: %w", err)
+			}
+		}
+	} else {
+		fmt.Println("Skipping config file, using environment variables and defaults.")
 	}
 
 	var cfg config.Config
@@ -337,6 +349,9 @@ func loadConfig(configFile string) (*config.Config, error) {
 
 	config.ApplyDefaults(&cfg)
 	config.ApplyEnvOverrides(&cfg)
+	if err := cfg.Observability.Webhook.Validate(); err != nil {
+		return nil, err
+	}
 
 	// Apply sensible defaults for user experience
 	if cfg.AgentField.Port == 0 {

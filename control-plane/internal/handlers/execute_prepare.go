@@ -340,6 +340,7 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 	}
 
 	c.ensureWorkflowExecutionRecord(ctx, exec, target, storedPayload)
+	recordExecutionDIDs(exec.ExecutionID, callerDID, targetDID)
 
 	plan := &preparedExecution{
 		exec:                    exec,
@@ -569,6 +570,7 @@ func (c *executionController) completeReplayHit(ctx context.Context, plan *prepa
 			"source_run_id":       plan.replayHit.SourceRunID,
 		},
 	}
+	attachPlanDIDs(eventData, plan)
 	if !c.redactPayloads {
 		eventData["result"] = decodeJSON(result)
 		if inputPayload := decodeJSON(plan.exec.InputPayload); inputPayload != nil {

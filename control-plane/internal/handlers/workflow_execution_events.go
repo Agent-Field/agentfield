@@ -91,6 +91,7 @@ func WorkflowExecutionEventHandler(store ExecutionStore, resumeDependencies ...I
 			}
 
 			rowVanished := false
+			var becameTerminal bool
 			updated, err := store.UpdateExecutionRecord(ctx, req.ExecutionID, func(current *types.Execution) (*types.Execution, error) {
 				if current == nil {
 					// Row deleted between read and update (e.g. cleanup) —
@@ -99,7 +100,10 @@ func WorkflowExecutionEventHandler(store ExecutionStore, resumeDependencies ...I
 					rowVanished = true
 					return nil, nil
 				}
+				// The status callback may have won since GetExecutionRecord.
+				wasTerminal := types.IsTerminalExecutionStatus(current.Status)
 				applyEventToExecution(current, &req, now)
+				becameTerminal = !wasTerminal && types.IsTerminalExecutionStatus(current.Status)
 				return current, nil
 			})
 			if err != nil {
@@ -109,6 +113,11 @@ func WorkflowExecutionEventHandler(store ExecutionStore, resumeDependencies ...I
 			if rowVanished {
 				lastErr = fmt.Errorf("execution %s disappeared during update", req.ExecutionID)
 				continue
+			}
+			if becameTerminal && updated != nil {
+				// The row has committed. Projection retries and later errors must
+				// still publish this transition, even if the handler returns 500.
+				defer publishWorkflowTerminalEvent(store, resumeController, updated, &req)
 			}
 
 			// Keep the workflow projection in sync for events received after the
@@ -143,6 +152,24 @@ func WorkflowExecutionEventHandler(store ExecutionStore, resumeDependencies ...I
 
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to persist execution event after retries: %v", lastErr)})
 	}
+}
+
+func publishWorkflowTerminalEvent(store ExecutionStore, controller *executionController, exec *types.Execution, req *WorkflowExecutionEventRequest) {
+	if controller == nil {
+		controller = newExecutionController(store, nil, nil, 0, "")
+	}
+	data := map[string]interface{}{
+		"error":             req.Error,
+		"progress":          nil,
+		"transition_source": "workflow_event",
+	}
+	if !controller.redactPayloads {
+		data["result"] = req.Result
+		if input := decodeJSON(exec.InputPayload); input != nil {
+			data["input"] = input
+		}
+	}
+	controller.publishExecutionEvent(exec, exec.Status, data)
 }
 
 // The execution row commits first. Replays and late starts must project that

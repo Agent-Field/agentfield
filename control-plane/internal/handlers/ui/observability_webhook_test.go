@@ -146,7 +146,8 @@ func TestGetWebhookHandler_Configured(t *testing.T) {
 	require.NotNil(t, result.Config)
 	require.Equal(t, "https://example.com/webhook", result.Config.URL)
 	require.True(t, result.Config.HasSecret)
-	require.Equal(t, "value", result.Config.Headers["X-Custom"])
+	require.Equal(t, "***", result.Config.Headers["X-Custom"])
+	require.NotContains(t, resp.Body.String(), `"value"`)
 	require.True(t, result.Config.Enabled)
 }
 

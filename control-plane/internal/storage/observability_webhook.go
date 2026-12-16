@@ -138,9 +138,9 @@ func (ls *LocalStorage) AddToDeadLetterQueue(ctx context.Context, event *types.O
 
 	_, err = db.ExecContext(ctx, `
 		INSERT INTO observability_dead_letter_queue
-		(event_type, event_source, event_timestamp, payload, error_message, retry_count, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		event.EventType, event.EventSource, eventTimestamp, string(payload), errorMessage, retryCount, time.Now().UTC())
+		(event_id, event_type, event_source, event_timestamp, payload, error_message, retry_count, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		event.EventID, event.EventType, event.EventSource, eventTimestamp, string(payload), errorMessage, retryCount, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("insert to dead letter queue: %w", err)
 	}
@@ -173,7 +173,7 @@ func (ls *LocalStorage) GetDeadLetterQueue(ctx context.Context, limit, offset in
 	}
 
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, event_type, event_source, event_timestamp, payload, error_message, retry_count, created_at
+		SELECT id, event_id, event_type, event_source, event_timestamp, payload, error_message, retry_count, created_at
 		FROM observability_dead_letter_queue
 		ORDER BY created_at ASC
 		LIMIT ? OFFSET ?`, limit, offset)
@@ -187,6 +187,7 @@ func (ls *LocalStorage) GetDeadLetterQueue(ctx context.Context, limit, offset in
 		var entry types.ObservabilityDeadLetterEntry
 		if err := rows.Scan(
 			&entry.ID,
+			&entry.EventID,
 			&entry.EventType,
 			&entry.EventSource,
 			&entry.EventTimestamp,

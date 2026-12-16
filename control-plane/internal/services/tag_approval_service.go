@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/config"
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 	"github.com/google/uuid"
@@ -263,6 +264,8 @@ func (s *TagApprovalService) ApproveAgentTags(ctx context.Context, agentID strin
 		Str("approved_by", approvedBy).
 		Msg("Agent tags approved")
 
+	events.PublishAgentTagsApproved(agentID, approvedTags, approvedBy)
+
 	// Issue a signed Agent Tag VC (non-fatal on failure)
 	s.issueTagVC(ctx, agentID, approvedTags, approvedBy)
 
@@ -342,6 +345,8 @@ func (s *TagApprovalService) ApproveAgentTagsPerSkill(ctx context.Context, agent
 		Str("approved_by", approvedBy).
 		Msg("Agent tags approved (per-skill)")
 
+	events.PublishAgentTagsApproved(agentID, allApproved, approvedBy)
+
 	// Issue a signed Agent Tag VC (non-fatal on failure)
 	s.issueTagVC(ctx, agentID, allApproved, approvedBy)
 
@@ -357,6 +362,11 @@ func (s *TagApprovalService) RejectAgentTags(ctx context.Context, agentID string
 
 	if agent.LifecycleStatus != types.AgentStatusPendingApproval {
 		return fmt.Errorf("%w: agent %s (current status: %s)", ErrNotPendingApproval, agentID, agent.LifecycleStatus)
+	}
+
+	rejectedTags := append([]string(nil), agent.ProposedTags...)
+	if len(rejectedTags) == 0 {
+		rejectedTags = CollectAllProposedTags(agent)
 	}
 
 	agent.LifecycleStatus = types.AgentStatusOffline
@@ -385,6 +395,8 @@ func (s *TagApprovalService) RejectAgentTags(ctx context.Context, agentID string
 		Str("reason", reason).
 		Msg("Agent tags rejected")
 
+	events.PublishAgentTagsRejected(agentID, rejectedTags, rejectedBy)
+
 	return nil
 }
 
@@ -400,6 +412,8 @@ func (s *TagApprovalService) RevokeAgentTags(ctx context.Context, agentID string
 	if agent.LifecycleStatus == types.AgentStatusPendingApproval && len(agent.ApprovedTags) == 0 {
 		return fmt.Errorf("already_revoked: agent tags are already revoked")
 	}
+
+	revokedTags := append([]string(nil), agent.ApprovedTags...)
 
 	// Revoke the agent tag VC (non-fatal if no VC exists)
 	if err := s.storage.RevokeAgentTagVC(ctx, agentID); err != nil {
@@ -430,6 +444,8 @@ func (s *TagApprovalService) RevokeAgentTags(ctx context.Context, agentID string
 		Str("revoked_by", revokedBy).
 		Str("reason", reason).
 		Msg("Agent tags revoked")
+
+	events.PublishAgentTagsRevoked(agentID, revokedTags, revokedBy)
 
 	if s.onRevoke != nil {
 		s.onRevoke(ctx, agentID)

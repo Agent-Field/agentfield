@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/config"
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
@@ -545,6 +546,8 @@ func (s *DIDService) handleNewRegistrationOnce(ctx context.Context, req *types.D
 		reasonerDIDKeys = append(reasonerDIDKeys, key)
 	}
 	logger.Logger.Debug().Msgf("🔍 DEBUG: DID registration response: {'reasoner_dids': %v, 'skill_dids': %d}", reasonerDIDKeys, len(skillDIDs))
+
+	events.PublishDIDRegistered(req.AgentNodeID, agentDID, "key")
 
 	return &types.DIDRegistrationResponse{
 		Success:         true,

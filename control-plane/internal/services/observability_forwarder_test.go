@@ -50,6 +50,7 @@ func (m *mockObservabilityStore) AddToDeadLetterQueue(ctx context.Context, event
 	payload, _ := json.Marshal(event.Data)
 	entry := types.ObservabilityDeadLetterEntry{
 		ID:             m.dlqNextID,
+		EventID:        event.EventID,
 		EventType:      event.EventType,
 		EventSource:    event.EventSource,
 		EventTimestamp: time.Now().UTC(),

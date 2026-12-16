@@ -15,7 +15,7 @@ func LoadDefaultContent(kb *KB) {
 		ID: "building/reasoner-python", Topic: "building", Title: "Creating a Reasoner in Python",
 		Summary:    "How to create a Python agent with @reasoner decorators that registers with the control plane",
 		Difficulty: "beginner", SDK: "python",
-		Tags:       []string{"reasoner", "python", "decorator", "quickstart"},
+		Tags: []string{"reasoner", "python", "decorator", "quickstart"},
 		Content: `# Creating a Reasoner in Python
 
 A reasoner is a function decorated with @reasoner that becomes an HTTP endpoint managed by the control plane.
@@ -48,7 +48,7 @@ if __name__ == "__main__":
 		ID: "building/ai-vs-harness", Topic: "building", Title: ".ai() vs .harness() — Choosing the Right Primitive",
 		Summary:    "Decision guide for when to use .ai() (single-shot classification) vs .harness() (multi-turn agent)",
 		Difficulty: "intermediate", SDK: "python",
-		Tags:       []string{"ai", "harness", "primitives", "decision", "architecture"},
+		Tags: []string{"ai", "harness", "primitives", "decision", "architecture"},
 		Content: `# .ai() vs .harness()
 
 ## .ai() — Fast Structured Classification
@@ -110,7 +110,7 @@ value = await agent.memory.get("user_preference", scope="session")
 		ID: "building/tool-calling", Topic: "building", Title: "Tool Calling in Harnesses",
 		Summary:    "How to define and use tools within .harness() agents",
 		Difficulty: "intermediate", SDK: "python",
-		Tags:       []string{"tools", "harness", "function-calling"},
+		Tags: []string{"tools", "harness", "function-calling"},
 		Content: `# Tool Calling
 
 Harnesses can use tools to interact with external systems.
@@ -220,7 +220,7 @@ Without caps, adaptive systems become unbounded cost sinks.
 		ID: "building/error-handling", Topic: "building", Title: "Error Handling and .ai() Fallbacks",
 		Summary:    "Designing graceful .ai() to .harness() fallback chains",
 		Difficulty: "intermediate", SDK: "python",
-		Tags:       []string{"error-handling", "fallback", "ai", "harness", "resilience"},
+		Tags: []string{"error-handling", "fallback", "ai", "harness", "resilience"},
 		Content: `# Error Handling & Fallbacks
 
 ## The .ai() Fallback Pattern
@@ -253,7 +253,7 @@ if not intake.confident:
 		ID: "building/reasoner-go", Topic: "building", Title: "Creating Agents in Go",
 		Summary:    "How to build Go agents with skills using the Go SDK",
 		Difficulty: "beginner", SDK: "go",
-		Tags:       []string{"go", "skill", "sdk", "quickstart"},
+		Tags: []string{"go", "skill", "sdk", "quickstart"},
 		Content: `# Creating Agents in Go
 
 ` + "```go" + `
@@ -504,16 +504,45 @@ Point your Grafana instance at the /metrics endpoint for dashboards.
 
 	kb.Add(Article{
 		ID: "observability/webhooks", Topic: "observability", Title: "Observability Webhooks",
-		Summary:    "Configure the outbound webhook that receives execution lifecycle events",
+		Summary:    "Configure the outbound event feed webhook via YAML, environment variables, or API",
 		Difficulty: "intermediate",
-		Tags:       []string{"webhooks", "events", "notifications"},
+		Tags:       []string{"webhooks", "events", "notifications", "observability"},
 		Content: `# Observability Webhooks
 
-The control plane can forward execution lifecycle events to a single, global
-outbound webhook. The configuration is a singleton (one webhook per control
-plane), so POST upserts it and there is no per-webhook :id.
+The control plane can forward control-plane events in JSON batches to a single,
+global outbound webhook. It can be configured statically via YAML/environment
+variables (managed by config) or dynamically via the HTTP API.
+
+## Static Configuration (YAML and Environment Variables)
+YAML (` + "`config/agentfield.yaml`" + `):
+` + "```yaml" + `
+observability:
+  webhook:
+    enabled: true
+    url: "https://example.com/events"
+    secret: "optional-hmac-secret"
+    headers:
+      Authorization: "Bearer token"
+` + "```" + `
+
+Environment variables (work even with ` + "`AGENTFIELD_CONFIG_FILE=/dev/null`" + `):
+- AGENTFIELD_OBSERVABILITY_WEBHOOK_URL — Target webhook URL
+- AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET — Optional HMAC-SHA256 signing secret
+- AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS — Optional JSON object of custom headers
+- AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED — Defaults to true when a URL is set
+
+When configured via YAML or environment variables, the webhook is managed by
+config: GET /api/v1/settings/observability-webhook returns
+"managed_by_config": true (never exposing the secret; header values are masked
+as "***"), and POST/DELETE return 409 Conflict. When configured via API instead,
+replicas automatically re-read the stored configuration from the database
+periodically.
 
 ## API Endpoints
+When an admin token (AGENTFIELD_AUTHORIZATION_ADMIN_TOKEN) is configured, these
+endpoints require X-Admin-Token. Without an admin token, standard API-key auth
+applies.
+
 - GET /api/v1/settings/observability-webhook — Get the current webhook config
 - POST /api/v1/settings/observability-webhook — Create or update the webhook config
 - DELETE /api/v1/settings/observability-webhook — Remove the webhook config
@@ -527,14 +556,33 @@ plane), so POST upserts it and there is no per-webhook :id.
 { "url": "https://example.com/hook", "secret": "optional", "enabled": true, "headers": {} }
 ` + "```" + `
 
-## Signing
+## Signing and Envelope
 When a secret is configured, each delivery carries an
 "X-AgentField-Signature: sha256=<hex>" header — an HMAC-SHA256 of the raw
 request body, keyed by the secret.
 
+Every event object in a batch carries a unique UUID "event_id" that remains
+stable across delivery retries and dead-letter queue redrives.
+
 ## Events
-Deliveries fire on execution lifecycle events: created, completed, failed,
-cancelled, paused, and resumed.
+- event_source: "execution" — execution_created, execution_started,
+  execution_updated, execution_completed, execution_failed, execution_waiting,
+  execution_paused, execution_resumed, execution_cancelled,
+  execution_approval_resolved, execution_log, execution_retried. Includes
+  parent_execution_id for child executions and caller_did / target_did when known.
+- event_source: "node" — node lifecycle and health state changes.
+- event_source: "reasoner" — reasoner availability and update events.
+- event_source: "system" — periodic system_state_snapshot inventory events.
+- event_source: "access" — access_decision ({decision, policy_id, policy_name,
+  reason, caller_node_id, caller_did, target_node_id, target_did, function,
+  failed_constraint, execution_id, workflow_id}) for allow, deny, default-allow,
+  default-deny, and lifecycle refusals.
+- event_source: "identity" — agent_tags_approved, agent_tags_rejected,
+  agent_tags_revoked ({node_id, tags, actor}), and did_registered ({node_id,
+  did, method}) where method is "key" (did:key) or "web" (did:web).
+- event_source: "credential" — execution_credential_issued ({vc_id,
+  execution_id, workflow_id, issuer_did, subject_did, issued_at}) and
+  workflow_credential_issued.
 
 ## Note: this is not the approval webhook
 This observability webhook is outbound — the control plane calls your URL. It is
@@ -734,7 +782,7 @@ The verification checks:
 		ID: "sdk/python-quickstart", Topic: "sdk", Title: "Python SDK Quickstart",
 		Summary:    "Get started with the Python AgentField SDK in 5 minutes",
 		Difficulty: "beginner", SDK: "python",
-		Tags:       []string{"python", "quickstart", "getting-started", "install"},
+		Tags: []string{"python", "quickstart", "getting-started", "install"},
 		Content: `# Python SDK Quickstart
 
 ## Install
@@ -767,7 +815,7 @@ python my_agent.py
 		ID: "sdk/go-quickstart", Topic: "sdk", Title: "Go SDK Quickstart",
 		Summary:    "Get started with the Go AgentField SDK",
 		Difficulty: "beginner", SDK: "go",
-		Tags:       []string{"go", "quickstart", "getting-started"},
+		Tags: []string{"go", "quickstart", "getting-started"},
 		Content: `# Go SDK Quickstart
 
 ## Install
@@ -794,7 +842,7 @@ agent.Run(context.Background())
 		ID: "sdk/python-decorators", Topic: "sdk", Title: "Python Decorator Reference",
 		Summary:    "Complete reference for @reasoner, @tool, and other Python SDK decorators",
 		Difficulty: "intermediate", SDK: "python",
-		Tags:       []string{"python", "decorators", "reference", "reasoner", "tool"},
+		Tags: []string{"python", "decorators", "reference", "reasoner", "tool"},
 		Content: `# Python Decorator Reference
 
 ## @app.reasoner()
@@ -845,7 +893,7 @@ Use GET /api/v1/agentic/discover?q=<keyword> to search endpoints programmaticall
 		ID: "sdk/harness-reference", Topic: "sdk", Title: "Harness API Reference",
 		Summary:    "Detailed reference for the .harness() primitive",
 		Difficulty: "intermediate", SDK: "python",
-		Tags:       []string{"harness", "reference", "api", "multi-turn"},
+		Tags: []string{"harness", "reference", "api", "multi-turn"},
 		Content: `# Harness Reference
 
 ## Basic Usage

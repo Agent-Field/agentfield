@@ -40,13 +40,22 @@ type AccessPolicyRequest struct {
 	Description    string                      `json:"description,omitempty"`
 }
 
+// FailedConstraint describes a parameter constraint that failed during policy evaluation.
+type FailedConstraint struct {
+	Param    string `json:"param"`
+	Operator string `json:"operator"`
+	Expected any    `json:"expected"`
+	Actual   any    `json:"actual"`
+}
+
 // PolicyEvaluationResult represents the outcome of evaluating access policies.
 type PolicyEvaluationResult struct {
-	Allowed    bool   `json:"allowed"`
-	Matched    bool   `json:"matched"`     // true if a policy matched
-	PolicyName string `json:"policy_name"` // which policy matched
-	PolicyID   int64  `json:"policy_id"`
-	Reason     string `json:"reason"` // why allow/deny
+	Allowed          bool              `json:"allowed"`
+	Matched          bool              `json:"matched"`     // true if a policy matched
+	PolicyName       string            `json:"policy_name"` // which policy matched
+	PolicyID         int64             `json:"policy_id"`
+	Reason           string            `json:"reason"` // why allow/deny
+	FailedConstraint *FailedConstraint `json:"failed_constraint,omitempty"`
 }
 
 // AccessPolicyDraft is a not-yet-stored policy to evaluate in a dry run. It

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiState = vi.hoisted(() => ({
   getGlobalApiKey: vi.fn(),
+  getGlobalAdminToken: vi.fn(),
 }));
 
 vi.mock("@/services/api", () => apiState);
@@ -21,6 +22,8 @@ describe("observabilityWebhookApi", () => {
     vi.resetModules();
     apiState.getGlobalApiKey.mockReset();
     apiState.getGlobalApiKey.mockReturnValue("obs-key");
+    apiState.getGlobalAdminToken.mockReset();
+    apiState.getGlobalAdminToken.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -171,8 +174,9 @@ describe("observabilityWebhookApi", () => {
     expect(calls[3][1]?.method).toBe("DELETE");
   });
 
-  it("omits the API key header when no key is set", async () => {
+  it("omits the API key and admin token headers when neither is set", async () => {
     apiState.getGlobalApiKey.mockReturnValue(null);
+    apiState.getGlobalAdminToken.mockReturnValue(null);
     globalThis.fetch = vi.fn().mockResolvedValue(buildJsonResponse({ configured: false }));
 
     const { getObservabilityWebhook } = await import("@/services/observabilityWebhookApi");
@@ -181,7 +185,21 @@ describe("observabilityWebhookApi", () => {
     const [, options] = vi.mocked(globalThis.fetch).mock.calls[0];
     const headers = options?.headers as Headers;
     expect(headers.get("X-API-Key")).toBeNull();
+    expect(headers.get("X-Admin-Token")).toBeNull();
     expect(headers.get("Content-Type")).toBe("application/json");
+  });
+
+  it("sends X-Admin-Token when an admin token is configured", async () => {
+    apiState.getGlobalAdminToken.mockReturnValue("admin-secret-token");
+    globalThis.fetch = vi.fn().mockResolvedValue(buildJsonResponse({ configured: false }));
+
+    const { getObservabilityWebhook } = await import("@/services/observabilityWebhookApi");
+    await getObservabilityWebhook();
+
+    const [, options] = vi.mocked(globalThis.fetch).mock.calls[0];
+    const headers = options?.headers as Headers;
+    expect(headers.get("X-API-Key")).toBe("obs-key");
+    expect(headers.get("X-Admin-Token")).toBe("admin-secret-token");
   });
 
   it("surfaces JSON error payloads and status on API failures", async () => {

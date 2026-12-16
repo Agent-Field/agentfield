@@ -309,27 +309,30 @@ func loadConfig(configFile string) (*config.Config, error) {
 	// "default to true" branch below — i.e. the env var would silently turn DID
 	// off instead of on.
 	_ = viper.BindEnv("features.did.enabled", "AGENTFIELD_FEATURES_DID_ENABLED")
+	_ = viper.BindEnv("observability.webhook.url", "AGENTFIELD_OBSERVABILITY_WEBHOOK_URL")
+	_ = viper.BindEnv("observability.webhook.secret", "AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET")
+	_ = viper.BindEnv("observability.webhook.enabled", "AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED")
 
 	// Skip config file reading if explicitly set to /dev/null or empty
+	if configFile == "" {
+		if envConfigFile := os.Getenv("AGENTFIELD_CONFIG_FILE"); envConfigFile != "" {
+			configFile = envConfigFile
+		}
+	}
 	if configFile != "/dev/null" && configFile != "" {
 		viper.SetConfigFile(configFile)
 		if err := viper.ReadInConfig(); err != nil {
 			return nil, fmt.Errorf("failed to read config file: %w", err)
 		}
 	} else if configFile == "" {
-		// Check for config file path from environment
-		if envConfigFile := os.Getenv("AGENTFIELD_CONFIG_FILE"); envConfigFile != "" {
-			viper.SetConfigFile(envConfigFile)
-		} else {
-			viper.SetConfigName("agentfield") // name of config file (without extension)
-			viper.SetConfigType("yaml")       // type of the config file
-			// Look for config in user's home directory first, then local paths
-			if homeDir, err := os.UserHomeDir(); err == nil {
-				viper.AddConfigPath(filepath.Join(homeDir, ".agentfield"))
-			}
-			viper.AddConfigPath("./config") // path to look for the config file in
-			viper.AddConfigPath(".")        // optionally look for config in the working directory
+		viper.SetConfigName("agentfield") // name of config file (without extension)
+		viper.SetConfigType("yaml")       // type of the config file
+		// Look for config in user's home directory first, then local paths
+		if homeDir, err := os.UserHomeDir(); err == nil {
+			viper.AddConfigPath(filepath.Join(homeDir, ".agentfield"))
 		}
+		viper.AddConfigPath("./config") // path to look for the config file in
+		viper.AddConfigPath(".")        // optionally look for config in the working directory
 
 		if err := viper.ReadInConfig(); err != nil {
 			if _, ok := err.(viper.ConfigFileNotFoundError); ok {
@@ -356,6 +359,9 @@ func loadConfig(configFile string) (*config.Config, error) {
 	// so when no config file is present (e.g. Railway deployments), these overrides are
 	// the only way to set connector config, capabilities, etc. from environment variables.
 	config.ApplyEnvOverrides(&cfg)
+	if err := cfg.Observability.Webhook.Validate(); err != nil {
+		return nil, err
+	}
 
 	// Apply defaults if not set
 	if cfg.AgentField.Port == 0 {

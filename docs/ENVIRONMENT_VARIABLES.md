@@ -273,9 +273,20 @@ To restore server availability while arranging recovery, set `features.did.enabl
 When enabled, the control plane issues DID identities to agents and enforces tag-based access policies on agent-to-agent calls.
 
 - `AGENTFIELD_AUTHORIZATION_ENABLED` (default: `false`): Enable VC-based authorization.
-- `AGENTFIELD_AUTHORIZATION_ADMIN_TOKEN` (recommended): Separate token for admin operations and `/debug/pprof/*`; clients send it in `X-Admin-Token`. Without it, those endpoints rely on the global API key, so do not expose pprof outside trusted networks unless authentication is configured.
+- `AGENTFIELD_AUTHORIZATION_ADMIN_TOKEN` (recommended): Separate token for admin operations, `/api/v1/settings/observability-webhook*`, and `/debug/pprof/*`; clients send it in `X-Admin-Token`. Without it, those endpoints rely on the global API key, so do not expose pprof outside trusted networks unless authentication is configured.
 - `AGENTFIELD_AUTHORIZATION_TAG_APPROVAL_MODE` (default: `auto`): Approval mode for proposed tags that match no rule in `tag_approval_rules.rules`: `auto` (approved immediately), `manual` (an admin must approve them before the agent becomes ready), or `forbidden` (registration with those tags is rejected). Equivalent YAML: `features.did.authorization.tag_approval_rules.default_mode`.
 - `AGENTFIELD_AUTHORIZATION_DEFAULT_DENY` (default: `false`): When `true`, the tag policy middleware returns HTTP 403 for any request where no access policy matches the `(caller_tags, target_tags, function)` tuple. Default is `false`, preserving the existing behavior of allowing unmatched requests. The unmatched tuple is logged at `DEBUG` in both modes for diagnosis. Equivalent YAML: `features.did.authorization.default_deny`.
+
+### Observability Webhook (Outbound Event Feed)
+
+Configure the global outbound observability webhook from YAML (`observability.webhook.*`) or environment variables. Environment variables work even with `AGENTFIELD_CONFIG_FILE=/dev/null`. When a URL is set from YAML or environment variables, the webhook is managed by config: `GET /api/v1/settings/observability-webhook` reports `"managed_by_config": true` without returning the secret (header values are masked as `"***"`), and `POST`/`DELETE` return `409 Conflict`.
+
+- `AGENTFIELD_OBSERVABILITY_WEBHOOK_URL`: Target HTTP(S) URL for batched event delivery. Equivalent YAML: `observability.webhook.url`. (For in-cluster or private-IP receivers, allowlist the destination host/CIDR via `AGENTFIELD_WEBHOOK_ALLOWED_HOSTS`.)
+- `AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET`: Optional secret used to sign each batch body with `X-AgentField-Signature: sha256=<hex>`. Equivalent YAML: `observability.webhook.secret`.
+- `AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS`: Optional JSON object of custom HTTP headers sent on every delivery (for example `{"Authorization":"Bearer token"}`). Invalid JSON causes startup to fail. Equivalent YAML: `observability.webhook.headers`.
+- `AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED` (default: `true` when a URL is set): Accepts `true`, `false`, `1`, or `0`; any other value fails startup. Set to `false` to keep the webhook config-managed while pausing outbound delivery. Equivalent YAML: `observability.webhook.enabled`.
+
+Each forwarded event includes a unique UUID `event_id` (stable across retries and dead-letter queue redrives). Forwarded event sources include `execution` (with `parent_execution_id`, `caller_did`, and `target_did` using `did:web` when known), `node`, `reasoner`, `system`, `access` (`access_decision` with optional `failed_constraint`), `identity` (`agent_tags_approved`, `agent_tags_rejected`, `agent_tags_revoked`, `did_registered` with `method: "key" | "web"`), and `credential` (`execution_credential_issued`, `workflow_credential_issued`).
 
 ### Connector (External Management API)
 

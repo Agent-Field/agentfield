@@ -125,22 +125,25 @@ func EvaluatePolicies(policies []*types.AccessPolicy, callerTags, targetTags []s
 		// 5. Evaluate constraints — fail closed when constraints exist but inputParams is nil
 		if len(policy.Constraints) > 0 {
 			if inputParams == nil {
+				failedConstraint := firstSortedConstraintFailure(policy.Constraints)
 				return &types.PolicyEvaluationResult{
-					Allowed:    false,
-					Matched:    true,
-					PolicyName: policy.Name,
-					PolicyID:   policy.ID,
-					Reason:     fmt.Sprintf("Policy %q requires parameter constraints but no input parameters provided", policy.Name),
+					Allowed:          false,
+					Matched:          true,
+					PolicyName:       policy.Name,
+					PolicyID:         policy.ID,
+					Reason:           fmt.Sprintf("Policy %q requires parameter constraints but no input parameters provided", policy.Name),
+					FailedConstraint: failedConstraint,
 				}
 			}
-			constraintViolation := evaluateConstraints(policy.Constraints, inputParams)
+			constraintViolation, failedConstraint := evaluateConstraints(policy.Constraints, inputParams)
 			if constraintViolation != "" {
 				return &types.PolicyEvaluationResult{
-					Allowed:    false,
-					Matched:    true,
-					PolicyName: policy.Name,
-					PolicyID:   policy.ID,
-					Reason:     constraintViolation,
+					Allowed:          false,
+					Matched:          true,
+					PolicyName:       policy.Name,
+					PolicyID:         policy.ID,
+					Reason:           constraintViolation,
+					FailedConstraint: failedConstraint,
 				}
 			}
 		}
@@ -417,22 +420,60 @@ func functionMatchesAny(functionName string, patterns []string) bool {
 	return false
 }
 
+func firstSortedConstraintFailure(constraints map[string]types.AccessConstraint) *types.FailedConstraint {
+	if len(constraints) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(constraints))
+	for name := range constraints {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	first := names[0]
+	c := constraints[first]
+	return &types.FailedConstraint{
+		Param:    first,
+		Operator: c.Operator,
+		Expected: c.Value,
+		Actual:   nil,
+	}
+}
+
 // evaluateConstraints checks all constraints against input parameters.
-// Returns empty string if all pass, or a violation description if any fail.
-func evaluateConstraints(constraints map[string]types.AccessConstraint, inputParams map[string]any) string {
-	for paramName, constraint := range constraints {
+// Returns empty string and nil if all pass, or a violation description and
+// FailedConstraint detail if any fail.
+func evaluateConstraints(constraints map[string]types.AccessConstraint, inputParams map[string]any) (string, *types.FailedConstraint) {
+	names := make([]string, 0, len(constraints))
+	for paramName := range constraints {
+		names = append(names, paramName)
+	}
+	sort.Strings(names)
+
+	for _, paramName := range names {
+		constraint := constraints[paramName]
 		paramValue, exists := inputParams[paramName]
 		if !exists {
 			// Fail closed: constraint references a parameter not in input
-			return fmt.Sprintf("Constraint violation: parameter %q not found in input", paramName)
+			return fmt.Sprintf("Constraint violation: parameter %q not found in input", paramName), &types.FailedConstraint{
+				Param:    paramName,
+				Operator: constraint.Operator,
+				Expected: constraint.Value,
+				Actual:   nil,
+			}
 		}
 
 		if !evaluateConstraint(paramValue, constraint) {
 			return fmt.Sprintf("Constraint violation: %s %s %v (actual: %v)",
-				paramName, constraint.Operator, constraint.Value, paramValue)
+					paramName, constraint.Operator, constraint.Value, paramValue),
+				&types.FailedConstraint{
+					Param:    paramName,
+					Operator: constraint.Operator,
+					Expected: constraint.Value,
+					Actual:   paramValue,
+				}
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // evaluateConstraint checks a single parameter value against a constraint.
