@@ -153,14 +153,16 @@ func PermissionCheckMiddleware(
 			targetDID = didResolver.GenerateDIDWeb(agentID)
 		}
 
-		emitDecision := func(decision string, policyID int64, policyName, reason string, failedConstraint *types.FailedConstraint) {
+		// emitDecisionAs publishes the decision with an explicit caller; emitDecision uses the
+		// caller resolved from the verified DID.
+		emitDecisionAs := func(callerNode, callerNodeDID, decision string, policyID int64, policyName, reason string, failedConstraint *types.FailedConstraint) {
 			events.PublishAccessDecision(events.AccessEvent{
 				Decision:         decision,
 				PolicyID:         policyID,
 				PolicyName:       policyName,
 				Reason:           reason,
-				CallerNodeID:     callerAgentID,
-				CallerDID:        callerDID,
+				CallerNodeID:     callerNode,
+				CallerDID:        callerNodeDID,
 				TargetNodeID:     agentID,
 				TargetDID:        targetDID,
 				Function:         functionName,
@@ -168,6 +170,9 @@ func PermissionCheckMiddleware(
 				ExecutionID:      executionID,
 				WorkflowID:       workflowID,
 			})
+		}
+		emitDecision := func(decision string, policyID int64, policyName, reason string, failedConstraint *types.FailedConstraint) {
+			emitDecisionAs(callerAgentID, callerDID, decision, policyID, policyName, reason, failedConstraint)
 		}
 
 		// Resolve the target agent
@@ -194,6 +199,7 @@ func PermissionCheckMiddleware(
 		// Block calls to suspended target agents before pending_approval or policy checks.
 		// The loaded agent already carries the joined suspension from storage, so no extra query is needed.
 		if agent.Suspension != nil {
+			emitDecision("deny", 0, "", "agent_suspended", nil)
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"error":   "agent_suspended",
 				"node_id": agentID,
@@ -222,12 +228,14 @@ func PermissionCheckMiddleware(
 		// Block calls from a known suspended caller (verified DID or parent execution context).
 		if callerAgentID != "" {
 			if suspended, suspErr := checkAgentSuspended(ctx, agentResolver, callerAgentID, nil); suspErr != nil {
+				emitDecision("deny", 0, "", "suspension_check_failed", nil)
 				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
 					"error":   "suspension_check_failed",
 					"message": "unable to verify suspension state",
 				})
 				return
 			} else if suspended {
+				emitDecision("deny", 0, "", "agent_suspended", nil)
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 					"error":   "agent_suspended",
 					"node_id": callerAgentID,
@@ -239,6 +247,7 @@ func PermissionCheckMiddleware(
 		if parentExecID := strings.TrimSpace(c.GetHeader("X-Parent-Execution-ID")); parentExecID != "" {
 			parentNodeID, parentErr := resolveParentExecutionNodeID(ctx, agentResolver, parentExecID)
 			if parentErr != nil {
+				emitDecision("deny", 0, "", "suspension_check_failed", nil)
 				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
 					"error":   "suspension_check_failed",
 					"message": "unable to verify suspension state",
@@ -246,13 +255,24 @@ func PermissionCheckMiddleware(
 				return
 			}
 			if parentNodeID != "" && parentNodeID != callerAgentID {
+				// A call with no verified caller is attributed to the parent execution's agent;
+				// a verified caller is never replaced by the header-derived parent.
+				emitParentDecision := func(reason string) {
+					if callerAgentID == "" && callerDID == "" {
+						emitDecisionAs(parentNodeID, "", "deny", 0, "", reason, nil)
+						return
+					}
+					emitDecision("deny", 0, "", reason, nil)
+				}
 				if suspended, suspErr := checkAgentSuspended(ctx, agentResolver, parentNodeID, nil); suspErr != nil {
+					emitParentDecision("suspension_check_failed")
 					c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
 						"error":   "suspension_check_failed",
 						"message": "unable to verify suspension state",
 					})
 					return
 				} else if suspended {
+					emitParentDecision("agent_suspended")
 					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 						"error":   "agent_suspended",
 						"node_id": parentNodeID,
