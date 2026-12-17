@@ -555,4 +555,60 @@ describe('AgentFieldClient additional coverage', () => {
       responseData: { error: 'only failed executions can be restarted' }
     });
   });
+
+  it('execute() carries the 504 sync_wait_timeout fields on the ExecutionError', async () => {
+    const client = new AgentFieldClient({
+      nodeId: 'node-1',
+      agentFieldUrl: 'http://control-plane.local'
+    });
+    const http = getHttp();
+    const body = {
+      execution_id: 'exec-504',
+      run_id: 'run-1',
+      status: 'waiting',
+      target_agent_id: 'agent-test',
+      poll_url: 'http://cp/api/v1/executions/exec-504',
+      error: 'sync_wait_timeout',
+      error_category: 'timeout',
+      message: 'sync wait exceeded',
+      status_reason: 'waiting_for_agent_approval'
+    };
+    http.post.mockRejectedValue({ response: { status: 504, data: body } });
+
+    // Message is derived from execute()'s real path: `execute ${target} failed (${status}): ${msg}`
+    // where msg = respData.message || respData.error || JSON.stringify(respData).
+    const err: any = await client.execute('agent-test', { q: 1 }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toBe('execute agent-test failed (504): sync wait exceeded');
+    expect(err).toMatchObject({ status: 504, responseData: body });
+    expect(err.executionId).toBe('exec-504');
+    expect(err.runId).toBe('run-1');
+    expect(err.executionStatus).toBe('waiting');
+    expect(err.statusReason).toBe('waiting_for_agent_approval');
+    expect(err.pollUrl).toBe('http://cp/api/v1/executions/exec-504');
+    expect(err.errorCode).toBe('sync_wait_timeout');
+  });
+
+  it('execute() leaves the held-call fields undefined on a 403 body without them', async () => {
+    const client = new AgentFieldClient({
+      nodeId: 'node-1',
+      agentFieldUrl: 'http://control-plane.local'
+    });
+    const http = getHttp();
+    const body = { message: 'not allowed' };
+    http.post.mockRejectedValue({ response: { status: 403, data: body } });
+
+    const err: any = await client.execute('agent-test', { q: 1 }).catch((e) => e);
+    expect(err).toMatchObject({
+      message: 'execute agent-test failed (403): not allowed',
+      status: 403,
+      responseData: body
+    });
+    expect(err.executionId).toBeUndefined();
+    expect(err.runId).toBeUndefined();
+    expect(err.executionStatus).toBeUndefined();
+    expect(err.statusReason).toBeUndefined();
+    expect(err.pollUrl).toBeUndefined();
+    expect(err.errorCode).toBeUndefined();
+  });
 });

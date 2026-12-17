@@ -141,9 +141,21 @@ interface RawCompactCapability {
   tags?: string[];
 }
 
-interface ExecutionError extends Error {
+export interface ExecutionError extends Error {
   status: number;
   responseData: unknown;
+  /** Control-plane `execution_id` from a structured error body (e.g. 504 sync_wait_timeout). */
+  executionId?: string;
+  /** Control-plane `run_id`. */
+  runId?: string;
+  /** Control-plane `status` (e.g. "waiting"). */
+  executionStatus?: string;
+  /** Control-plane `status_reason` (e.g. "waiting_for_agent_approval"). */
+  statusReason?: string;
+  /** Control-plane `poll_url` for a held execution. */
+  pollUrl?: string;
+  /** Control-plane `error` code (e.g. "sync_wait_timeout"). */
+  errorCode?: string;
 }
 export class AgentFieldClient {
   private readonly http: AxiosInstance;
@@ -243,14 +255,7 @@ export class AgentFieldClient {
       if (respData) {
         const status = err.response.status;
         const msg = respData.message || respData.error || JSON.stringify(respData);
-        const enriched: ExecutionError = Object.assign(
-          new Error(`execute ${target} failed (${status}): ${msg}`),
-          {
-            status,
-            responseData: respData
-          }
-        );
-        throw enriched;
+        throw this.buildExecutionError(`execute ${target} failed (${status}): ${msg}`, status, respData);
       }
       throw err;
     }
@@ -282,14 +287,7 @@ export class AgentFieldClient {
       if (respData) {
         const status = err.response.status;
         const msg = respData.message || respData.error || JSON.stringify(respData);
-        const enriched: ExecutionError = Object.assign(
-          new Error(`restart execution ${executionId} failed (${status}): ${msg}`),
-          {
-            status,
-            responseData: respData
-          }
-        );
-        throw enriched;
+        throw this.buildExecutionError(`restart execution ${executionId} failed (${status}): ${msg}`, status, respData);
       }
       throw err;
     }
@@ -415,6 +413,28 @@ export class AgentFieldClient {
     throw lastErr;
   }
 
+  /**
+   * Build an ExecutionError from a control-plane error response. Beyond `status` and
+   * `responseData`, copy the held-call fields (execution_id, run_id, status,
+   * status_reason, poll_url, error) onto the error when the body carries them as
+   * strings, so callers of a 504 sync_wait_timeout know where to look.
+   */
+  private buildExecutionError(message: string, status: number, respData: unknown): ExecutionError {
+    const err: ExecutionError = Object.assign(new Error(message), { status, responseData: respData });
+    if (respData !== null && typeof respData === 'object') {
+      const body = respData as Record<string, unknown>;
+      const pick = (key: string): string | undefined =>
+        typeof body[key] === 'string' ? (body[key] as string) : undefined;
+      err.executionId = pick('execution_id');
+      err.runId = pick('run_id');
+      err.executionStatus = pick('status');
+      err.statusReason = pick('status_reason');
+      err.pollUrl = pick('poll_url');
+      err.errorCode = pick('error');
+    }
+    return err;
+  }
+
   /** Build the `X-*` dispatch headers shared by execute / executeAsync. */
   private buildExecuteHeaders(metadata?: ExecuteMetadata): Record<string, string> {
     const headers: Record<string, string> = {};
@@ -472,11 +492,7 @@ export class AgentFieldClient {
       if (respData) {
         const status = err.response.status;
         const msg = respData.message || respData.error || JSON.stringify(respData);
-        const enriched: ExecutionError = Object.assign(
-          new Error(`execute async ${target} failed (${status}): ${msg}`),
-          { status, responseData: respData }
-        );
-        throw enriched;
+        throw this.buildExecutionError(`execute async ${target} failed (${status}): ${msg}`, status, respData);
       }
       throw err;
     }
@@ -570,11 +586,11 @@ export class AgentFieldClient {
             return wrapped as T;
           }
           const detail = snapshot.error || snapshot.statusReason || status;
-          const failure: ExecutionError = Object.assign(
-            new Error(`execution ${executionId} ${status}: ${detail}`),
-            { status: 0, responseData: snapshot.errorDetails ?? snapshot.error }
+          throw this.buildExecutionError(
+            `execution ${executionId} ${status}: ${detail}`,
+            0,
+            snapshot.errorDetails ?? snapshot.error
           );
-          throw failure;
         }
 
         if (opts.timeoutMs != null && activeElapsed() >= opts.timeoutMs) {
