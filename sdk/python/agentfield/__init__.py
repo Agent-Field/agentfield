@@ -199,4 +199,4 @@ __all__ = [
     "reasoner",
 ]
 
-__version__ = "0.1.148-rc.23"
+__version__ = "0.1.148-rc.24"

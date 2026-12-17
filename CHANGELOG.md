@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.24] - 2026-12-17
+
+
+### Other
+
+- Go SDK: a caller waiting on a held child marks itself waiting, errors carry the wait reason, a rejected agent stops (#1320)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (f7207f4)
+
 ## [0.1.148-rc.23] - 2026-12-17
 
 
