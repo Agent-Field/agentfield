@@ -4,9 +4,9 @@ The AgentField control plane orchestrates agent workflows, manages verifiable cr
 
 ## Requirements
 
-- Go 1.23+
-- Node.js 20+ (for the web UI under `web/client`)
-- PostgreSQL 15+
+- Go 1.26+ (see [go.mod](go.mod)), with cgo enabled and a C compiler for local SQLite storage
+- Node.js for the web UI under `web/client` (the commands below were tested with Node.js 24)
+- PostgreSQL 15+ if using PostgreSQL storage
 
 ## Quick Start
 
@@ -15,19 +15,15 @@ The AgentField control plane orchestrates agent workflows, manages verifiable cr
 cd control-plane
 go mod download
 cd web/client
-npm install
+npm ci
 npm run build
 cd ../..
 
-# Run database migrations (requires AGENTFIELD_DATABASE_URL)
-goose -dir ./migrations postgres "$AGENTFIELD_DATABASE_URL" up
-
-# Start the control plane
-AGENTFIELD_DATABASE_URL=postgres://agentfield:agentfield@localhost:5432/agentfield?sslmode=disable \
-go run ./cmd/server
+# Start the control plane with local storage and the built UI
+go run -tags 'embedded sqlite_fts5' ./cmd/agentfield-server
 ```
 
-Visit `http://localhost:8080/ui/` to access the embedded admin UI.
+Visit `http://localhost:8080/ui/` to access the embedded admin UI. To use an existing PostgreSQL database, set `AGENTFIELD_POSTGRES_URL` to its connection string before starting the server.
 
 ## Local Development with Hot-Reload
 
@@ -36,7 +32,7 @@ For development with hot-reload, use the `dev.sh` script. This automatically reb
 ```bash
 cd control-plane
 ./dev.sh            # SQLite mode (default, no dependencies)
-./dev.sh postgres   # PostgreSQL mode (set AGENTFIELD_DATABASE_URL first)
+./dev.sh postgres   # PostgreSQL mode (starts the development database with Docker Compose)
 ```
 
 The server runs at `http://localhost:8080` and will automatically reload when you modify `.go`, `.yaml`, or `.yml` files.
@@ -49,7 +45,7 @@ The server runs at `http://localhost:8080` and will automatically reload when yo
 
 Environment variables override `config/agentfield.yaml`. Common options:
 
-- `AGENTFIELD_DATABASE_URL` – PostgreSQL DSN
+- `AGENTFIELD_POSTGRES_URL` – PostgreSQL DSN
 - `AGENTFIELD_HOST` – bind host for HTTP and admin gRPC (empty by default: all interfaces)
 - `AGENTFIELD_PORT` – HTTP port (`8080` by default)
 - `AGENTFIELD_LOG_LEVEL` – log verbosity (`info`, `debug`, etc.)
@@ -69,8 +65,7 @@ keep their existing port settings (admin defaults to HTTP port + 100).
 cd control-plane/web/client
 npm install
 npm run dev
-# Build production assets embedded in Go binaries
-cd ../..
+# After stopping the dev server, build the assets for embedding from this directory
 npm run build
 ```
 
