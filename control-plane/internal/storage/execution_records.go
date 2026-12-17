@@ -2390,46 +2390,94 @@ func utcTimePtr(t *time.Time) *time.Time {
 	return &u
 }
 
-// ListTerminalExecutionsWithoutReceipts returns up to limit execution IDs that
-// reached a terminal status at or after since and have no execution receipt row
-// (kind = 'execution') in execution_vcs. Backed by idx_executions_receipt_sweep.
-func (ls *LocalStorage) ListTerminalExecutionsWithoutReceipts(ctx context.Context, since time.Time, limit int) ([]string, error) {
+// ReceiptSweepCursor is the keyset position a receipt sweep resumes from: the
+// (COALESCE(completed_at, updated_at), execution_id) of the last row the
+// previous sweep page returned. Rows are ordered newest first, so the next
+// page continues with rows strictly older than this pair.
+type ReceiptSweepCursor struct {
+	// CompletedAt is the parsed completion time, for logging and tests.
+	CompletedAt time.Time
+	// completedAtRaw is the value exactly as the database returned it, bound
+	// back verbatim so the keyset comparison sees the same representation
+	// the ORDER BY sorts on (SQLite stores timestamps as text in whatever
+	// layout the writer used).
+	completedAtRaw interface{}
+	ExecutionID    string
+}
+
+// ListTerminalExecutionsWithoutReceiptsPage returns up to limit execution IDs
+// that reached a terminal status at or after since and have no execution
+// receipt row (kind = 'execution') in execution_vcs, newest first. When
+// cursor is non-nil the page starts strictly after the cursor's
+// (completed_at, execution_id) pair, so a caller that remembers the last row
+// of each page can walk past executions it cannot issue instead of re-reading
+// the newest ones forever. Backed by idx_executions_receipt_sweep, whose
+// columns are (status, COALESCE(completed_at, updated_at), execution_id).
+func (ls *LocalStorage) ListTerminalExecutionsWithoutReceiptsPage(ctx context.Context, since time.Time, limit int, cursor *ReceiptSweepCursor) ([]string, *ReceiptSweepCursor, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if limit <= 0 {
 		limit = 500
 	}
 	query := `
-		SELECT e.execution_id
+		SELECT e.execution_id, COALESCE(e.completed_at, e.updated_at) AS completed_at
 		FROM executions e
 		WHERE e.status IN ('succeeded', 'failed', 'cancelled', 'timeout')
-		  AND COALESCE(e.completed_at, e.updated_at) >= ?
+		  AND COALESCE(e.completed_at, e.updated_at) >= ?`
+	args := []interface{}{since.UTC()}
+	if cursor != nil && cursor.ExecutionID != "" {
+		query += `
+		  AND (COALESCE(e.completed_at, e.updated_at), e.execution_id) < (?, ?)`
+		args = append(args, cursor.completedAtRaw, cursor.ExecutionID)
+	}
+	query += `
 		  AND NOT EXISTS (
 		      SELECT 1
 		      FROM execution_vcs v
 		      WHERE v.execution_id = e.execution_id
 		        AND v.kind = 'execution'
 		  )
-		ORDER BY COALESCE(e.completed_at, e.updated_at) DESC
+		ORDER BY COALESCE(e.completed_at, e.updated_at) DESC, e.execution_id DESC
 		LIMIT ?`
+	args = append(args, limit)
 
-	rows, err := ls.requireSQLDB().QueryContext(ctx, query, since.UTC(), limit)
+	rows, err := ls.requireSQLDB().QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list terminal executions without receipts: %w", err)
+		return nil, nil, fmt.Errorf("list terminal executions without receipts: %w", err)
 	}
 	defer rows.Close()
 
 	var ids []string
+	var last ReceiptSweepCursor
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan execution_id without receipt: %w", err)
+		var completedAtRaw interface{}
+		if err := rows.Scan(&id, &completedAtRaw); err != nil {
+			return nil, nil, fmt.Errorf("scan execution_id without receipt: %w", err)
+		}
+		completedAt, err := parseDBTime(completedAtRaw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse completed_at without receipt: %w", err)
 		}
 		ids = append(ids, id)
+		last = ReceiptSweepCursor{CompletedAt: completedAt, completedAtRaw: completedAtRaw, ExecutionID: id}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate terminal executions without receipts: %w", err)
+		return nil, nil, fmt.Errorf("iterate terminal executions without receipts: %w", err)
 	}
-	return ids, nil
+	if len(ids) == 0 {
+		return ids, nil, nil
+	}
+	return ids, &last, nil
+}
+
+// ListTerminalExecutionsWithoutReceipts returns up to limit execution IDs that
+// reached a terminal status at or after since and have no execution receipt row
+// (kind = 'execution') in execution_vcs, newest first. It is the first page of
+// ListTerminalExecutionsWithoutReceiptsPage; sweeps that need to walk past
+// unissuable executions use the paged form. Backed by idx_executions_receipt_sweep.
+func (ls *LocalStorage) ListTerminalExecutionsWithoutReceipts(ctx context.Context, since time.Time, limit int) ([]string, error) {
+	ids, _, err := ls.ListTerminalExecutionsWithoutReceiptsPage(ctx, since, limit, nil)
+	return ids, err
 }

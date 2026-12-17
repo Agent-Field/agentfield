@@ -1979,7 +1979,16 @@ class Agent(FastAPI):
                     duration_ms=duration_ms,
                 )
                 if vc:
-                    log_info(f"Generated VC {vc.vc_id} for {function_name}")
+                    if vc.vc_id:
+                        log_info(f"Generated VC {vc.vc_id} for {function_name}")
+                    else:
+                        # The run has not ended: the control plane signs and persists
+                        # the receipt when it does, so the id is empty for now.
+                        exec_id = getattr(did_execution_context, "execution_id", "")
+                        log_debug(
+                            f"receipt queued for control-plane issuance for {function_name}"
+                            f" (execution {exec_id})"
+                        )
         except Exception as e:
             log_warn(f"Failed to generate VC for {function_name}: {e}")
 

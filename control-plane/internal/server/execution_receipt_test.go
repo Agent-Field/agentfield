@@ -538,14 +538,17 @@ func TestExecutionReceipt_IssuingFailure_CompletesWarnsAndRetries(t *testing.T) 
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	require.NotEmpty(t, resp.ExecutionID)
 
-	// Wait for the first issuing failure Warn log.
+	// Wait for the first issuing failure. Attempts before the last one log
+	// at Debug (only giving up logs a Warn), so a failure the retry will
+	// overcome must leave no Warn behind.
 	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(logBuf.String(), `"level":"warn"`) {
+	for !strings.Contains(logBuf.String(), `"gave_up":false`) {
 		if time.Now().After(deadline) {
-			t.Fatalf("expected Warn log on receipt signing failure; logs=%s", logBuf.String())
+			t.Fatalf("expected a failure log on receipt signing failure; logs=%s", logBuf.String())
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	require.NotContains(t, logBuf.String(), `"level":"warn"`, "a retryable issuing failure must log at Debug, not Warn")
 
 	// Restore the signing registry so the bounded retry succeeds and issues the receipt.
 	require.NoError(t, srv.didRegistry.StoreRegistry(origReg))

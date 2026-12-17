@@ -794,14 +794,18 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 		state.assertConsumed(t)
 	})
 
-	// 2. Postgres cold path: index missing, no duplicates -> drops legacy/invalid indexes and creates unique index.
+	// 2. Postgres cold path: index missing, no duplicates -> takes the advisory
+	// lock in a transaction, re-checks the catalog, drops legacy/invalid indexes
+	// and creates the unique index.
 	t.Run("postgres unique index cold build and error branches", func(t *testing.T) {
 		state := &scriptedSQLState{
 			queries: []scriptedQueryResponse{
 				{columns: []string{"exists"}, rows: [][]driver.Value{{false}}},
+				{columns: []string{"exists"}, rows: [][]driver.Value{{false}}},
 				{columns: []string{"execution_id"}, rows: nil},
 			},
 			execs: []scriptedExecResponse{
+				{result: driver.RowsAffected(0)}, // pg_advisory_xact_lock
 				{result: driver.RowsAffected(0)},
 				{result: driver.RowsAffected(0)},
 				{result: driver.RowsAffected(0)},
@@ -832,9 +836,13 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 		dropErrState := &scriptedSQLState{
 			queries: []scriptedQueryResponse{
 				{columns: []string{"exists"}, rows: [][]driver.Value{{false}}},
+				{columns: []string{"exists"}, rows: [][]driver.Value{{false}}},
 				{columns: []string{"execution_id"}, rows: nil},
 			},
-			execs: []scriptedExecResponse{{err: errors.New("drop legacy fail")}},
+			execs: []scriptedExecResponse{
+				{result: driver.RowsAffected(0)}, // pg_advisory_xact_lock
+				{err: errors.New("drop legacy fail")},
+			},
 		}
 		dropErrLS := &LocalStorage{db: newSQLDatabase(openScriptedSQLDB(t, dropErrState), "postgres"), mode: "postgres"}
 		require.Error(t, dropErrLS.ensureExecutionVCUniqueIndex(ctx))
@@ -842,9 +850,11 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 		dropInvalidErrState := &scriptedSQLState{
 			queries: []scriptedQueryResponse{
 				{columns: []string{"exists"}, rows: [][]driver.Value{{false}}},
+				{columns: []string{"exists"}, rows: [][]driver.Value{{false}}},
 				{columns: []string{"execution_id"}, rows: nil},
 			},
 			execs: []scriptedExecResponse{
+				{result: driver.RowsAffected(0)}, // pg_advisory_xact_lock
 				{result: driver.RowsAffected(0)},
 				{err: errors.New("drop invalid fail")},
 			},
@@ -855,9 +865,11 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 		createErrState := &scriptedSQLState{
 			queries: []scriptedQueryResponse{
 				{columns: []string{"exists"}, rows: [][]driver.Value{{false}}},
+				{columns: []string{"exists"}, rows: [][]driver.Value{{false}}},
 				{columns: []string{"execution_id"}, rows: nil},
 			},
 			execs: []scriptedExecResponse{
+				{result: driver.RowsAffected(0)}, // pg_advisory_xact_lock
 				{result: driver.RowsAffected(0)},
 				{result: driver.RowsAffected(0)},
 				{err: errors.New("create index fail")},
@@ -895,7 +907,7 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 			},
 		}
 		ls := &LocalStorage{db: newSQLDatabase(openScriptedSQLDB(t, singleState), "postgres"), mode: "postgres"}
-		marked, err := ls.markLegacyDuplicateExecutionReceipts(ctx, []string{"exec-1"})
+		marked, err := ls.markLegacyDuplicateExecutionReceipts(ctx, ls.db, []string{"exec-1"})
 		require.NoError(t, err)
 		require.Equal(t, 0, marked)
 
@@ -904,7 +916,7 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 			queries: []scriptedQueryResponse{{err: errors.New("load fail")}},
 		}
 		qErrLS := &LocalStorage{db: newSQLDatabase(openScriptedSQLDB(t, qErrState), "postgres"), mode: "postgres"}
-		_, err = qErrLS.markLegacyDuplicateExecutionReceipts(ctx, []string{"exec-1"})
+		_, err = qErrLS.markLegacyDuplicateExecutionReceipts(ctx, qErrLS.db, []string{"exec-1"})
 		require.Error(t, err)
 
 		// BeginTx error
@@ -915,7 +927,7 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 			begin: []error{errors.New("begin fail")},
 		}
 		beginErrLS := &LocalStorage{db: newSQLDatabase(openScriptedSQLDB(t, beginErrState), "postgres"), mode: "postgres"}
-		_, err = beginErrLS.markLegacyDuplicateExecutionReceipts(ctx, []string{"exec-1"})
+		_, err = beginErrLS.markLegacyDuplicateExecutionReceipts(ctx, beginErrLS.db, []string{"exec-1"})
 		require.Error(t, err)
 
 		// Update Exec error
@@ -926,7 +938,7 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 			execs: []scriptedExecResponse{{err: errors.New("update fail")}},
 		}
 		updErrLS := &LocalStorage{db: newSQLDatabase(openScriptedSQLDB(t, updErrState), "postgres"), mode: "postgres"}
-		_, err = updErrLS.markLegacyDuplicateExecutionReceipts(ctx, []string{"exec-1"})
+		_, err = updErrLS.markLegacyDuplicateExecutionReceipts(ctx, updErrLS.db, []string{"exec-1"})
 		require.Error(t, err)
 
 		// Commit error
@@ -938,7 +950,7 @@ func TestExecutionReceipt_PostgresModeHelpersAndEdgePaths(t *testing.T) {
 			commit: []error{errors.New("commit fail")},
 		}
 		commitErrLS := &LocalStorage{db: newSQLDatabase(openScriptedSQLDB(t, commitErrState), "postgres"), mode: "postgres"}
-		_, err = commitErrLS.markLegacyDuplicateExecutionReceipts(ctx, []string{"exec-1"})
+		_, err = commitErrLS.markLegacyDuplicateExecutionReceipts(ctx, commitErrLS.db, []string{"exec-1"})
 		require.Error(t, err)
 	})
 

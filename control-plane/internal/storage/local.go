@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"reflect"
 	"regexp"
 	"slices"
@@ -6341,10 +6342,10 @@ const executionVCReceiptUniqueIndexName = "idx_execution_vcs_execution_receipt_u
 
 // executionVCUniqueIndexExists performs a catalog-only check for the partial
 // unique index on execution receipts so steady-state boots never scan execution_vcs.
-func (ls *LocalStorage) executionVCUniqueIndexExists(ctx context.Context) (bool, error) {
+func (ls *LocalStorage) executionVCUniqueIndexExists(ctx context.Context, run executionVCStmtRunner) (bool, error) {
 	if ls.mode == "postgres" {
 		var exists bool
-		err := ls.db.QueryRowContext(ctx, `
+		err := run.QueryRowContext(ctx, `
 			SELECT EXISTS (
 				SELECT 1
 				FROM pg_index i
@@ -6360,7 +6361,7 @@ func (ls *LocalStorage) executionVCUniqueIndexExists(ctx context.Context) (bool,
 	}
 
 	var count int
-	err := ls.db.QueryRowContext(ctx,
+	err := run.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`,
 		executionVCReceiptUniqueIndexName,
 	).Scan(&count)
@@ -6368,6 +6369,23 @@ func (ls *LocalStorage) executionVCUniqueIndexExists(ctx context.Context) (bool,
 		return false, fmt.Errorf("check sqlite execution_vcs unique index: %w", err)
 	}
 	return count > 0, nil
+}
+
+// executionVCUniqueIndexLockKey derives the fixed Postgres advisory-lock key that
+// serializes the cold execution-receipt unique index build across replicas.
+func executionVCUniqueIndexLockKey() int64 {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte("agentfield:execution-vc-unique-index"))
+	return int64(hash.Sum64())
+}
+
+// executionVCStmtRunner is the statement surface the cold unique-index path
+// needs, satisfied by both the pool (SQLite, as before) and a transaction
+// (Postgres, so the advisory lock spans the whole path on one connection).
+type executionVCStmtRunner interface {
+	ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row
 }
 
 // ensureExecutionVCUniqueIndex enforces at most one new execution receipt per
@@ -6379,8 +6397,15 @@ func (ls *LocalStorage) executionVCUniqueIndexExists(ctx context.Context) (bool,
 // and all rows after the earliest per execution_id are marked legacy_duplicate
 // so the partial unique index covers the earliest row and all future receipts
 // while leaving trigger-event credentials unrestricted.
+//
+// On Postgres the whole cold path runs inside one transaction that first takes
+// a transaction-scoped advisory lock with a fixed key, so replicas booting at
+// the same time against one database cannot deadlock in the marking batch or
+// collide on CREATE UNIQUE INDEX. After the lock is held the catalog check runs
+// again: the first replica builds the index and every other one finds it
+// already built and does nothing. SQLite is unchanged.
 func (ls *LocalStorage) ensureExecutionVCUniqueIndex(ctx context.Context) error {
-	exists, err := ls.executionVCUniqueIndexExists(ctx)
+	exists, err := ls.executionVCUniqueIndexExists(ctx, ls.db)
 	if err != nil {
 		return err
 	}
@@ -6388,12 +6413,50 @@ func (ls *LocalStorage) ensureExecutionVCUniqueIndex(ctx context.Context) error 
 		return nil
 	}
 
-	dupExecIDs, err := ls.findDuplicateExecutionReceiptIDs(ctx)
+	if ls.mode == "postgres" {
+		tx, err := ls.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin execution_vcs unique index build tx: %w", err)
+		}
+		defer rollbackTx(tx, "ensureExecutionVCUniqueIndex")
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?)", executionVCUniqueIndexLockKey()); err != nil {
+			return fmt.Errorf("lock execution_vcs unique index build: %w", err)
+		}
+		// Another replica may have built the index while this one waited.
+		exists, err = ls.executionVCUniqueIndexExists(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+		if err := ls.buildExecutionVCUniqueIndex(ctx, tx); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit execution_vcs unique index build tx: %w", err)
+		}
+		return nil
+	}
+
+	return ls.buildExecutionVCUniqueIndex(ctx, ls.db)
+}
+
+// buildExecutionVCUniqueIndex marks legacy duplicate receipts and creates the
+// partial unique index on the given runner. On Postgres the caller runs it on
+// the transaction that holds the advisory lock.
+func (ls *LocalStorage) buildExecutionVCUniqueIndex(ctx context.Context, run executionVCStmtRunner) error {
+	mode := ls.mode
+	if tx, ok := run.(*sqlTx); ok {
+		mode = tx.mode
+	}
+
+	dupExecIDs, err := findDuplicateExecutionReceiptIDs(ctx, run)
 	if err != nil {
 		return err
 	}
 	if len(dupExecIDs) > 0 {
-		marked, err := ls.markLegacyDuplicateExecutionReceipts(ctx, dupExecIDs)
+		marked, err := ls.markLegacyDuplicateExecutionReceipts(ctx, run, dupExecIDs)
 		if err != nil {
 			return err
 		}
@@ -6405,24 +6468,24 @@ func (ls *LocalStorage) ensureExecutionVCUniqueIndex(ctx context.Context) error 
 
 	// Drop the legacy round-1 index name (which also covered trigger_event rows)
 	// and any invalid partial build before creating the scoped partial unique index.
-	if _, err := ls.db.ExecContext(ctx, `DROP INDEX IF EXISTS idx_execution_vcs_execution_id_kind`); err != nil {
+	if _, err := run.ExecContext(ctx, `DROP INDEX IF EXISTS idx_execution_vcs_execution_id_kind`); err != nil {
 		return fmt.Errorf("drop legacy execution_vcs unique index: %w", err)
 	}
-	if ls.mode == "postgres" {
-		if _, err := ls.db.ExecContext(ctx, `DROP INDEX IF EXISTS `+executionVCReceiptUniqueIndexName); err != nil {
+	if mode == "postgres" {
+		if _, err := run.ExecContext(ctx, `DROP INDEX IF EXISTS `+executionVCReceiptUniqueIndexName); err != nil {
 			return fmt.Errorf("drop invalid execution_vcs unique index: %w", err)
 		}
 	}
 
 	indexSQL := `CREATE UNIQUE INDEX IF NOT EXISTS ` + executionVCReceiptUniqueIndexName + ` ON execution_vcs(execution_id) WHERE execution_id <> '' AND kind = 'execution' AND legacy_duplicate = FALSE`
-	if _, err := ls.db.ExecContext(ctx, indexSQL); err != nil {
+	if _, err := run.ExecContext(ctx, indexSQL); err != nil {
 		return fmt.Errorf("create execution_vcs unique execution_id index: %w", err)
 	}
 	return nil
 }
 
-func (ls *LocalStorage) findDuplicateExecutionReceiptIDs(ctx context.Context) ([]string, error) {
-	rows, err := ls.db.QueryContext(ctx, `
+func findDuplicateExecutionReceiptIDs(ctx context.Context, run executionVCStmtRunner) ([]string, error) {
+	rows, err := run.QueryContext(ctx, `
 		SELECT execution_id
 		FROM execution_vcs
 		WHERE execution_id <> '' AND kind = 'execution' AND legacy_duplicate = FALSE
@@ -6447,7 +6510,7 @@ func (ls *LocalStorage) findDuplicateExecutionReceiptIDs(ctx context.Context) ([
 	return dupIDs, nil
 }
 
-func (ls *LocalStorage) markLegacyDuplicateExecutionReceipts(ctx context.Context, dupExecIDs []string) (int, error) {
+func (ls *LocalStorage) markLegacyDuplicateExecutionReceipts(ctx context.Context, run executionVCStmtRunner, dupExecIDs []string) (int, error) {
 	const chunkSize = 500
 	var toMark []string
 
@@ -6471,7 +6534,7 @@ func (ls *LocalStorage) markLegacyDuplicateExecutionReceipts(ctx context.Context
 			  AND kind = 'execution'
 			  AND legacy_duplicate = FALSE
 			ORDER BY execution_id ASC, created_at ASC, vc_id ASC`, strings.Join(placeholders, ","))
-		rows, err := ls.db.QueryContext(ctx, query, args...)
+		rows, err := run.QueryContext(ctx, query, args...)
 		if err != nil {
 			return 0, fmt.Errorf("load duplicate execution_vcs rows: %w", err)
 		}
@@ -6500,11 +6563,18 @@ func (ls *LocalStorage) markLegacyDuplicateExecutionReceipts(ctx context.Context
 		return 0, nil
 	}
 
-	tx, err := ls.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin mark legacy duplicate execution_vcs tx: %w", err)
+	// On Postgres the caller already holds the advisory-lock transaction; the
+	// marking then commits together with the index build. Otherwise (SQLite,
+	// and direct callers) the marking owns and commits its own transaction.
+	tx, callerTx := run.(*sqlTx)
+	if !callerTx {
+		begun, err := ls.db.BeginTx(ctx, nil)
+		if err != nil {
+			return 0, fmt.Errorf("begin mark legacy duplicate execution_vcs tx: %w", err)
+		}
+		tx = begun
+		defer rollbackTx(tx, "markLegacyDuplicateExecutionReceipts")
 	}
-	defer rollbackTx(tx, "markLegacyDuplicateExecutionReceipts")
 
 	for start := 0; start < len(toMark); start += chunkSize {
 		end := start + chunkSize
@@ -6527,8 +6597,10 @@ func (ls *LocalStorage) markLegacyDuplicateExecutionReceipts(ctx context.Context
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit mark legacy duplicate execution_vcs tx: %w", err)
+	if !callerTx {
+		if err := tx.Commit(); err != nil {
+			return 0, fmt.Errorf("commit mark legacy duplicate execution_vcs tx: %w", err)
+		}
 	}
 	return len(toMark), nil
 }

@@ -146,7 +146,9 @@ func (s *VCStorage) GetExecutionVCByExecutionID(executionID string) (*types.Exec
 
 // GetExecutionReceiptByExecutionID fetches an existing execution receipt
 // (kind == "" or kind == "execution") for executionID, returning (nil, nil)
-// when none has been persisted yet.
+// when none has been persisted yet. Rows flagged legacy_duplicate never hold
+// the receipt unique index slot and are skipped: the lookup must return the
+// indexed row even when a marked duplicate is the newer row.
 func (s *VCStorage) GetExecutionReceiptByExecutionID(executionID string) (*types.ExecutionVC, error) {
 	return s.GetExecutionReceiptByExecutionIDWithContext(context.Background(), executionID)
 }
@@ -161,13 +163,22 @@ func (s *VCStorage) GetExecutionReceiptByExecutionIDWithContext(ctx context.Cont
 		ctx = context.Background()
 	}
 	filters := types.VCFilters{ExecutionID: &executionID}
-	vcs, err := s.loadExecutionVCsFromDatabaseWithFiltersContext(ctx, filters)
+	vcInfos, err := s.storageProvider.ListExecutionVCs(ctx, filters)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to list execution VCs from database: %w", err)
 	}
-	for i := range vcs {
-		if vcs[i].Kind == "" || vcs[i].Kind == types.ExecutionVCKindExecution {
-			return &vcs[i], nil
+	for i := range vcInfos {
+		info := vcInfos[i]
+		if info == nil || info.LegacyDuplicate {
+			continue
+		}
+		if info.Kind == "" || info.Kind == types.ExecutionVCKindExecution {
+			vc, err := s.convertVCInfoToExecutionVC(info)
+			if err != nil {
+				logger.Logger.Warn().Err(err).Str("vc_id", info.VCID).Msg("failed to convert execution VC info")
+				continue
+			}
+			return vc, nil
 		}
 	}
 	return nil, nil
