@@ -23,6 +23,7 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
+	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/utils"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
@@ -41,6 +42,9 @@ func readExecutionHeaders(ctx *gin.Context) executionHeaders {
 	replayMode := strings.TrimSpace(ctx.GetHeader("X-AgentField-Replay-Mode"))
 	runOwner := strings.TrimSpace(ctx.GetHeader(RunOwnerHeader))
 	runOwnerProof := strings.TrimSpace(ctx.GetHeader(RunOwnerProofHeader))
+	pendingApprovalHeader := strings.TrimSpace(ctx.GetHeader("X-AgentField-Pending-Approval"))
+	executionIDHeader := strings.TrimSpace(ctx.GetHeader("X-Execution-ID"))
+	workflowIDHeader := strings.TrimSpace(ctx.GetHeader("X-Workflow-ID"))
 
 	var parentPtr *string
 	if parent != "" {
@@ -67,6 +71,11 @@ func readExecutionHeaders(ctx *gin.Context) executionHeaders {
 		runOwner:                runOwner,
 		runOwnerProof:           runOwnerProof,
 		replayMode:              replayMode,
+		pendingApprovalHeader:   pendingApprovalHeader,
+		executionIDHeader:       executionIDHeader,
+		workflowIDHeader:        workflowIDHeader,
+		deferredPermissionCheck: middleware.IsTargetPendingApproval(ctx),
+		deferredAccessEvaluator: middleware.GetDeferredAccessEvaluator(ctx),
 	}
 }
 
@@ -435,6 +444,7 @@ func (c *executionController) buildWorkflowExecutionRecord(ctx context.Context, 
 		WorkflowDepth:       depth,
 		ReasonerID:          exec.ReasonerID,
 		Status:              string(exec.Status),
+		StatusReason:        exec.StatusReason,
 		WorkflowName:        &workflowName,
 		StartedAt:           startTime,
 		CreatedAt:           startTime,
@@ -733,6 +743,15 @@ func httpStatusForFailedExecution(exec *types.Execution) int {
 			if code, err := strconv.Atoi(codeStr); err == nil && code >= 400 && code < 500 {
 				return code
 			}
+		}
+		// Map approval-hold, authorization, and known server-side failure reasons.
+		switch reason {
+		case types.ExecutionReasonAgentApprovalRejected, "access_denied", "no_policy_matched", "agent_suspended":
+			return http.StatusForbidden
+		case types.ExecutionReasonAgentRemoved:
+			return http.StatusNotFound
+		case types.ExecutionReasonAgentApprovalTimeout:
+			return http.StatusGatewayTimeout
 		}
 		// Map known server-side categories.
 		switch ErrorCategory(reason) {

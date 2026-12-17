@@ -446,4 +446,22 @@ describe("StepDetail", () => {
     expect(inputIdx).toBeLessThan(provenanceIdx);
     expect(outputIdx).toBeLessThan(provenanceIdx);
   });
+
+  it("renders Agent Tag Approval Required card instead of HITL approval when waiting_for_agent_approval", () => {
+    state.useStepDetail.mockReturnValue({
+      data: buildExecution({
+        status: "waiting",
+        status_reason: "waiting_for_agent_approval",
+        agent_node_id: "pending-agent-9",
+      }),
+      isLoading: false,
+    });
+
+    render(<StepDetail executionId="exec-1" />);
+
+    expect(screen.getByText("Agent Tag Approval Required")).toBeInTheDocument();
+    expect(screen.getByText("pending-agent-9")).toBeInTheDocument();
+    expect(screen.getByText("Review in Access →")).toHaveAttribute("href", "/access");
+    expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();
+  });
 });

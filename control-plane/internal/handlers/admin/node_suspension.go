@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,12 +18,18 @@ import (
 
 // NodeSuspensionHandlers handles admin node suspend, resume, and list HTTP requests.
 type NodeSuspensionHandlers struct {
-	storage storage.StorageProvider
+	storage   storage.StorageProvider
+	onSuspend func(ctx context.Context, nodeID, reason string)
 }
 
 // NewNodeSuspensionHandlers creates a new node suspension admin handlers instance.
 func NewNodeSuspensionHandlers(storage storage.StorageProvider) *NodeSuspensionHandlers {
 	return &NodeSuspensionHandlers{storage: storage}
+}
+
+// SetOnSuspendCallback registers a callback invoked when a node is suspended.
+func (h *NodeSuspensionHandlers) SetOnSuspendCallback(fn func(ctx context.Context, nodeID, reason string)) {
+	h.onSuspend = fn
 }
 
 type suspendNodeRequest struct {
@@ -85,6 +92,9 @@ func (h *NodeSuspensionHandlers) SuspendNode(c *gin.Context) {
 
 	if created {
 		events.PublishNodeSuspended(suspended.NodeID, suspended.Reason, suspended.Actor)
+	}
+	if h.onSuspend != nil {
+		h.onSuspend(c.Request.Context(), suspended.NodeID, suspended.Reason)
 	}
 
 	c.JSON(http.StatusOK, suspendNodeResponse{

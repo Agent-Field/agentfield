@@ -775,6 +775,14 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			tagApprovalService.IssueAutoApprovedTagsVC(ctx, newNode.ID, tagApprovalResult.AutoApproved)
 		}
 
+		// If the agent was previously pending_approval and re-registration auto-approved it,
+		// release any calls held waiting for its approval.
+		if existingNode != nil && existingNode.LifecycleStatus == types.AgentStatusPendingApproval && newNode.LifecycleStatus != types.AgentStatusPendingApproval {
+			if holdMgr := GetApprovalHoldManager(); holdMgr != nil {
+				holdMgr.NotifyApproved(newNode.ID)
+			}
+		}
+
 		// Note: Node registration events are now handled by the health monitor
 		// The health monitor will detect the new node and emit appropriate events
 

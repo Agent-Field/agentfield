@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.21] - 2026-12-17
+
+
+### Other
+
+- GetAgent returns the most recently registered version when an agent has no unversioned row (#1317)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (38da112)
+
+## [0.1.148-rc.20] - 2026-12-17
+
+
+### Other
+
+- Hold calls to agents waiting for tag approval and run them once approved (#1314)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (1f6d0ca)
+
 ## [0.1.148-rc.19] - 2026-12-17
 
 

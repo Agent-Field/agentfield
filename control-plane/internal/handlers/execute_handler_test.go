@@ -386,6 +386,10 @@ func TestExecuteAsyncHandler_InvalidJSON(t *testing.T) {
 func TestExecuteHandler_PendingApprovalAgent(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	prevCfg := GetPendingApprovalConfig()
+	SetPendingApprovalConfig(config.AuthorizationConfig{PendingApprovalPolicy: "reject"})
+	t.Cleanup(func() { SetPendingApprovalConfig(prevCfg) })
+
 	agent := &types.AgentNode{
 		ID:              "node-1",
 		BaseURL:         "http://agent.example",

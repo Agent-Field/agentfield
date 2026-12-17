@@ -409,7 +409,7 @@ func TestMCP_ExecuteReasonerAlreadyStoppedPoolReturnsShutdownWithoutPersistence(
 	store := newMCPTestStore(mcpActiveAgent())
 	server := &mcpServer{store: store, payloads: services.NewFilePayloadStore(t.TempDir()), timeout: time.Second}
 
-	_, _, err := server.startAsyncRun(context.Background(), "planner.plan", map[string]interface{}{"goal": "ship"}, executionHeaders{}, "", "")
+	_, _, _, _, err := server.startAsyncRun(context.Background(), "planner.plan", map[string]interface{}{"goal": "ship"}, executionHeaders{}, "", "")
 	var admissionErr *executionPreconditionError
 	require.ErrorAs(t, err, &admissionErr)
 	require.Equal(t, ErrorCategoryControlPlaneShutdown, admissionErr.category)
@@ -428,7 +428,7 @@ func TestMCP_ExecuteReasonerPersistencePanicReleasesSlot(t *testing.T) {
 	server := &mcpServer{store: store, payloads: services.NewFilePayloadStore(t.TempDir()), timeout: time.Second}
 
 	require.Panics(t, func() {
-		_, _, _ = server.startAsyncRun(context.Background(), "planner.plan", map[string]interface{}{"goal": "ship"}, executionHeaders{}, "", "")
+		_, _, _, _, _ = server.startAsyncRun(context.Background(), "planner.plan", map[string]interface{}{"goal": "ship"}, executionHeaders{}, "", "")
 	})
 	require.Zero(t, concurrencyLimiter.GetRunningCount("planner"))
 }
@@ -441,7 +441,7 @@ func TestMCP_ExecuteReasonerPoolStoppedTerminatesPersistedRowsWithCancelledReque
 	store := &stopPoolOnCreateMCPStore{mcpTestStore: base, pool: pool, cancel: cancel}
 	server := &mcpServer{store: store, payloads: services.NewFilePayloadStore(t.TempDir()), timeout: time.Second}
 
-	_, _, err := server.startAsyncRun(reqCtx, "planner.plan", map[string]interface{}{"goal": "ship"}, executionHeaders{}, "", "")
+	_, _, _, _, err := server.startAsyncRun(reqCtx, "planner.plan", map[string]interface{}{"goal": "ship"}, executionHeaders{}, "", "")
 	require.Error(t, err)
 	var admissionErr *executionPreconditionError
 	require.ErrorAs(t, err, &admissionErr)
@@ -501,7 +501,7 @@ func TestMCP_ExecuteReasonerPoolStoppedExercisesPersistenceFailure(t *testing.T)
 	store := &stopPoolOnCreateMCPStore{mcpTestStore: base, pool: pool, updateErr: errors.New("update failed")}
 	server := &mcpServer{store: store, payloads: services.NewFilePayloadStore(t.TempDir()), timeout: time.Second}
 
-	_, _, err := server.startAsyncRun(context.Background(), "planner.plan", map[string]interface{}{"goal": "ship"}, executionHeaders{}, "", "")
+	_, _, _, _, err := server.startAsyncRun(context.Background(), "planner.plan", map[string]interface{}{"goal": "ship"}, executionHeaders{}, "", "")
 	require.Error(t, err)
 	var admissionErr *executionPreconditionError
 	require.ErrorAs(t, err, &admissionErr)
@@ -512,10 +512,10 @@ func TestMCP_ExecuteReasonerPoolStoppedExercisesPersistenceFailure(t *testing.T)
 func TestMCP_ExecuteReasonerAuthorizesAndBindsRunToVerifiedCaller(t *testing.T) {
 	store := newMCPTestStore(mcpActiveAgent())
 	var gotCaller, gotTarget string
-	router := newMCPTestRouterWithCaller(t, store, func(_ context.Context, callerDID, target string, input map[string]interface{}) (string, error) {
+	router := newMCPTestRouterWithCaller(t, store, func(_ context.Context, callerDID, target string, input map[string]interface{}) (string, *services.AccessEvaluator, bool, error) {
 		gotCaller, gotTarget = callerDID, target
 		require.Equal(t, map[string]interface{}{"goal": "ship"}, input)
-		return "did:web:example.com:agents:planner", nil
+		return "did:web:example.com:agents:planner", nil, false, nil
 	}, "did:web:example.com:agents:caller")
 
 	payload, isErr := mcpCallTool(t, router, "execute_reasoner", map[string]interface{}{

@@ -233,6 +233,9 @@ func TestSessionToolsPermissionParity(t *testing.T) {
 			cfg := sessionToolConfig()
 			cfg.Features.DID.Authorization.Enabled = true
 			cfg.Features.DID.Authorization.DefaultDeny = tc.defaultDeny
+			if tc.pending {
+				cfg.Features.DID.Authorization.PendingApprovalPolicy = "reject"
+			}
 			f := newSessionToolFixture(t, cfg)
 			if tc.action != "" {
 				policy := &types.AccessPolicyRequest{Name: "echo-policy", TargetTags: []string{"session-target"}, AllowFunctions: []string{"echo"}, Action: tc.action}
@@ -265,6 +268,32 @@ func TestSessionToolsPermissionParity(t *testing.T) {
 			require.Empty(t, f.calls)
 		})
 	}
+}
+
+func TestSessionToolsPermissionParity_PendingApprovalWaitDefault(t *testing.T) {
+	cfg := sessionToolConfig()
+	cfg.Features.DID.Authorization.Enabled = true
+	// Default policy (empty) must be "wait" and hold both direct async execute and session tool execute.
+	f := newSessionToolFixture(t, cfg)
+
+	policy := &types.AccessPolicyRequest{Name: "echo-allow", TargetTags: []string{"session-target"}, AllowFunctions: []string{"echo"}, Action: "allow"}
+	_, err := f.server.accessPolicyService.AddPolicy(context.Background(), policy)
+	require.NoError(t, err)
+
+	node, err := f.server.storage.GetAgent(context.Background(), "session-node")
+	require.NoError(t, err)
+	require.NoError(t, f.server.storage.UpdateAgentLifecycleStatus(context.Background(), node.ID, types.AgentStatusPendingApproval))
+
+	for _, path := range []string{"/api/v1/execute/async/session-node.echo", "/api/v1/session-instances/sess/tools/echo"} {
+		rec := f.request(t, path, `{"target":"session-node.echo","input":{"limit":5}}`, "", nil)
+		require.Equal(t, 202, rec.Code, rec.Body.String())
+		require.Equal(t, "true", rec.Header().Get("X-AgentField-Pending-Approval"))
+		var body map[string]interface{}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.Equal(t, types.ExecutionStatusWaiting, body["status"])
+		require.Equal(t, types.ExecutionReasonWaitingForAgentApproval, body["status_reason"])
+	}
+	require.Empty(t, f.calls, "pending agent must not be called while awaiting tag approval")
 }
 
 // C6: the original API key middleware runs once; Bearer API keys survive when

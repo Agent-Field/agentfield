@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/config"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 	"github.com/gin-gonic/gin"
@@ -277,6 +278,10 @@ func TestPrepareExecution_AdditionalCoverage(t *testing.T) {
 	})
 
 	t.Run("blocks calls to pending_approval agent with 503 (TC-034)", func(t *testing.T) {
+		prevCfg := GetPendingApprovalConfig()
+		SetPendingApprovalConfig(config.AuthorizationConfig{PendingApprovalPolicy: "reject"})
+		t.Cleanup(func() { SetPendingApprovalConfig(prevCfg) })
+
 		pendingAgent := &types.AgentNode{
 			ID:              "node-revoked",
 			BaseURL:         "https://agent.example.com",

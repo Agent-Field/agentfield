@@ -246,6 +246,23 @@ func (c *executionController) startRestart(ctx context.Context, sourceExec *type
 		}
 	}
 	c.persistRestartRunMetadataWithOptions(ctx, plan, sourceExec, restartExec, opts, kind)
+	if plan.heldForApproval {
+		c.persistRestartForwardPointers(ctx, sourceExec, restartExec, plan.exec)
+		createdAt := plan.exec.CreatedAt.UTC().Format(time.RFC3339)
+		var replayBefore *string
+		if headers.replayBeforeExecutionID != "" {
+			replayBefore = &headers.replayBeforeExecutionID
+		}
+		return &restartExecutionResponse{
+			ExecutionID: plan.exec.ExecutionID, RunID: plan.exec.RunID, WorkflowID: plan.exec.RunID,
+			Status: string(types.ExecutionStatusWaiting), Target: target, Type: plan.targetType,
+			CreatedAt:         createdAt,
+			SourceExecutionID: sourceExec.ExecutionID, SourceRunID: sourceExec.RunID,
+			RestartedExecutionID: restartExec.ExecutionID, ReplayBeforeExecutionID: replayBefore,
+			ReplayMode: headers.replayMode, Scope: opts.Scope, Kind: kind,
+			WebhookRegistered: plan.webhookRegistered, WebhookError: plan.webhookError,
+		}, nil
+	}
 	c.publishExecutionStartedEvent(plan)
 
 	job := asyncExecutionJob{controller: c, plan: *plan}

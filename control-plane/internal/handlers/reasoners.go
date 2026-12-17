@@ -12,9 +12,11 @@ import (
 	"time" // Added for time.Now()
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
+	"github.com/Agent-Field/agentfield/control-plane/internal/config"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
 	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/internal/utils" // Added for ID generation
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"      // Added for new types
@@ -244,6 +246,32 @@ func ExecuteReasonerHandler(storageProvider storage.StorageProvider) gin.Handler
 		}
 		if suspErr := checkCallerSuspension(ctx, storageProvider, middleware.GetVerifiedCallerDID(c), parentExecPtr, req.Context); suspErr != nil {
 			writeExecutionError(c, suspErr)
+			return
+		}
+
+		// In wait mode, hold calls targeting pending_approval agents before health checks
+		// (pending agents do not heartbeat). In reject mode, preserve the exact pre-existing
+		// check order: HealthStatusInactive, AgentStatusOffline, then AgentStatusPendingApproval.
+		headers := readExecutionHeaders(c)
+		if targetNode.LifecycleStatus == types.AgentStatusPendingApproval && shouldHoldPendingApproval(headers) {
+			// Verify reasoner exists before holding.
+			reasonerExists := false
+			for _, reasoner := range targetNode.Reasoners {
+				if reasoner.ID == reasonerName {
+					reasonerExists = true
+					break
+				}
+			}
+			if !reasonerExists {
+				c.JSON(http.StatusNotFound, gin.H{
+					"error": fmt.Sprintf("reasoner '%s' not found on node '%s'", reasonerName, nodeID),
+				})
+				return
+			}
+			handleLegacyPendingApprovalHold(c, storageProvider, reasonerID, ExecuteRequest{
+				Input:   req.Input,
+				Context: req.Context,
+			}, headers, types.PendingApprovalCallKindLegacyReasoner)
 			return
 		}
 
@@ -692,6 +720,31 @@ func ExecuteSkillHandler(storageProvider storage.StorageProvider) gin.HandlerFun
 			return
 		}
 
+		// In wait mode, hold calls targeting pending_approval agents before health checks
+		// (pending agents do not heartbeat). In reject mode, preserve the exact pre-existing
+		// check order: HealthStatusInactive, AgentStatusOffline, then AgentStatusPendingApproval.
+		headers := readExecutionHeaders(c)
+		if targetNode.LifecycleStatus == types.AgentStatusPendingApproval && shouldHoldPendingApproval(headers) {
+			skillExists := false
+			for _, skill := range targetNode.Skills {
+				if skill.ID == skillName {
+					skillExists = true
+					break
+				}
+			}
+			if !skillExists {
+				c.JSON(http.StatusNotFound, gin.H{
+					"error": fmt.Sprintf("skill '%s' not found on node '%s'", skillName, nodeID),
+				})
+				return
+			}
+			handleLegacyPendingApprovalHold(c, storageProvider, skillID, ExecuteRequest{
+				Input:   req.Input,
+				Context: req.Context,
+			}, headers, types.PendingApprovalCallKindLegacySkill)
+			return
+		}
+
 		// Block agents that are known to be unreachable.
 		if targetNode.HealthStatus == types.HealthStatusInactive {
 			c.JSON(http.StatusServiceUnavailable, gin.H{
@@ -975,4 +1028,98 @@ func ExecuteSkillHandler(storageProvider storage.StorageProvider) gin.HandlerFun
 			Timestamp: endTime.Format(time.RFC3339),
 		})
 	}
+}
+
+func handleLegacyPendingApprovalHold(
+	c *gin.Context,
+	storageProvider storage.StorageProvider,
+	target string,
+	req ExecuteRequest,
+	headers executionHeaders,
+	holdKind string,
+) {
+	reqCtx := c.Request.Context()
+	headers.pendingApprovalKind = holdKind
+
+	timeout := config.DefaultAgentCallTimeout
+	internalToken := ""
+	var payloads services.PayloadStore
+	var webhooks services.WebhookDispatcher
+	if mgr := GetApprovalHoldManager(); mgr != nil {
+		if mgr.agentCallTimeout > 0 {
+			timeout = mgr.agentCallTimeout
+		}
+		internalToken = mgr.internalToken
+		payloads = mgr.payloads
+		webhooks = mgr.webhooks
+		if mgr.authConfig.Enabled && mgr.accessEvaluator != nil {
+			headers.deferredPermissionCheck = true
+			headers.deferredAccessEvaluator = mgr.accessEvaluator
+		}
+	}
+
+	controller := newExecutionController(storageProvider, payloads, webhooks, timeout, internalToken)
+	plan, err := controller.prepareExecutionForTargetWithAdmissionAndStatus(
+		reqCtx,
+		target,
+		req,
+		headers,
+		middleware.GetVerifiedCallerDID(c),
+		middleware.GetTargetDID(c),
+		true,
+		types.ExecutionStatusRunning,
+	)
+	if err != nil {
+		writeExecutionError(c, err)
+		return
+	}
+	plan.executionMode = "sync"
+	defer plan.releaseSlot()
+
+	if !plan.heldForApproval {
+		// Agent transitioned out of pending_approval between lookup and prepare;
+		// execute synchronously through the controller.
+		controller.publishExecutionStartedEvent(plan)
+		resultBody, elapsed, asyncAccepted, callErr := controller.callAgent(reqCtx, plan)
+		if callErr == nil && asyncAccepted {
+			exec, waitErr := controller.waitForExecutionCompletion(reqCtx, plan.exec.ExecutionID, controller.timeout)
+			controller.writeWaitedExecutionResponse(c, reqCtx, plan, exec, waitErr)
+			return
+		}
+		job := completionJob{
+			controller: controller,
+			plan:       plan,
+			result:     resultBody,
+			elapsed:    elapsed,
+			callErr:    callErr,
+			done:       make(chan error, 1),
+		}
+		if err := enqueueCompletion(job); err != nil {
+			writeExecutionError(c, err)
+			return
+		}
+		if err := <-job.done; err != nil {
+			writeExecutionError(c, err)
+			return
+		}
+		if callErr != nil {
+			writeExecutionError(c, callErr)
+			return
+		}
+		c.Header("X-Execution-ID", plan.exec.ExecutionID)
+		c.Header("X-Run-ID", plan.exec.RunID)
+		c.JSON(http.StatusOK, ExecuteResponse{
+			ExecutionID:       plan.exec.ExecutionID,
+			RunID:             plan.exec.RunID,
+			Status:            types.ExecutionStatusSucceeded,
+			Result:            decodeJSON(resultBody),
+			DurationMS:        elapsed.Milliseconds(),
+			FinishedAt:        time.Now().UTC().Format(time.RFC3339),
+			WebhookRegistered: plan.webhookRegistered,
+		})
+		return
+	}
+
+	exec, waitErr := controller.waitForExecutionCompletion(reqCtx, plan.exec.ExecutionID, controller.timeout)
+	controller.writeWaitedExecutionResponse(c, reqCtx, plan, exec, waitErr)
 }

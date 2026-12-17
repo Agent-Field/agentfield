@@ -86,6 +86,21 @@ const (
 	// AgentShutdownCancellationError is emitted identically by every SDK when
 	// graceful shutdown cancels an in-flight reasoner.
 	AgentShutdownCancellationError = "cancelled during graceful shutdown"
+
+	// ExecutionReasonWaitingForAgentApproval is written to an execution's
+	// status_reason while it is held waiting for its target agent's tags to be
+	// approved. Kept distinct from human-in-the-loop waits (which set
+	// status_reason = "waiting_for_approval" and approval_request_id != nil).
+	ExecutionReasonWaitingForAgentApproval = "waiting_for_agent_approval"
+	// ExecutionReasonAgentApprovalRejected marks an execution failed because its
+	// target agent's tag approval was rejected by an administrator.
+	ExecutionReasonAgentApprovalRejected = "agent_approval_rejected"
+	// ExecutionReasonAgentApprovalTimeout marks an execution timed out because
+	// its target agent was not approved within pending_approval_wait_timeout.
+	ExecutionReasonAgentApprovalTimeout = "agent_approval_timeout"
+	// ExecutionReasonAgentRemoved marks an execution failed because its target
+	// agent was removed before tag approval completed.
+	ExecutionReasonAgentRemoved = "agent_removed"
 )
 
 var canonicalExecutionStatuses = map[ExecutionStatus]struct{}{

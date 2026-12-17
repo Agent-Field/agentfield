@@ -11,6 +11,7 @@ import (
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
 
@@ -106,7 +107,7 @@ func (c *executionController) waitForExecutionCompletion(ctx context.Context, ex
 			}
 
 			// Check if this is a terminal event
-			if event.Type == events.ExecutionCompleted || event.Type == events.ExecutionFailed {
+			if event.Type == events.ExecutionCompleted || event.Type == events.ExecutionFailed || event.Type == events.ExecutionCancelledEvent {
 				logger.Logger.Debug().
 					Str("execution_id", executionID).
 					Str("event_type", string(event.Type)).
@@ -210,6 +211,12 @@ type preparedExecution struct {
 	replayBeforeExecutionID string
 	replayMode              string
 	replayHit               *replayHit
+	// heldForApproval is true when preparation persisted the execution in
+	// waiting (waiting_for_agent_approval) instead of dispatching immediately.
+	heldForApproval bool
+	// fromApprovalHold is true when ApprovalHoldManager rebuilt this plan
+	// after tag approval so dispatch absorbs the SDK post-approval startup gap.
+	fromApprovalHold bool
 }
 
 // releaseSlot releases this plan's admission slot at most once. A plan owns
@@ -502,6 +509,12 @@ type executionHeaders struct {
 	replayMode              string
 	// runOwner is X-AgentField-Run-Owner: the node that started this run and
 	// is sent its tree and harness entries (nodelink/pipe.go).
-	runOwner      string
-	runOwnerProof string
+	runOwner                string
+	runOwnerProof           string
+	pendingApprovalHeader   string
+	pendingApprovalKind     string
+	executionIDHeader       string
+	workflowIDHeader        string
+	deferredPermissionCheck bool
+	deferredAccessEvaluator *services.AccessEvaluator
 }

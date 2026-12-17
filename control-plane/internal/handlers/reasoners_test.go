@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/config"
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
@@ -182,6 +183,11 @@ func TestExecuteReasonerHandler_NodeLookupAndAvailabilityErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.name == "pending approval node" {
+				prevCfg := GetPendingApprovalConfig()
+				SetPendingApprovalConfig(config.AuthorizationConfig{PendingApprovalPolicy: "reject"})
+				t.Cleanup(func() { SetPendingApprovalConfig(prevCfg) })
+			}
 			router := gin.New()
 			router.POST("/reasoners/:reasoner_id", ExecuteReasonerHandler(tt.store))
 

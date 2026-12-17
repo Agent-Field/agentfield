@@ -29,7 +29,7 @@ func validateExecutionStateTransition(currentStatus, newStatus string) error {
 		// projection still in queued must reach every state its dispatched
 		// running counterpart could, as well as running itself.
 		string(types.ExecutionStatusQueued):    {string(types.ExecutionStatusRunning), string(types.ExecutionStatusWaiting), string(types.ExecutionStatusPaused), string(types.ExecutionStatusSucceeded), string(types.ExecutionStatusFailed), string(types.ExecutionStatusCancelled), string(types.ExecutionStatusTimeout)},
-		string(types.ExecutionStatusWaiting):   {string(types.ExecutionStatusRunning), string(types.ExecutionStatusCancelled), string(types.ExecutionStatusFailed)},
+		string(types.ExecutionStatusWaiting):   {string(types.ExecutionStatusQueued), string(types.ExecutionStatusRunning), string(types.ExecutionStatusCancelled), string(types.ExecutionStatusFailed), string(types.ExecutionStatusTimeout)},
 		string(types.ExecutionStatusRunning):   {string(types.ExecutionStatusWaiting), string(types.ExecutionStatusPaused), string(types.ExecutionStatusSucceeded), string(types.ExecutionStatusFailed), string(types.ExecutionStatusCancelled), string(types.ExecutionStatusTimeout)},
 		string(types.ExecutionStatusPaused):    {string(types.ExecutionStatusRunning), string(types.ExecutionStatusCancelled)},
 		string(types.ExecutionStatusSucceeded): {},

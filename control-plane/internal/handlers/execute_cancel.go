@@ -11,6 +11,7 @@ import (
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
 	"github.com/gin-gonic/gin"
@@ -70,6 +71,7 @@ func CancelExecutionHandler(store ExecutionStore) gin.HandlerFunc {
 		now := time.Now().UTC()
 
 		var previousStatus string
+		var previousStatusReason string
 		exec, err = store.UpdateExecutionRecord(reqCtx, executionID, func(current *types.Execution) (*types.Execution, error) {
 			if current == nil {
 				return nil, fmt.Errorf("execution %s not found", executionID)
@@ -78,6 +80,9 @@ func CancelExecutionHandler(store ExecutionStore) gin.HandlerFunc {
 				return nil, fmt.Errorf("execution is in terminal state '%s'", current.Status)
 			}
 			previousStatus = current.Status
+			if current.StatusReason != nil {
+				previousStatusReason = *current.StatusReason
+			}
 			current.Status = types.ExecutionStatusCancelled
 			current.StatusReason = cancelStatusReason(reasonPtr)
 			return current, nil
@@ -108,6 +113,21 @@ func CancelExecutionHandler(store ExecutionStore) gin.HandlerFunc {
 			})
 			if err != nil {
 				logger.Logger.Warn().Err(err).Str("execution_id", executionID).Msg("failed to update workflow execution for cancellation (non-fatal)")
+			}
+		}
+
+		// If this execution was held waiting for agent tag approval, mark the
+		// hold row cancelled and trigger any registered completion webhook.
+		if previousStatus == types.ExecutionStatusWaiting && previousStatusReason == types.ExecutionReasonWaitingForAgentApproval {
+			if holdStore, ok := store.(storage.PendingApprovalCallStore); ok {
+				if settleErr := holdStore.SettlePendingApprovalCall(reqCtx, executionID, types.PendingApprovalCallStateCancelled, now); settleErr != nil {
+					logger.Logger.Warn().Err(settleErr).Str("execution_id", executionID).Msg("failed to settle cancelled pending approval call (non-fatal)")
+				}
+			}
+			if hasWH, whErr := store.HasExecutionWebhook(reqCtx, executionID); whErr == nil && hasWH {
+				if mgr := GetApprovalHoldManager(); mgr != nil {
+					mgr.TriggerWebhook(executionID)
+				}
 			}
 		}
 
