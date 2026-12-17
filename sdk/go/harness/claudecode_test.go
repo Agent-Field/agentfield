@@ -177,3 +177,63 @@ func TestClaudeCodeProvider_StripsModelVariantSuffix(t *testing.T) {
 	assert.NotContains(t, gotCmd, "sonnet#high")
 	assert.NotContains(t, gotCmd, "--variant")
 }
+
+func TestClaudeCodeProvider_ResultEventErrors(t *testing.T) {
+	const apiError = "API Error: 400 invalid model"
+	tests := []struct {
+		name       string
+		stdout     string
+		returnCode int
+		wantError  string
+	}{
+		{
+			name:      "is_error with zero exit",
+			stdout:    `{"type":"result","subtype":"success","is_error":true,"result":"` + apiError + `"}`,
+			wantError: apiError,
+		},
+		{
+			name:       "is_error with non-zero exit keeps the API text",
+			stdout:     `{"type":"result","subtype":"success","is_error":true,"result":"` + apiError + `"}`,
+			returnCode: 1,
+			wantError:  apiError,
+		},
+		{
+			name:      "error subtype reports the errors list",
+			stdout:    `{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["first","second"]}`,
+			wantError: "first\nsecond",
+		},
+		{
+			name:      "error subtype without detail reports the subtype",
+			stdout:    `{"type":"result","subtype":"error_max_turns"}`,
+			wantError: "error_max_turns",
+		},
+		{
+			name:      "is_error without any detail",
+			stdout:    `{"type":"result","is_error":true}`,
+			wantError: "Claude Code execution failed",
+		},
+		{
+			name: "last result event wins",
+			stdout: `{"type":"result","subtype":"error_during_execution","is_error":true}` + "\n" +
+				`{"type":"result","subtype":"success","is_error":false,"result":"OK"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewClaudeCodeProvider("claude")
+			p.runCLI = func(context.Context, []string, map[string]string, string, int, []byte) (*CLIResult, error) {
+				return &CLIResult{Stdout: tt.stdout, ReturnCode: tt.returnCode}, nil
+			}
+
+			raw, err := p.Execute(context.Background(), "hi", Options{})
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantError != "", raw.IsError)
+			assert.Equal(t, tt.wantError, raw.ErrorMessage)
+			if tt.wantError != "" {
+				assert.Equal(t, FailureAPIError, raw.FailureType)
+			}
+		})
+	}
+}
