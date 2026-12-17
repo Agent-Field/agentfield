@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.22] - 2026-12-17
+
+
+### Other
+
+- Python SDK: a held or refused call fails once with its reason instead of being retried (#1318)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (dd72e5a)
+
 ## [0.1.148-rc.21] - 2026-12-17
 
 
