@@ -23,11 +23,13 @@ start:
 merge:
   auto: off
 
+# Plans can't drop these. The testability check is not listed: a fixed gate is a person's
+# alone, and this one is the factory manager's to pass when its condition holds. Plans can't
+# drop it either, since `adapt: fixed` keeps every step.
 fixed:
   - test
   - security
   - proof
-  - testability
 
 rules:
   - tests pass before anything posts
