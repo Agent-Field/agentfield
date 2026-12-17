@@ -115,6 +115,8 @@ class ClaudeCodeProvider:
 
         messages: List[Dict[str, Any]] = []
         result_text: Optional[str] = None
+        is_error = False
+        error_message: Optional[str] = None
         total_cost: Optional[float] = None
         num_turns = 0
         session_id = ""
@@ -153,7 +155,49 @@ class ClaudeCodeProvider:
 
                 msg_type = str(msg_dict.get("type", ""))
                 msg_subtype = str(msg_dict.get("subtype", ""))
-                if msg_type == "result" or msg_subtype == "success":
+                if msg_type == "result" or (
+                    not msg_type
+                    and (msg_subtype == "success" or msg_subtype.startswith("error"))
+                ):
+                    # The last result message wins, so reset the error state on each one.
+                    is_error = (
+                        msg_dict.get("is_error") is True
+                        or msg_subtype.startswith("error")
+                    )
+                    error_message = None
+                    if is_error:
+                        raw_errors = msg_dict.get("errors")
+                        errors = (
+                            [e for e in raw_errors if isinstance(e, str)]
+                            if isinstance(raw_errors, list)
+                            else []
+                        )
+                        # A `success` subtype with is_error carries the API error text in
+                        # `result`; the error_* subtypes carry it in `errors`.
+                        raw_res_val = msg_dict.get("result")
+                        result_detail = (
+                            raw_res_val.strip() if isinstance(raw_res_val, str) else ""
+                        )
+                        api_error_status = msg_dict.get("api_error_status")
+                        api_status_detail = (
+                            f"API error (HTTP {api_error_status})"
+                            if isinstance(api_error_status, int)
+                            and not isinstance(api_error_status, bool)
+                            else ""
+                        )
+                        subtype_detail = (
+                            msg_subtype
+                            if msg_subtype and msg_subtype != "success"
+                            else ""
+                        )
+                        error_message = (
+                            "\n".join(errors)
+                            or result_detail
+                            or api_status_detail
+                            or subtype_detail
+                            or "Claude Code execution failed"
+                        )
+
                     raw_result = msg_dict.get("result", msg_dict.get("text", ""))
                     result_text = (
                         raw_result if isinstance(raw_result, str) else str(raw_result)
@@ -211,7 +255,8 @@ class ClaudeCodeProvider:
                     cache_creation_tokens=usage_tokens.get("cache_creation_tokens", 0),
                     model=result_model,
                 ),
-                is_error=False,
+                is_error=is_error,
+                error_message=error_message,
             )
         except Exception as exc:
             import logging as _logging
