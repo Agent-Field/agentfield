@@ -97,6 +97,12 @@ type ExecutionVC struct {
 	ParentVCID   *string         `json:"parent_vc_id,omitempty" db:"parent_vc_id"`
 	ChildVCIDs   []string        `json:"child_vc_ids,omitempty" db:"child_vc_ids"`
 
+	// Pending markers for a run that has not ended. The SDK endpoint answers
+	// with an unsigned, unpersisted placeholder; nothing is signed until the
+	// control plane issues the receipt at run end. Empty on real receipts.
+	Pending  bool   `json:"pending,omitempty" db:"-"`
+	IssuedBy string `json:"issued_by,omitempty" db:"-"`
+
 	// Trigger event VC discriminator + metadata. All optional; populated only
 	// when Kind == ExecutionVCKindTriggerEvent.
 	Kind       string  `json:"kind" db:"kind"`
@@ -459,6 +465,11 @@ type ExecutionVCInfo struct {
 	SourceName *string `json:"source_name,omitempty" db:"source_name"`
 	EventType  *string `json:"event_type,omitempty" db:"event_type"`
 	EventID    *string `json:"event_id,omitempty" db:"event_id"`
+
+	// LegacyDuplicate marks a pre-index duplicate row that the receipt unique
+	// index does not cover. It never holds the slot for its execution, so
+	// receipt lookups skip it; plain listings still return it.
+	LegacyDuplicate bool `json:"legacy_duplicate,omitempty" db:"legacy_duplicate"`
 }
 
 // WorkflowVCInfo represents information about a workflow VC.

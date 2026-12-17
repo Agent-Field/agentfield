@@ -306,8 +306,11 @@ func TestExecutionReceipt_Issuer_RetryWarnAndLifecycle(t *testing.T) {
 		}
 
 		require.GreaterOrEqual(t, attempts.Load(), int32(2))
-		require.Contains(t, logBuf.String(), `"level":"warn"`)
+		// Attempts before the last log at Debug (only giving up logs a Warn),
+		// so a transient error that the retry overcomes leaves no Warn behind.
+		require.Contains(t, logBuf.String(), `"level":"debug"`)
 		require.Contains(t, logBuf.String(), "simulated signing error")
+		require.NotContains(t, logBuf.String(), `"level":"warn"`)
 
 		issuer.Stop()
 		issuer.Stop() // idempotent Stop

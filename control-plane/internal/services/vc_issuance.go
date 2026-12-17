@@ -146,6 +146,8 @@ func (s *VCService) generateExecutionVCFromRecord(
 			VCDocument:   json.RawMessage(`{}`),
 			Signature:    "",
 			DocumentSize: 0,
+			Pending:      true,
+			IssuedBy:     "control_plane",
 			InputHash:    s.hashData(marshalDataOrNull([]byte(execRec.InputPayload))),
 			OutputHash:   "",
 			Status:       types.NormalizeExecutionStatus(execRec.Status),

@@ -30,6 +30,10 @@ export class DidInterface {
     this.defaultInput = params.defaultInput;
   }
 
+  /**
+   * During a run the credential id is empty, and the receipt is issued by the
+   * control plane when the run ends.
+   */
   async generateCredential(options: GenerateCredentialOptions = {}): Promise<ExecutionCredential> {
     if (!this.enabled) {
       throw new Error('DID/VC features are disabled. Enable didEnabled in AgentConfig to use ctx.did.');

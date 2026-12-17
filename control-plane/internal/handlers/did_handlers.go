@@ -431,21 +431,21 @@ func (h *DIDHandlers) CreateExecutionVC(c *gin.Context) {
 			// response matching the SDK shape without persisting the body.
 			if !types.IsTerminalExecutionStatus(execRec.Status) {
 				if _, aware := h.vcService.(interface{ IsExecutionVCEnabled() bool }); !aware {
-					c.JSON(http.StatusOK, gin.H{
-						"vc_id":        "",
-						"execution_id": execRec.ExecutionID,
-						"workflow_id":  execRec.RunID,
-						"session_id":   sessionID,
-						"issuer_did":   "",
-						"target_did":   "",
-						"caller_did":   recordedCaller,
-						"vc_document":  json.RawMessage(`{}`),
-						"signature":    "",
-						"input_hash":   "",
-						"output_hash":  "",
-						"status":       types.NormalizeExecutionStatus(execRec.Status),
-						"created_at":   time.Now().UTC().Format(time.RFC3339),
-					})
+					c.JSON(http.StatusOK, executionVCResponse(&types.ExecutionVC{
+						VCID:        "",
+						ExecutionID: execRec.ExecutionID,
+						WorkflowID:  execRec.RunID,
+						SessionID:   sessionID,
+						IssuerDID:   "",
+						TargetDID:   "",
+						CallerDID:   recordedCaller,
+						VCDocument:  json.RawMessage(`{}`),
+						Signature:   "",
+						Status:      types.NormalizeExecutionStatus(execRec.Status),
+						CreatedAt:   time.Now().UTC(),
+						Pending:     true,
+						IssuedBy:    "control_plane",
+					}))
 					return
 				}
 			}
@@ -505,7 +505,15 @@ func (h *DIDHandlers) CreateExecutionVC(c *gin.Context) {
 	}
 
 	// Return the VC data
-	c.JSON(http.StatusOK, gin.H{
+	c.JSON(http.StatusOK, executionVCResponse(executionVC))
+}
+
+// executionVCResponse is the SDK-facing shape of POST /api/v1/execution/vc.
+// A run that has not ended carries "pending": true and "issued_by":
+// "control_plane" on top of the existing keys; a receipt that was signed and
+// persisted carries neither marker.
+func executionVCResponse(executionVC *types.ExecutionVC) gin.H {
+	resp := gin.H{
 		"vc_id":        executionVC.VCID,
 		"execution_id": executionVC.ExecutionID,
 		"workflow_id":  executionVC.WorkflowID,
@@ -519,7 +527,12 @@ func (h *DIDHandlers) CreateExecutionVC(c *gin.Context) {
 		"output_hash":  executionVC.OutputHash,
 		"status":       executionVC.Status,
 		"created_at":   executionVC.CreatedAt.Format(time.RFC3339),
-	})
+	}
+	if executionVC.Pending {
+		resp["pending"] = true
+		resp["issued_by"] = executionVC.IssuedBy
+	}
+	return resp
 }
 
 // ExportVCs handles VC export requests for external verification.

@@ -490,6 +490,12 @@ func TestH3_AbandonedReleasingClaim_ReclaimedAndNeverFailedBySweep(t *testing.T)
 	require.Equal(t, types.ExecutionStatusWaiting, cur.Status, "SweepExpired must not fail approved agent's abandoned releasing call")
 
 	// Recover must reclaim the expired releasing claim and run the call exactly once.
+	// Subscribe first: the global completion worker publishes the terminal event
+	// (through the package-level logger) after the status write, so waiting for
+	// the event joins that worker before this test returns and a later test
+	// swaps the logger.
+	eventsCh := events.GlobalExecutionEventBus.Subscribe("h3-abandoned-releasing")
+	defer events.GlobalExecutionEventBus.Unsubscribe("h3-abandoned-releasing")
 	mgr.Recover(ctx)
 	defer mgr.Stop()
 
@@ -498,6 +504,15 @@ func TestH3_AbandonedReleasingClaim_ReclaimedAndNeverFailedBySweep(t *testing.T)
 		return c != nil && c.Status == types.ExecutionStatusSucceeded
 	}, 5*time.Second, 20*time.Millisecond)
 	require.Equal(t, int32(1), agentHits.Load(), "reclaimed call must run exactly once")
+	timeout := time.After(5 * time.Second)
+	for done := false; !done; {
+		select {
+		case ev := <-eventsCh:
+			done = ev.ExecutionID == resp.ExecutionID && ev.Status == string(types.ExecutionStatusSucceeded)
+		case <-timeout:
+			t.Fatalf("terminal event for %s was not published", resp.ExecutionID)
+		}
+	}
 
 	holdRow, err := store.GetPendingApprovalCall(ctx, resp.ExecutionID)
 	require.NoError(t, err)
