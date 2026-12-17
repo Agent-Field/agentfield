@@ -69,14 +69,14 @@ func (ls *LocalStorage) CreateExecutionRecord(ctx context.Context, exec *types.E
 	insert := `
 		INSERT INTO executions (
 			execution_id, run_id, parent_execution_id,
-			agent_node_id, instance_id, restarted_as_execution_id, reasoner_id, node_id,
+			agent_node_id, instance_id, restarted_as_execution_id, reasoner_id, node_id, caller_did,
 			status, status_reason, input_payload, result_payload, error_message,
 			input_uri, result_uri,
 			session_id, actor_id,
 			started_at, completed_at, duration_ms,
 			notes,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	// Serialize notes to JSON
 	var notesJSON []byte
@@ -99,6 +99,7 @@ func (ls *LocalStorage) CreateExecutionRecord(ctx context.Context, exec *types.E
 		exec.RestartedAsExecutionID,
 		exec.ReasonerID,
 		exec.NodeID,
+		exec.CallerDID,
 		exec.Status,
 		exec.StatusReason,
 		bytesOrNil(exec.InputPayload),
@@ -112,7 +113,7 @@ func (ls *LocalStorage) CreateExecutionRecord(ctx context.Context, exec *types.E
 		// so a row written in another zone would sort and filter by the
 		// wrong instant.
 		exec.StartedAt.UTC(),
-		exec.CompletedAt,
+		utcTimePtr(exec.CompletedAt),
 		exec.DurationMS,
 		notesJSON,
 		exec.CreatedAt,
@@ -122,6 +123,10 @@ func (ls *LocalStorage) CreateExecutionRecord(ctx context.Context, exec *types.E
 		return fmt.Errorf("insert execution: %w", err)
 	}
 
+	if types.IsTerminalExecutionStatus(exec.Status) {
+		ls.notifyExecutionTerminal(exec.ExecutionID)
+	}
+
 	return nil
 }
 
@@ -129,7 +134,7 @@ func (ls *LocalStorage) CreateExecutionRecord(ctx context.Context, exec *types.E
 func (ls *LocalStorage) GetExecutionRecord(ctx context.Context, executionID string) (*types.Execution, error) {
 	query := `
 		SELECT execution_id, run_id, parent_execution_id,
-		       agent_node_id, COALESCE(instance_id, ''), restarted_as_execution_id, reasoner_id, node_id,
+		       agent_node_id, COALESCE(instance_id, ''), restarted_as_execution_id, reasoner_id, node_id, COALESCE(caller_did, ''),
 		       status, status_reason, input_payload, result_payload, error_message,
 		       input_uri, result_uri,
 		       session_id, actor_id,
@@ -171,7 +176,7 @@ func (ls *LocalStorage) GetExecutionRecordsBatch(ctx context.Context, executionI
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(executionIDs)), ",")
 	query := fmt.Sprintf(`
 		SELECT execution_id, run_id, parent_execution_id,
-		       agent_node_id, COALESCE(instance_id, ''), restarted_as_execution_id, reasoner_id, node_id,
+		       agent_node_id, COALESCE(instance_id, ''), restarted_as_execution_id, reasoner_id, node_id, COALESCE(caller_did, ''),
 		       status, status_reason, input_payload, result_payload, error_message,
 		       input_uri, result_uri,
 		       session_id, actor_id,
@@ -233,7 +238,7 @@ func (ls *LocalStorage) UpdateExecutionRecord(ctx context.Context, executionID s
 	// commits, then re-reads the committed row instead of a stale snapshot.
 	row := tx.QueryRowContext(ctx, `
 		SELECT execution_id, run_id, parent_execution_id,
-		       agent_node_id, COALESCE(instance_id, ''), restarted_as_execution_id, reasoner_id, node_id,
+		       agent_node_id, COALESCE(instance_id, ''), restarted_as_execution_id, reasoner_id, node_id, COALESCE(caller_did, ''),
 		       status, status_reason, input_payload, result_payload, error_message,
 		       input_uri, result_uri,
 		       session_id, actor_id,
@@ -247,6 +252,7 @@ func (ls *LocalStorage) UpdateExecutionRecord(ctx context.Context, executionID s
 	if err != nil {
 		return nil, err
 	}
+	wasTerminal := current != nil && types.IsTerminalExecutionStatus(current.Status)
 
 	updated, err := updater(current)
 	if err != nil {
@@ -279,6 +285,7 @@ func (ls *LocalStorage) UpdateExecutionRecord(ctx context.Context, executionID s
 			restarted_as_execution_id = ?,
 			reasoner_id = ?,
 			node_id = ?,
+			caller_did = ?,
 			status = ?,
 			status_reason = ?,
 			input_payload = ?,
@@ -305,6 +312,7 @@ func (ls *LocalStorage) UpdateExecutionRecord(ctx context.Context, executionID s
 		updated.RestartedAsExecutionID,
 		updated.ReasonerID,
 		updated.NodeID,
+		updated.CallerDID,
 		updated.Status,
 		updated.StatusReason,
 		bytesOrNil(updated.InputPayload),
@@ -315,7 +323,7 @@ func (ls *LocalStorage) UpdateExecutionRecord(ctx context.Context, executionID s
 		updated.SessionID,
 		updated.ActorID,
 		updated.StartedAt.UTC(),
-		updated.CompletedAt,
+		utcTimePtr(updated.CompletedAt),
 		updated.DurationMS,
 		notesJSON,
 		updated.UpdatedAt,
@@ -327,6 +335,10 @@ func (ls *LocalStorage) UpdateExecutionRecord(ctx context.Context, executionID s
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit execution update: %w", err)
+	}
+
+	if !wasTerminal && types.IsTerminalExecutionStatus(updated.Status) {
+		ls.notifyExecutionTerminal(updated.ExecutionID)
 	}
 
 	ls.enrichExecutionWebhook(ctx, updated, true)
@@ -419,7 +431,7 @@ func (ls *LocalStorage) QueryExecutionRecords(ctx context.Context, filter types.
 	}
 	queryBuilder.WriteString(`
 		SELECT execution_id, run_id, parent_execution_id,
-		       agent_node_id, COALESCE(instance_id, ''), restarted_as_execution_id, reasoner_id, node_id,
+		       agent_node_id, COALESCE(instance_id, ''), restarted_as_execution_id, reasoner_id, node_id, COALESCE(caller_did, ''),
 		       status, status_reason, ` + payloadCols + `, error_message,
 		       input_uri, result_uri,
 		       session_id, actor_id,
@@ -1578,6 +1590,7 @@ func (ls *LocalStorage) markStaleExecutions(ctx context.Context, staleAfter time
 	timeoutMessage := "execution timed out (no activity)"
 
 	updated := 0
+	var reapedIDs []string
 	for _, rec := range stale {
 		duration := now.Sub(rec.startedAt)
 		if duration < 0 {
@@ -1609,11 +1622,16 @@ func (ls *LocalStorage) markStaleExecutions(ctx context.Context, staleAfter time
 		}
 		if rowsAffected > 0 {
 			updated++
+			reapedIDs = append(reapedIDs, rec.id)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit stale execution transaction: %w", err)
+	}
+
+	for _, id := range reapedIDs {
+		ls.notifyExecutionTerminal(id)
 	}
 
 	return updated, nil
@@ -1761,6 +1779,7 @@ func (ls *LocalStorage) markStaleWorkflowExecutions(ctx context.Context, staleAf
 	timeoutMessage := "execution timed out (no activity)"
 
 	updated := 0
+	var reapedIDs []string
 	for _, rec := range stale {
 		duration := now.Sub(rec.startedAt)
 		if duration < 0 {
@@ -1803,11 +1822,16 @@ func (ls *LocalStorage) markStaleWorkflowExecutions(ctx context.Context, staleAf
 				rec.id,
 			)
 			updated++
+			reapedIDs = append(reapedIDs, rec.id)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit stale workflow execution transaction: %w", err)
+	}
+
+	for _, id := range reapedIDs {
+		ls.notifyExecutionTerminal(id)
 	}
 
 	return updated, nil
@@ -1917,6 +1941,33 @@ func (ls *LocalStorage) markAgentExecutionsOrphaned(ctx context.Context, agentNo
 	}
 	affected, _ := res.RowsAffected()
 
+	var orphanedIDs []string
+	if ls.hasExecutionTerminalHooks() {
+		selectArgs := []interface{}{
+			agentNodeID, departingInstanceID, departingInstanceID,
+			types.ExecutionReasonAwaitingAgentRestart, types.ExecutionReasonWaitingForAgentApproval,
+		}
+		if createdBeforeClause != "" {
+			selectArgs = append(selectArgs, createdBefore)
+		}
+		if rows, selErr := db.QueryContext(ctx, `
+			SELECT execution_id
+			FROM executions
+			WHERE agent_node_id = ?
+			  AND (? = '*' OR COALESCE(instance_id, '') = '' OR instance_id = ?)
+			  AND status IN ('running', 'pending', 'queued', 'waiting')
+			  AND COALESCE(status_reason, '') NOT IN (?, ?)`+createdBeforeClause,
+			selectArgs...); selErr == nil {
+			for rows.Next() {
+				var id string
+				if scanErr := rows.Scan(&id); scanErr == nil && id != "" {
+					orphanedIDs = append(orphanedIDs, id)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+
 	// Best-effort sync to the legacy `executions` table. Errors are
 	// intentionally swallowed: workflow_executions is the source of truth,
 	// and the legacy mirror is allowed to lag without blocking restart
@@ -1930,6 +1981,10 @@ func (ls *LocalStorage) markAgentExecutionsOrphaned(ctx context.Context, agentNo
 		  AND status IN ('running', 'pending', 'queued', 'waiting')
 		  AND COALESCE(status_reason, '') NOT IN (?, ?)`+createdBeforeClause,
 		executionArgs...)
+
+	for _, id := range orphanedIDs {
+		ls.notifyExecutionTerminal(id)
+	}
 
 	return int(affected), nil
 }
@@ -2188,6 +2243,7 @@ func scanExecution(scanner interface {
 		&restartedAsExecutionID,
 		&exec.ReasonerID,
 		&exec.NodeID,
+		&exec.CallerDID,
 		&exec.Status,
 		&statusReason,
 		&inputPayload,
@@ -2324,4 +2380,56 @@ func bytesOrNil(raw json.RawMessage) interface{} {
 		return nil
 	}
 	return []byte(raw)
+}
+
+func utcTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+// ListTerminalExecutionsWithoutReceipts returns up to limit execution IDs that
+// reached a terminal status at or after since and have no execution receipt row
+// (kind = 'execution') in execution_vcs. Backed by idx_executions_receipt_sweep.
+func (ls *LocalStorage) ListTerminalExecutionsWithoutReceipts(ctx context.Context, since time.Time, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	query := `
+		SELECT e.execution_id
+		FROM executions e
+		WHERE e.status IN ('succeeded', 'failed', 'cancelled', 'timeout')
+		  AND COALESCE(e.completed_at, e.updated_at) >= ?
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM execution_vcs v
+		      WHERE v.execution_id = e.execution_id
+		        AND v.kind = 'execution'
+		  )
+		ORDER BY COALESCE(e.completed_at, e.updated_at) DESC
+		LIMIT ?`
+
+	rows, err := ls.requireSQLDB().QueryContext(ctx, query, since.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list terminal executions without receipts: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan execution_id without receipt: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate terminal executions without receipts: %w", err)
+	}
+	return ids, nil
 }

@@ -241,6 +241,9 @@ func (m *configStorageMock) GetLockStatus(ctx context.Context, key string) (*typ
 func (m *configStorageMock) RegisterAgent(ctx context.Context, agent *types.AgentNode) error {
 	return nil
 }
+func (m *configStorageMock) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	return nil
+}
 func (m *configStorageMock) GetAgent(ctx context.Context, id string) (*types.AgentNode, error) {
 	return nil, nil
 }

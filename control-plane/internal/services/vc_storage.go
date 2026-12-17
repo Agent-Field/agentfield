@@ -77,6 +77,33 @@ func (s *VCStorage) StoreExecutionVC(ctx context.Context, vc *types.ExecutionVC)
 	)
 }
 
+// StoreExecutionVCIfAbsent persists an execution VC only if no row already
+// exists for the same (execution_id, kind) or vc_id. Returns true when this
+// call inserted the record, or false when an existing receipt already won.
+func (s *VCStorage) StoreExecutionVCIfAbsent(ctx context.Context, vc *types.ExecutionVC) (bool, error) {
+	if s.storageProvider == nil {
+		return false, fmt.Errorf("no storage provider configured for VC storage")
+	}
+
+	documentSizeBytes := vc.DocumentSize
+	if documentSizeBytes == 0 && len(vc.VCDocument) > 0 {
+		documentSizeBytes = int64(len(vc.VCDocument))
+	}
+	vc.DocumentSize = documentSizeBytes
+
+	type recordInsertIfAbsentWriter interface {
+		StoreExecutionVCRecordIfAbsent(ctx context.Context, vc *types.ExecutionVC) (bool, error)
+	}
+	if rw, ok := s.storageProvider.(recordInsertIfAbsentWriter); ok {
+		return rw.StoreExecutionVCRecordIfAbsent(ctx, vc)
+	}
+
+	if err := s.StoreExecutionVC(ctx, vc); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // GetExecutionVC fetches a single execution VC by its VC identifier.
 func (s *VCStorage) GetExecutionVC(vcID string) (*types.ExecutionVC, error) {
 	if s.storageProvider == nil {
@@ -115,6 +142,35 @@ func (s *VCStorage) GetExecutionVCByExecutionID(executionID string) (*types.Exec
 		return nil, fmt.Errorf("execution VC not found for execution_id: %s", executionID)
 	}
 	return &vcs[0], nil
+}
+
+// GetExecutionReceiptByExecutionID fetches an existing execution receipt
+// (kind == "" or kind == "execution") for executionID, returning (nil, nil)
+// when none has been persisted yet.
+func (s *VCStorage) GetExecutionReceiptByExecutionID(executionID string) (*types.ExecutionVC, error) {
+	return s.GetExecutionReceiptByExecutionIDWithContext(context.Background(), executionID)
+}
+
+// GetExecutionReceiptByExecutionIDWithContext is the context-aware variant of
+// GetExecutionReceiptByExecutionID so shutdown cancellation propagates to storage.
+func (s *VCStorage) GetExecutionReceiptByExecutionIDWithContext(ctx context.Context, executionID string) (*types.ExecutionVC, error) {
+	if executionID == "" || s.storageProvider == nil {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	filters := types.VCFilters{ExecutionID: &executionID}
+	vcs, err := s.loadExecutionVCsFromDatabaseWithFiltersContext(ctx, filters)
+	if err != nil {
+		return nil, err
+	}
+	for i := range vcs {
+		if vcs[i].Kind == "" || vcs[i].Kind == types.ExecutionVCKindExecution {
+			return &vcs[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // QueryExecutionVCs runs a filtered VC query against the backing store.
@@ -325,11 +381,17 @@ func (s *VCStorage) convertWorkflowVCInfo(info *types.WorkflowVCInfo) (*types.Wo
 
 // loadExecutionVCsFromDatabaseWithFilters retrieves execution VCs that match the provided filters.
 func (s *VCStorage) loadExecutionVCsFromDatabaseWithFilters(filters types.VCFilters) ([]types.ExecutionVC, error) {
+	return s.loadExecutionVCsFromDatabaseWithFiltersContext(context.Background(), filters)
+}
+
+func (s *VCStorage) loadExecutionVCsFromDatabaseWithFiltersContext(ctx context.Context, filters types.VCFilters) ([]types.ExecutionVC, error) {
 	if s.storageProvider == nil {
 		return []types.ExecutionVC{}, fmt.Errorf("no storage provider configured for VC storage")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	ctx := context.Background()
 	vcInfos, err := s.storageProvider.ListExecutionVCs(ctx, filters)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list execution VCs from database: %w", err)

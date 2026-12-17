@@ -158,7 +158,7 @@ func (ls *LocalStorage) ListHeldExecutions(ctx context.Context, agentNodeID stri
 // — its node came back still working on it — clearing the reason and
 // stamping updated_at as the activity it is. It returns how many it released.
 func (ls *LocalStorage) ReleaseHeldExecutions(ctx context.Context, agentNodeID string, ids []string) (int, error) {
-	return ls.endHolds(ctx, ids, func(tx *sqlTx, id string, now time.Time) (int64, error) {
+	return ls.endHolds(ctx, ids, false, func(tx *sqlTx, id string, now time.Time) (int64, error) {
 		res, err := tx.ExecContext(ctx, `UPDATE executions SET status_reason = NULL, updated_at = ?
 			WHERE execution_id = ? AND agent_node_id = ? AND status_reason = `+heldReasonSQL,
 			now, id, agentNodeID)
@@ -180,7 +180,7 @@ func (ls *LocalStorage) ReleaseHeldExecutions(ctx context.Context, agentNodeID s
 // returns how many it failed. A row that left the hold in the meantime (the
 // node came back, or it finished) is left alone.
 func (ls *LocalStorage) FailHeldExecutions(ctx context.Context, ids []string, reason, message string) (int, error) {
-	return ls.endHolds(ctx, ids, func(tx *sqlTx, id string, now time.Time) (int64, error) {
+	return ls.endHolds(ctx, ids, true, func(tx *sqlTx, id string, now time.Time) (int64, error) {
 		res, err := tx.ExecContext(ctx, `UPDATE executions
 			SET status = ?, status_reason = ?, error_message = ?, completed_at = ?, updated_at = ?
 			WHERE execution_id = ? AND status_reason = `+heldReasonSQL+` AND status IN `+holdableStatusesSQL,
@@ -201,8 +201,9 @@ func (ls *LocalStorage) FailHeldExecutions(ctx context.Context, ids []string, re
 }
 
 // endHolds runs end once per id in one transaction and counts the rows it
-// moved.
-func (ls *LocalStorage) endHolds(ctx context.Context, ids []string, end func(tx *sqlTx, id string, now time.Time) (int64, error)) (int, error) {
+// moved. When notifyTerminal is true, every moved execution fires the
+// post-commit terminal execution hooks.
+func (ls *LocalStorage) endHolds(ctx context.Context, ids []string, notifyTerminal bool, end func(tx *sqlTx, id string, now time.Time) (int64, error)) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
@@ -213,15 +214,25 @@ func (ls *LocalStorage) endHolds(ctx context.Context, ids []string, end func(tx 
 	defer rollbackTx(tx, "endHolds")
 	now := time.Now().UTC()
 	total := 0
+	var terminalIDs []string
+	collectTerminal := notifyTerminal && ls.hasExecutionTerminalHooks()
 	for _, id := range ids {
 		n, err := end(tx, id, now)
 		if err != nil {
 			return 0, fmt.Errorf("end hold on %s: %w", id, err)
 		}
-		total += int(n)
+		if n > 0 {
+			total += int(n)
+			if collectTerminal {
+				terminalIDs = append(terminalIDs, id)
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit end-hold transaction: %w", err)
+	}
+	for _, id := range terminalIDs {
+		ls.notifyExecutionTerminal(id)
 	}
 	return total, nil
 }

@@ -101,7 +101,7 @@ func persistLegacyAcknowledgement(ctx context.Context, storageProvider storage.S
 // createLegacyExecutionRecord writes the executions row for a legacy
 // /reasoners or /skills call before it is dispatched, so the agent's
 // status callback (POST /api/v1/executions/:id/status) finds it.
-func createLegacyExecutionRecord(ctx context.Context, storageProvider storage.StorageProvider, wfExec *types.WorkflowExecution) error {
+func createLegacyExecutionRecord(ctx context.Context, storageProvider storage.StorageProvider, wfExec *types.WorkflowExecution, callerDID string) error {
 	exec := &types.Execution{
 		ExecutionID:       wfExec.ExecutionID,
 		RunID:             wfExec.WorkflowID,
@@ -109,6 +109,7 @@ func createLegacyExecutionRecord(ctx context.Context, storageProvider storage.St
 		AgentNodeID:       wfExec.AgentNodeID,
 		ReasonerID:        wfExec.ReasonerID,
 		NodeID:            wfExec.AgentNodeID,
+		CallerDID:         strings.TrimSpace(callerDID),
 		Status:            string(types.ExecutionStatusRunning),
 		InputPayload:      json.RawMessage(wfExec.InputData),
 		SessionID:         wfExec.SessionID,
@@ -380,7 +381,7 @@ func ExecuteReasonerHandler(storageProvider storage.StorageProvider) gin.Handler
 				return
 			}
 		}
-		if err := createLegacyExecutionRecord(ctx, storageProvider, workflowExecution); err != nil {
+		if err := createLegacyExecutionRecord(ctx, storageProvider, workflowExecution, middleware.GetVerifiedCallerDID(c)); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create execution record"})
 			return
 		}
@@ -848,7 +849,7 @@ func ExecuteSkillHandler(storageProvider storage.StorageProvider) gin.HandlerFun
 				return
 			}
 		}
-		if err := createLegacyExecutionRecord(ctx, storageProvider, workflowExecution); err != nil {
+		if err := createLegacyExecutionRecord(ctx, storageProvider, workflowExecution, middleware.GetVerifiedCallerDID(c)); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create execution record"})
 			return
 		}

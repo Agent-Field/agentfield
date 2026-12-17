@@ -51,6 +51,21 @@ func (m *mockTagApprovalStorage) RegisterAgent(_ context.Context, node *types.Ag
 	return nil
 }
 
+func (m *mockTagApprovalStorage) UpdateAgentLocked(_ context.Context, id, _ string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	updated, err := fn(m.agents[id])
+	if err != nil {
+		return err
+	}
+	if updated == nil {
+		return nil
+	}
+	if m.registerErr != nil {
+		return m.registerErr
+	}
+	m.agents[updated.ID] = updated
+	return nil
+}
+
 func (m *mockTagApprovalStorage) ListAgentsByLifecycleStatus(_ context.Context, status types.AgentLifecycleStatus) ([]*types.AgentNode, error) {
 	var result []*types.AgentNode
 	for _, agent := range m.agents {
