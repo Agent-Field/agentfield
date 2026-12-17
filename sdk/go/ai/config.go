@@ -27,6 +27,14 @@ const defaultRuncrateBaseURL = "https://api.runcrate.ai/v1"
 // names, e.g. "deepseek-v4-flash".
 const defaultCloudGPUBaseURL = "https://cloudgpu.app/v1"
 
+// defaultMaxTokens is the default completion output cap applied by
+// DefaultConfig and, on request, by Config.ApplyDefaultCaps.
+const defaultMaxTokens = 4096
+
+// defaultTimeout is the default HTTP request lifetime applied by DefaultConfig
+// and, on request, by Config.ApplyDefaultCaps.
+const defaultTimeout = 30 * time.Second
+
 // Config holds AI/LLM configuration for making API calls.
 type Config struct {
 	// API Key for the selected provider: OpenAI, Infron,
@@ -53,6 +61,17 @@ type Config struct {
 
 	// HTTP timeout for requests
 	Timeout time.Duration
+
+	// ApplyDefaultCaps opts a hand-built configuration into the SDK's
+	// default completion caps. When true, NewClient fills zero-valued
+	// MaxTokens and Timeout with defaultMaxTokens (4096) and defaultTimeout
+	// (30s) on a copy before validating, leaving the caller's struct
+	// untouched. Explicitly set nonzero caps are honored; only zero caps
+	// are filled. Temperature is deliberately excluded (0.0 is a legal
+	// value). Off by default (false), so a partial configuration keeps its
+	// current uncapped behavior: completions that succeed today without a
+	// cap or timeout are not cut off.
+	ApplyDefaultCaps bool
 
 	// Optional: Site URL for OpenRouter rankings
 	SiteURL string
@@ -151,8 +170,8 @@ func DefaultConfig() *Config {
 		BaseURL:     baseURL,
 		Model:       model,
 		Temperature: 0.7,
-		MaxTokens:   4096,
-		Timeout:     30 * time.Second,
+		MaxTokens:   defaultMaxTokens,
+		Timeout:     defaultTimeout,
 	}
 	switch {
 	case cfg.IsOpenRouter():

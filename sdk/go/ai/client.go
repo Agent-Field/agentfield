@@ -61,6 +61,20 @@ func NewClient(config *Config, opts ...ClientOption) (*Client, error) {
 		config = DefaultConfig()
 	}
 
+	if config.ApplyDefaultCaps {
+		// Fill only the zero-valued caps with the SDK defaults, on a copy
+		// so the caller's struct is not mutated. Explicit nonzero caps are
+		// honored as configured; a zero cap means "use the default".
+		merged := *config
+		if merged.MaxTokens == 0 {
+			merged.MaxTokens = defaultMaxTokens
+		}
+		if merged.Timeout == 0 {
+			merged.Timeout = defaultTimeout
+		}
+		config = &merged
+	}
+
 	if err := config.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}

@@ -103,6 +103,22 @@ aiConfig := &ai.Config{
 }
 ```
 
+A hand-built config with zero-valued `MaxTokens` and `Timeout` is uncapped:
+the client sends no output cap and the HTTP request has no timeout. Set
+`ApplyDefaultCaps: true` to opt explicitly into the SDK defaults — `NewClient`
+then fills zero-valued `MaxTokens` (4096) and `Timeout` (30s) on a copy, leaving
+the config struct untouched. Explicitly set values are always honored; the
+flag only fills zeros (temperature is not touched: 0.0 is a legal value).
+
+```go
+aiConfig := &ai.Config{
+    APIKey:           "sk-...",
+    BaseURL:          "https://api.openai.com/v1",
+    Model:            "gpt-4o",
+    ApplyDefaultCaps: true, // bound MaxTokens=4096 and Timeout=30s when zero
+}
+```
+
 ### OpenRouter Configuration
 
 ```go
