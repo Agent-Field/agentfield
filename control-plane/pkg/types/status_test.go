@@ -71,3 +71,23 @@ func TestAgentNodeHoldsExecutionsOfflineReadsRegistrationMetadata(t *testing.T) 
 	}
 }
 
+func TestClearAwaitingChildReasonOnTerminalStatus(t *testing.T) {
+	marker := ExecutionReasonAwaitingChild
+	other := "child_call_failed"
+
+	if got := ClearAwaitingChildReasonOnTerminalStatus(string(ExecutionStatusSucceeded), nil); got != nil {
+		t.Fatalf("nil reason must stay nil, got %q", *got)
+	}
+	if got := ClearAwaitingChildReasonOnTerminalStatus(string(ExecutionStatusSucceeded), &marker); got != nil {
+		t.Fatalf("a terminal status must drop the awaiter marker, got %q", *got)
+	}
+	if got := ClearAwaitingChildReasonOnTerminalStatus("timeout", &marker); got != nil {
+		t.Fatalf("timeout is terminal and must drop the awaiter marker, got %q", *got)
+	}
+	if got := ClearAwaitingChildReasonOnTerminalStatus(string(ExecutionStatusWaiting), &marker); got == nil || *got != marker {
+		t.Fatalf("a non-terminal status must keep the awaiter marker, got %v", got)
+	}
+	if got := ClearAwaitingChildReasonOnTerminalStatus(string(ExecutionStatusSucceeded), &other); got == nil || *got != other {
+		t.Fatalf("a terminal status must keep any other reason, got %v", got)
+	}
+}
