@@ -244,6 +244,9 @@ func (s *nodeRESTStorageStub) SetTriggerOverride(context.Context, string, bool, 
 func (s *nodeRESTStorageStub) ConvertTriggerToUIManaged(context.Context, string) error {
 	return nil
 }
+func (s *nodeRESTStorageStub) RevokeAgentTagVC(context.Context, string) error {
+	return nil
+}
 
 type didServiceStub struct{}
 

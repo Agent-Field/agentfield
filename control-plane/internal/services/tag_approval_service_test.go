@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/config"
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,7 +82,18 @@ func (m *mockTagApprovalStorage) StoreAgentTagVC(_ context.Context, agentID, age
 	return nil
 }
 
+func (m *mockTagApprovalStorage) GetAgentTagVC(_ context.Context, agentID string) (*types.AgentTagVCRecord, error) {
+	rec, ok := m.tagVCs[agentID]
+	if !ok {
+		return nil, fmt.Errorf("%w for agent %s", storage.ErrAgentTagVCNotFound, agentID)
+	}
+	return rec, nil
+}
+
 func (m *mockTagApprovalStorage) RevokeAgentTagVC(_ context.Context, agentID string) error {
+	if _, ok := m.tagVCs[agentID]; !ok {
+		return fmt.Errorf("%w for agent %s", storage.ErrNoActiveAgentTagVC, agentID)
+	}
 	delete(m.tagVCs, agentID)
 	return nil
 }
