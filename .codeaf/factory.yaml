@@ -77,8 +77,12 @@ steps:
     prompt: >-
       Run the repository's existing tests for every area the change touches, plus the new tests,
       and fix any failure the change caused. For Python, make a virtual environment first
-      (`python3 -m venv .venv`) and install the package with its test extras there. If the tests
-      can't run here, report done: false with the exact blocker.
+      (`python3 -m venv .venv`) and install the package with its test extras there. Run Go tests
+      inside a module (control-plane, sdk/go, an example's folder): the repository root has no
+      go.mod. If the change touches only documentation (Markdown), don't run code test suites:
+      check every path, command, file name and version the changed text names against the
+      repository, and report what you checked. If the tests can't run here, report done: false
+      with the exact blocker.
     until: green
     max: 3
 
@@ -96,7 +100,9 @@ steps:
     prompt: >-
       Prove with measured command output that (1) automated tests were added or changed and they
       exercise the changed behaviour, naming the tests, and (2) the repository's existing tests
-      for the touched areas ran and passed. If the change could not be tested, or the tests could
+      for the touched areas ran and passed. For a change that touches only documentation, prove
+      instead, with command output, that every path, command and version the changed text names
+      exists in the repository as written. If the change could not be tested, or the tests could
       not run, mark that claim ok: false with the reason so an engineer is brought in.
     until: proven
     max: 3
@@ -104,4 +110,4 @@ steps:
   testability:
     label: Testability check
     kind: gate
-    pass: manager when the change has passing automated tests that exercise the changed behaviour and the repository's existing tests for the touched areas ran and passed
+    pass: manager when the change has passing automated tests that exercise the changed behaviour and the repository's existing tests for the touched areas ran and passed, or when the change touches only documentation and every path, command and version it names was checked against the repository
