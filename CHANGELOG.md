@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.26] - 2026-12-17
+
+
+### Other
+
+- TypeScript SDK: a held call's error says where to poll, and a rejected agent stops (#1322)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (624a36e)
+
 ## [0.1.148-rc.25] - 2026-12-17
 
 
