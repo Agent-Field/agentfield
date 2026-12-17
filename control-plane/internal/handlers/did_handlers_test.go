@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/config"
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
 	"github.com/gin-gonic/gin"
@@ -326,6 +330,22 @@ func TestCreateWorkflowVCHandler(t *testing.T) {
 	var payload types.WorkflowVC
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &payload))
 	require.Equal(t, "workflow-vc", payload.WorkflowVCID)
+
+	// ErrWorkflowNotFound maps to 404 Not Found.
+	notFoundHandler := NewDIDHandlers(&fakeDIDService{}, &fakeVCService{
+		createWorkflowFn: func(workflowID, sessionID string, execIDs []string) (*types.WorkflowVC, error) {
+			return nil, fmt.Errorf("%w: %s", services.ErrWorkflowNotFound, workflowID)
+		},
+	})
+	notFoundRouter := gin.New()
+	notFoundRouter.POST("/api/v1/did/workflow/:workflow_id/vc", notFoundHandler.CreateWorkflowVC)
+
+	req404 := httptest.NewRequest(http.MethodPost, "/api/v1/did/workflow/wf-missing/vc", strings.NewReader(`{"execution_vc_ids":["vc-fake"],"status":"succeeded"}`))
+	req404.Header.Set("Content-Type", "application/json")
+	resp404 := httptest.NewRecorder()
+	notFoundRouter.ServeHTTP(resp404, req404)
+	require.Equal(t, http.StatusNotFound, resp404.Code)
+	require.Contains(t, resp404.Body.String(), "no stored execution VCs")
 }
 
 func TestExportVCsHandler(t *testing.T) {
@@ -424,4 +444,118 @@ func TestCreateExecutionVC_ReturnsVCInfo(t *testing.T) {
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &payload))
 	require.Equal(t, "vc-1", payload["vc_id"])
 	require.Equal(t, "exec-1", payload["execution_id"])
+}
+
+// Round 7, section 1: a repeat POST of the workflow VC used to return 500 on
+// SQLite, because every call mints a new workflow_vc_id for the same
+// (workflow_id, session_id) and idx_workflow_vcs_workflow_session rejected the
+// second row. This runs the real handler over the real VCService and a real
+// LocalStorage (where that unique index exists), with stored receipts.
+func TestCreateWorkflowVC_HandlerTwiceOnSQLiteReturns200(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	tempDir := t.TempDir()
+
+	ls := storage.NewLocalStorage(storage.LocalStorageConfig{})
+	require.NoError(t, ls.Initialize(ctx, storage.StorageConfig{
+		Mode: "local",
+		Local: storage.LocalStorageConfig{
+			DatabasePath: filepath.Join(tempDir, "did-workflow-vc.db"),
+			KVStorePath:  filepath.Join(tempDir, "did-workflow-vc.bolt"),
+		},
+	}))
+	t.Cleanup(func() { _ = ls.Close(context.Background()) })
+
+	ksDir := filepath.Join(tempDir, "keys")
+	ks, err := services.NewKeystoreService(&config.KeystoreConfig{Path: ksDir, Type: "local"})
+	require.NoError(t, err)
+
+	didCfg := &config.DIDConfig{
+		Enabled:  true,
+		Keystore: config.KeystoreConfig{Path: ksDir, Type: "local"},
+		VCRequirements: config.VCRequirements{
+			RequireVCForExecution: true,
+			PersistExecutionVC:    true,
+			HashSensitiveData:     true,
+		},
+	}
+	reg := services.NewDIDRegistryWithStorage(ls)
+	require.NoError(t, reg.Initialize())
+	didSvc := services.NewDIDService(didCfg, ks, reg)
+	require.NoError(t, didSvc.Initialize("did-workflow-vc-server"))
+
+	vcSvc := services.NewVCService(didCfg, didSvc, ls)
+	require.NoError(t, vcSvc.Initialize())
+
+	// Stored receipts for the workflow: two control-plane-signed execution VCs.
+	// A stored execution row routes GenerateExecutionVC through the record
+	// path, so the receipts carry control-plane facts (not facts_source=request)
+	// and count toward the workflow VC.
+	agentReg, err := didSvc.RegisterAgent(&types.DIDRegistrationRequest{
+		AgentNodeID: "wf-vc-node",
+		Reasoners:   []types.ReasonerDefinition{{ID: "work"}},
+	})
+	require.NoError(t, err)
+	require.True(t, agentReg.Success, agentReg.Error)
+	require.NoError(t, ls.RegisterAgent(ctx, &types.AgentNode{
+		ID:        "wf-vc-node",
+		BaseURL:   "http://127.0.0.1:9291",
+		Reasoners: []types.ReasonerDefinition{{ID: "work"}},
+	}))
+	now := time.Now().UTC()
+	sessionID := "sess-repeat-vc"
+	for _, execID := range []string{"exec-wf-vc-1", "exec-wf-vc-2"} {
+		require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+			ExecutionID:   execID,
+			RunID:         "wf-repeat-vc",
+			AgentNodeID:   "wf-vc-node",
+			ReasonerID:    "work",
+			NodeID:        "wf-vc-node",
+			CallerDID:     agentReg.IdentityPackage.AgentDID.DID,
+			Status:        types.ExecutionStatusSucceeded,
+			InputPayload:  json.RawMessage(`{"in":true}`),
+			ResultPayload: json.RawMessage(`{"out":true}`),
+			StartedAt:     now,
+			CompletedAt:   &now,
+		}))
+		execVC, err := vcSvc.GenerateExecutionVC(&types.ExecutionContext{
+			ExecutionID:  execID,
+			WorkflowID:   "wf-repeat-vc",
+			SessionID:    sessionID,
+			CallerDID:    agentReg.IdentityPackage.AgentDID.DID,
+			AgentNodeDID: agentReg.IdentityPackage.AgentDID.DID,
+			Timestamp:    now,
+		}, []byte(`{"in":true}`), []byte(`{"out":true}`), "succeeded", nil, 1)
+		require.NoError(t, err)
+		require.NotNil(t, execVC)
+	}
+	stored, err := ls.ListExecutionVCs(ctx, types.VCFilters{WorkflowID: strPtr("wf-repeat-vc")})
+	require.NoError(t, err)
+	require.Len(t, stored, 2, "the workflow must have stored receipts before the POSTs")
+
+	router := gin.New()
+	router.POST("/api/v1/did/workflow/:workflow_id/vc", NewDIDHandlers(didSvc, vcSvc).CreateWorkflowVC)
+
+	post := func(step int) types.WorkflowVC {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/did/workflow/wf-repeat-vc/vc",
+			strings.NewReader(`{"session_id":"`+sessionID+`","execution_vc_ids":["vc-a"]}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		require.Equal(t, http.StatusOK, resp.Code, "POST %d: %s", step, resp.Body.String())
+		var payload types.WorkflowVC
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &payload))
+		return payload
+	}
+
+	first := post(1)
+	second := post(2)
+	require.NotEqual(t, first.WorkflowVCID, second.WorkflowVCID, "each POST mints a new workflow_vc_id")
+
+	// The storage now holds one row for the workflow+session, the newest one.
+	infos, err := ls.ListWorkflowVCs(ctx, "wf-repeat-vc")
+	require.NoError(t, err)
+	require.Len(t, infos, 1)
+	require.Equal(t, second.WorkflowVCID, infos[0].WorkflowVCID)
 }

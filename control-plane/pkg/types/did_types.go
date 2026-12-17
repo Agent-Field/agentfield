@@ -181,6 +181,20 @@ type ExecutionContext struct {
 	AgentNodeDID string    `json:"agent_node_did"`
 	Timestamp    time.Time `json:"timestamp"`
 	ParentVCID   string    `json:"parent_vc_id,omitempty"`
+	// AuthenticatedCallerDID is populated solely by HTTP handlers from the
+	// cryptographically verified DIDAuthMiddleware context (never from JSON input).
+	AuthenticatedCallerDID string `json:"-"`
+	// AuthenticatedCallerAgentID is populated from API-key middleware's
+	// CallerAgentIDKey (the client-supplied X-Caller-Agent-ID / X-Agent-Node-ID
+	// header after validating the shared API key). It is NOT verified per-agent;
+	// any holder of the shared API key can supply any agent ID. With DID auth off
+	// it is used only as a consistency check, not authentication.
+	AuthenticatedCallerAgentID string `json:"-"`
+	// RequireVerifiedCaller, when true (DID authentication enabled), requires a
+	// cryptographically verified AuthenticatedCallerDID matching the posting agent
+	// for new execution_ids under a stored workflow instead of falling back to
+	// unverified headers or the request body.
+	RequireVerifiedCaller bool `json:"-"`
 }
 
 // VCDocument represents a complete verifiable credential document.
@@ -352,6 +366,16 @@ type WorkflowVCChainRequest struct {
 	WorkflowID string `json:"workflow_id"`
 }
 
+// VerificationMetadata contains informational export metadata for offline verification.
+// ControlPlaneDID is informational only; verifiers must pin it explicitly (e.g. via --issuer).
+type VerificationMetadata struct {
+	ExportVersion   string `json:"export_version,omitempty"`
+	TotalSignatures int    `json:"total_signatures"`
+	BundledDIDs     int    `json:"bundled_dids"`
+	ExportTimestamp string `json:"export_timestamp,omitempty"`
+	ControlPlaneDID string `json:"control_plane_did,omitempty"`
+}
+
 // WorkflowVCChainResponse represents the response containing a workflow VC chain.
 type WorkflowVCChainResponse struct {
 	WorkflowID   string        `json:"workflow_id"`
@@ -361,6 +385,8 @@ type WorkflowVCChainResponse struct {
 	Status       string        `json:"status"`
 	// Enhanced: DID resolution bundle for offline verification
 	DIDResolutionBundle map[string]DIDResolutionEntry `json:"did_resolution_bundle,omitempty"`
+	// VerificationMetadata holds informational export metadata (including control_plane_did).
+	VerificationMetadata *VerificationMetadata `json:"verification_metadata,omitempty"`
 	// UnresolvedDIDs lists DIDs referenced by the chain whose public keys could
 	// not be included, so callers can tell the chain is not fully verifiable.
 	UnresolvedDIDs []string `json:"unresolved_dids,omitempty"`

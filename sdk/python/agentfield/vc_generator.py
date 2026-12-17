@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import requests
 from datetime import datetime, timezone
 
+from .did_auth import DIDAuthenticator
 from .logger import get_logger
 from .status import normalize_status
 
@@ -61,17 +62,37 @@ class VCGenerator:
     - Integration with AgentField Server
     """
 
-    def __init__(self, agentfield_server_url: str, api_key: Optional[str] = None):
+    def __init__(
+        self,
+        agentfield_server_url: str,
+        api_key: Optional[str] = None,
+        did_authenticator: Optional[DIDAuthenticator] = None,
+    ):
         """
         Initialize VC Generator.
 
         Args:
             agentfield_server_url: URL of the AgentField Server
             api_key: Optional API key for authentication
+            did_authenticator: Optional DIDAuthenticator used to sign
+                POST /api/v1/execution/vc requests when DID auth is configured
         """
         self.agentfield_server_url = agentfield_server_url.rstrip("/")
         self.api_key = api_key
         self.enabled = False
+        self._did_authenticator: Optional[DIDAuthenticator] = did_authenticator
+
+    def set_did_authenticator(
+        self, did_authenticator: Optional[DIDAuthenticator]
+    ) -> None:
+        """Attach a DIDAuthenticator used to sign execution VC posts."""
+        self._did_authenticator = did_authenticator
+
+    def set_did_credentials(self, did: str, private_key_jwk: str) -> bool:
+        """Configure DID credentials used to sign execution VC posts."""
+        if self._did_authenticator is None:
+            self._did_authenticator = DIDAuthenticator()
+        return self._did_authenticator.set_credentials(did, private_key_jwk)
 
     def _get_auth_headers(self) -> Dict[str, str]:
         """Return auth headers if API key is configured."""
@@ -138,15 +159,30 @@ class VCGenerator:
                 "duration_ms": duration_ms,
             }
 
-            # Send VC generation request to AgentField Server
+            # Send VC generation request to AgentField Server.
+            # When DID auth credentials are configured, serialize once and sign the exact
+            # wire bytes so control-plane DIDAuthMiddleware verifies the caller.
             headers = {"Content-Type": "application/json"}
             headers.update(self._get_auth_headers())
-            response = requests.post(
-                f"{self.agentfield_server_url}/api/v1/execution/vc",
-                json=vc_data,
-                headers=headers,
-                timeout=10,
-            )
+            if (
+                self._did_authenticator is not None
+                and self._did_authenticator.is_configured
+            ):
+                body_bytes = json.dumps(vc_data, separators=(",", ":")).encode("utf-8")
+                headers.update(self._did_authenticator.sign_headers(body_bytes))
+                response = requests.post(
+                    f"{self.agentfield_server_url}/api/v1/execution/vc",
+                    data=body_bytes,
+                    headers=headers,
+                    timeout=10,
+                )
+            else:
+                response = requests.post(
+                    f"{self.agentfield_server_url}/api/v1/execution/vc",
+                    json=vc_data,
+                    headers=headers,
+                    timeout=10,
+                )
 
             if response.status_code == 200:
                 result = response.json()

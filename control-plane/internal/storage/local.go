@@ -1217,6 +1217,9 @@ func buildWorkflowVCTableSQL(tableName string, includeIfNotExists bool) string {
 		completed_steps INTEGER DEFAULT 0,
 		storage_uri TEXT DEFAULT '',
 		document_size_bytes INTEGER DEFAULT 0,
+		issuer_did TEXT DEFAULT '',
+		vc_document TEXT DEFAULT '',
+		signature TEXT DEFAULT '',
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 	);`, keyword, tableName)
@@ -1513,6 +1516,21 @@ func (ls *LocalStorage) runMigrations() error {
 			version:     "015",
 			description: "Backfill group_id on agent_nodes with id",
 			sql:         `UPDATE agent_nodes SET group_id = id WHERE group_id = '' OR group_id IS NULL;`,
+		},
+		{
+			version:     "016",
+			description: "Add issuer_did column to workflow_vcs",
+			sql:         `ALTER TABLE workflow_vcs ADD COLUMN issuer_did TEXT DEFAULT '';`,
+		},
+		{
+			version:     "017",
+			description: "Add vc_document column to workflow_vcs",
+			sql:         `ALTER TABLE workflow_vcs ADD COLUMN vc_document TEXT DEFAULT '';`,
+		},
+		{
+			version:     "018",
+			description: "Add signature column to workflow_vcs",
+			sql:         `ALTER TABLE workflow_vcs ADD COLUMN signature TEXT DEFAULT '';`,
 		},
 	}
 

@@ -512,15 +512,18 @@ func TestIdentityContinuity_OtherRegistryDIDsStayResolvable(t *testing.T) {
 	requireKeyMatchesDID(t, own.DID, own.PrivateKeyJWK)
 	require.NotEmpty(t, own.X25519PrivateKeyJWK)
 
-	// Credentials issued by the other registry still verify, but the active
-	// server cannot sign as one of its identities.
+	// Credentials issued by the other registry still verify, the active server
+	// signs new receipts with its own control-plane DID, and it still cannot
+	// sign directly as an inactive registry identity.
 	vcServiceB := NewVCService(svcB.config, svcB, env.provider)
 	require.NoError(t, vcServiceB.Initialize())
 	result, err := vcServiceB.VerifyVC(signedByA.VCDocument)
 	require.NoError(t, err)
 	require.True(t, result.Valid, "%s %s", result.Message, result.Error)
 
-	_, err = vcServiceB.GenerateExecutionVC(&types.ExecutionContext{
+	rootB, err := svcB.GetControlPlaneIssuerDID()
+	require.NoError(t, err)
+	signedByB, err := vcServiceB.GenerateExecutionVC(&types.ExecutionContext{
 		ExecutionID:  "exec-b",
 		WorkflowID:   "workflow-b",
 		SessionID:    "session-b",
@@ -528,6 +531,11 @@ func TestIdentityContinuity_OtherRegistryDIDsStayResolvable(t *testing.T) {
 		AgentNodeDID: fromA.IdentityPackage.AgentDID.DID,
 		Timestamp:    time.Now(),
 	}, []byte(`{"in":1}`), []byte(`{"out":1}`), "succeeded", nil, 10)
+	require.NoError(t, err)
+	require.NotNil(t, signedByB)
+	require.Equal(t, rootB, signedByB.IssuerDID)
+
+	_, err = vcServiceB.signVC(&types.VCDocument{}, identity)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cannot sign")
 	require.Contains(t, err.Error(), "inactive registry")

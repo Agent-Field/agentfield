@@ -32,9 +32,8 @@ func TestVCService_GenerateExecutionVC_LogsWarnWhenEnsureAgentDIDFails(t *testin
 		},
 	}
 
-	// Intentionally leave didService uninitialized so EnsureAgentDID fails with
-	// a registry-not-initialized error while DID & VC generation are enabled.
 	didService := NewDIDService(didCfg, ks, registry)
+	require.NoError(t, didService.Initialize("vc-ensure-warn-srv"))
 	vcService := NewVCService(didCfg, didService, provider)
 	require.NoError(t, vcService.Initialize())
 
@@ -45,6 +44,18 @@ func TestVCService_GenerateExecutionVC_LogsWarnWhenEnsureAgentDIDFails(t *testin
 		Reasoners: []types.ReasonerDefinition{{ID: "run"}},
 	}
 	require.NoError(t, provider.RegisterAgent(ctx, node))
+
+	regResp, err := didService.RegisterAgent(&types.DIDRegistrationRequest{
+		AgentNodeID: node.ID,
+		Reasoners:   node.Reasoners,
+	})
+	require.NoError(t, err)
+	require.True(t, regResp.Success)
+
+	// Quarantine the agent DID so EnsureAgentDID fails while the control plane can still sign.
+	registry.mu.Lock()
+	registry.quarantined[regResp.IdentityPackage.AgentDID.DID] = "quarantined for warn test"
+	registry.mu.Unlock()
 
 	now := time.Now().UTC()
 	require.NoError(t, provider.CreateExecutionRecord(ctx, &types.Execution{
@@ -75,12 +86,16 @@ func TestVCService_GenerateExecutionVC_LogsWarnWhenEnsureAgentDIDFails(t *testin
 		Timestamp:    now,
 	}, []byte(`{"q":"hi"}`), []byte(`{"a":"ok"}`), "succeeded", nil, 15)
 
+	cpDID, cpErr := didService.GetControlPlaneIssuerDID()
+	require.NoError(t, cpErr)
 	require.NoError(t, err)
-	require.Nil(t, vc, "VC generation must skip gracefully when EnsureAgentDID fails and no CallerDID exists")
+	require.NotNil(t, vc, "control plane must still issue a receipt when EnsureAgentDID fails")
+	require.Equal(t, cpDID, vc.IssuerDID)
+	require.Empty(t, vc.TargetDID)
 
 	logged := logBuf.String()
 	require.Contains(t, logged, `"level":"warn"`)
-	require.Contains(t, logged, "Failed to ensure missing agent DID before execution VC issuance")
+	require.Contains(t, logged, "Failed to ensure agent DID before execution VC issuance")
 	require.Contains(t, logged, "exec-ensure-fail-1")
 	require.Contains(t, logged, node.ID)
 }

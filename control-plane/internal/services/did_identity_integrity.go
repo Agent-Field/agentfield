@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/didkey"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
@@ -43,21 +44,10 @@ func didKeyFromPublicKey(publicKey ed25519.PublicKey) string {
 	return "did:key:z" + base64.RawURLEncoding.EncodeToString(multicodecKey)
 }
 
-// publicKeyFromDIDKey decodes the Ed25519 public key embedded in a control-plane
-// did:key identifier. The DID itself is the public key, so this needs no state.
+// publicKeyFromDIDKey decodes the Ed25519 public key embedded in a did:key
+// identifier via the shared bounded decoder.
 func publicKeyFromDIDKey(did string) (ed25519.PublicKey, error) {
-	const prefix = "did:key:z"
-	if !strings.HasPrefix(did, prefix) {
-		return nil, fmt.Errorf("not a did:key identifier")
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(did, prefix))
-	if err != nil {
-		return nil, fmt.Errorf("invalid did:key encoding: %w", err)
-	}
-	if len(raw) != 2+ed25519.PublicKeySize || raw[0] != 0xed || raw[1] != 0x01 {
-		return nil, fmt.Errorf("did:key does not encode an Ed25519 public key")
-	}
-	return ed25519.PublicKey(raw[2:]), nil
+	return didkey.DecodeEd25519PublicKey(did)
 }
 
 // publicKeyJWKFromDIDKey returns the public JWK for a control-plane did:key.

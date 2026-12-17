@@ -24,9 +24,11 @@ func TestG3VCFallbackCallerIssuer(t *testing.T) {
 	}, []byte(`{}`), []byte(`{}`), "succeeded", nil, 1)
 	require.NoError(t, err)
 	require.NotNil(t, execution)
+	cpDID, err := svc.GetControlPlaneIssuerDID()
+	require.NoError(t, err)
 	var document types.VCDocument
 	require.NoError(t, json.Unmarshal(execution.VCDocument, &document))
-	require.Equal(t, pkg.AgentDID.DID, document.Issuer)
+	require.Equal(t, cpDID, document.Issuer)
 	require.Equal(t, execution.IssuerDID, document.Issuer)
 	require.Equal(t, document.Issuer+"#key-1", document.Proof.VerificationMethod)
 	verified, err := vc.VerifyVC(execution.VCDocument)
@@ -55,14 +57,13 @@ func TestG3VCHistoricalDocumentIssuer(t *testing.T) {
 			require.NoError(t, json.Unmarshal(execution.VCDocument, &document))
 			document.Issuer = ""
 			if kind == "mismatched-resolvable" {
-				document.Issuer, err = svc.GetControlPlaneIssuerDID()
-				require.NoError(t, err)
+				document.Issuer = pkg.AgentDID.DID
 			} else if kind == "unresolvable" {
 				document.Issuer = "did:web:127.0.0.1:missing"
 			}
 			// Reproduce the old issuance defect: a valid signature over an empty
 			// document issuer, with a valid signer retained in execution metadata.
-			identity, err := svc.ResolveDID(pkg.AgentDID.DID)
+			identity, err := svc.ResolveDID(execution.IssuerDID)
 			require.NoError(t, err)
 			document.Proof.ProofValue, err = vc.signVC(&document, identity)
 			require.NoError(t, err)
@@ -84,7 +85,7 @@ func TestG3VCHistoricalDocumentIssuer(t *testing.T) {
 				expected = fmt.Sprintf("execution-vc:%s:document-issuer:empty-or-invalid", execution.VCID)
 			}
 			require.Equal(t, []string{expected}, chain.UnresolvedDIDs)
-			require.Contains(t, chain.DIDResolutionBundle, pkg.AgentDID.DID)
+			require.Contains(t, chain.DIDResolutionBundle, execution.IssuerDID)
 			if kind == "mismatched-resolvable" {
 				require.Contains(t, chain.DIDResolutionBundle, document.Issuer)
 			}

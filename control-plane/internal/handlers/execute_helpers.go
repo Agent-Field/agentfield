@@ -1315,6 +1315,9 @@ func ensureCompletionWorker() {
 					job.done <- err
 					close(job.done)
 				}
+				if job.tracked {
+					completionAsyncWG.Done()
+				}
 			}
 		}()
 	})
@@ -1330,10 +1333,13 @@ func processCompletionJob(job completionJob) error {
 
 func enqueueCompletion(job completionJob) error {
 	ensureCompletionWorker()
+	job.tracked = true
+	completionAsyncWG.Add(1)
 	select {
 	case completionQueue <- job:
 		return nil
 	default:
+		completionAsyncWG.Done()
 		return fmt.Errorf("completion queue is full")
 	}
 }

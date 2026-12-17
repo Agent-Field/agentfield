@@ -396,6 +396,9 @@ type WorkflowVCModel struct {
 	CompletedSteps    int        `gorm:"column:completed_steps;default:0"`
 	StorageURI        string     `gorm:"column:storage_uri;default:''"`
 	DocumentSizeBytes int64      `gorm:"column:document_size_bytes;default:0"`
+	IssuerDID         string     `gorm:"column:issuer_did;default:''"`
+	VCDocument        string     `gorm:"column:vc_document;default:''"`
+	Signature         string     `gorm:"column:signature;default:''"`
 	CreatedAt         time.Time  `gorm:"column:created_at;autoCreateTime;index"`
 	UpdatedAt         time.Time  `gorm:"column:updated_at;autoUpdateTime"`
 }

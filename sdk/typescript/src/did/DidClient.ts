@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import axios, { type AxiosInstance } from 'axios';
+import { DIDAuthenticator } from '../client/DIDAuthenticator.js';
 import { httpAgent, httpsAgent } from '../utils/httpAgents.js';
 
 // ============================================================================
@@ -114,8 +115,14 @@ export interface GenerateCredentialParams {
 export class DidClient {
   private readonly http: AxiosInstance;
   private readonly defaultHeaders: Record<string, string>;
+  private readonly didAuthenticator: DIDAuthenticator;
 
-  constructor(baseUrl: string, defaultHeaders?: Record<string, string | number | boolean | undefined>) {
+  constructor(
+    baseUrl: string,
+    defaultHeaders?: Record<string, string | number | boolean | undefined>,
+    did?: string,
+    privateKeyJwk?: string
+  ) {
     this.http = axios.create({
       baseURL: baseUrl.replace(/\/$/, ''),
       timeout: 30000,
@@ -123,6 +130,19 @@ export class DidClient {
       httpsAgent
     });
     this.defaultHeaders = this.sanitizeHeaders(defaultHeaders ?? {});
+    this.didAuthenticator = new DIDAuthenticator(did, privateKeyJwk);
+  }
+
+  /**
+   * Configure DID credentials used to sign execution VC posts with Ed25519
+   * DID authentication headers (X-Caller-DID, X-DID-Signature, X-DID-Timestamp, X-DID-Nonce).
+   */
+  setDIDCredentials(did: string, privateKeyJwk: string): void {
+    this.didAuthenticator.setCredentials(did, privateKeyJwk);
+  }
+
+  get didAuthConfigured(): boolean {
+    return this.didAuthenticator.isConfigured;
   }
 
   /**
@@ -211,9 +231,29 @@ export class DidClient {
       duration_ms: params.durationMs ?? 0
     };
 
-    const res = await this.http.post('/api/v1/execution/vc', payload, {
-      headers: this.mergeHeaders(params.headers)
-    });
+    const mergedHeaders = this.mergeHeaders(params.headers);
+    let res;
+    if (this.didAuthenticator.isConfigured) {
+      const bodyStr = JSON.stringify(payload);
+      const didAuthHeaders = this.didAuthenticator.signRequest(Buffer.from(bodyStr));
+      const authKeysLower = new Set(Object.keys(didAuthHeaders).map((k) => k.toLowerCase()));
+      for (const key of Object.keys(mergedHeaders)) {
+        if (authKeysLower.has(key.toLowerCase()) || key.toLowerCase() === 'content-type') {
+          delete mergedHeaders[key];
+        }
+      }
+      res = await this.http.post('/api/v1/execution/vc', bodyStr, {
+        headers: {
+          ...mergedHeaders,
+          'Content-Type': 'application/json',
+          ...didAuthHeaders
+        }
+      });
+    } else {
+      res = await this.http.post('/api/v1/execution/vc', payload, {
+        headers: mergedHeaders
+      });
+    }
 
     return this.mapExecutionCredential(res.data);
   }

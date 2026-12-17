@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
+	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
 
@@ -247,7 +250,7 @@ func (h *DIDHandlers) VerifyVC(c *gin.Context) {
 // POST /api/v1/did/verify-audit
 // Query: resolve_web=true, did_resolver=<url>, verbose=true
 func (h *DIDHandlers) VerifyAuditBundle(c *gin.Context) {
-	HandleVerifyAuditBundle(c)
+	HandleVerifyAuditBundleWithTrust(c, h.didService, h.executionStore)
 }
 
 // VCChainVerifiableHeader is set to "false" on VC chain responses that cannot
@@ -298,6 +301,12 @@ func (h *DIDHandlers) GetWorkflowVCChain(c *gin.Context) {
 
 // CreateWorkflowVC handles workflow VC creation requests.
 // POST /api/v1/did/workflow/:workflow_id/vc
+//
+// The workflow VC is built and signed exclusively from the control-plane-stored
+// execution VCs for workflow_id (reusing the same builder as the chain/export
+// route). Request body fields (session_id, execution_vc_ids, status) are
+// accepted for API compatibility and ignored for what gets signed. Returns 404
+// without storing a row when the workflow has no stored execution VCs.
 func (h *DIDHandlers) CreateWorkflowVC(c *gin.Context) {
 	workflowID := c.Param("workflow_id")
 	if workflowID == "" {
@@ -308,8 +317,10 @@ func (h *DIDHandlers) CreateWorkflowVC(c *gin.Context) {
 	}
 
 	var req struct {
+		// Accepted for API compatibility; ignored when building the signed VC.
 		SessionID      string   `json:"session_id"`
 		ExecutionVCIDs []string `json:"execution_vc_ids"`
+		Status         string   `json:"status"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -320,9 +331,16 @@ func (h *DIDHandlers) CreateWorkflowVC(c *gin.Context) {
 		return
 	}
 
-	// Create workflow VC
+	// Create workflow VC from stored execution VCs only.
 	workflowVC, err := h.vcService.CreateWorkflowVC(workflowID, req.SessionID, req.ExecutionVCIDs)
 	if err != nil {
+		if errors.Is(err, services.ErrWorkflowNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{
+				"error":   "Workflow has no stored execution VCs",
+				"details": err.Error(),
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error":   "Failed to create workflow VC",
 			"details": err.Error(),
@@ -396,14 +414,20 @@ func (h *DIDHandlers) CreateExecutionVC(c *gin.Context) {
 	}
 
 	execCtx := &types.ExecutionContext{
-		ExecutionID:  req.ExecutionContext.ExecutionID,
-		WorkflowID:   req.ExecutionContext.WorkflowID,
-		SessionID:    req.ExecutionContext.SessionID,
-		CallerDID:    strings.TrimSpace(req.ExecutionContext.CallerDID),
-		TargetDID:    req.ExecutionContext.TargetDID,
-		AgentNodeDID: req.ExecutionContext.AgentNodeDID,
-		Timestamp:    timestamp,
-		ParentVCID:   req.ExecutionContext.ParentVCID,
+		ExecutionID:            req.ExecutionContext.ExecutionID,
+		WorkflowID:             req.ExecutionContext.WorkflowID,
+		SessionID:              req.ExecutionContext.SessionID,
+		CallerDID:              strings.TrimSpace(req.ExecutionContext.CallerDID),
+		TargetDID:              req.ExecutionContext.TargetDID,
+		AgentNodeDID:           req.ExecutionContext.AgentNodeDID,
+		Timestamp:              timestamp,
+		ParentVCID:             req.ExecutionContext.ParentVCID,
+		AuthenticatedCallerDID: strings.TrimSpace(middleware.GetVerifiedCallerDID(c)),
+	}
+	if callerID, exists := c.Get(string(middleware.CallerAgentIDKey)); exists {
+		if id, ok := callerID.(string); ok {
+			execCtx.AuthenticatedCallerAgentID = strings.TrimSpace(id)
+		}
 	}
 	inputData := req.InputData
 	outputData := req.OutputData
@@ -487,6 +511,20 @@ func (h *DIDHandlers) CreateExecutionVC(c *gin.Context) {
 		durationMS,
 	)
 	if err != nil {
+		if errors.Is(err, services.ErrExecutionConflict) {
+			c.JSON(http.StatusConflict, gin.H{
+				"error":   "Conflict with stored execution",
+				"details": err.Error(),
+			})
+			return
+		}
+		if errors.Is(err, services.ErrWorkflowExecutionForbidden) {
+			c.JSON(http.StatusForbidden, gin.H{
+				"error":   "Forbidden: execution receipt rejected for stored workflow (requires a verified caller matching a participating agent when DID auth is enabled; with DID auth off this is a body/header consistency check, not authentication)",
+				"details": err.Error(),
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error":   "Failed to generate execution VC",
 			"details": err.Error(),
@@ -612,14 +650,30 @@ func (h *DIDHandlers) ExportVCs(c *gin.Context) {
 		agentTagVCs = []*types.AgentTagVCRecord{}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	controlPlaneDID := ""
+	if cpProvider, ok := h.didService.(controlPlaneIssuerDIDProvider); ok {
+		if cpDID, cpErr := cpProvider.GetControlPlaneIssuerDID(); cpErr == nil {
+			controlPlaneDID = strings.TrimSpace(cpDID)
+		}
+	}
+
+	resp := gin.H{
 		"agent_dids":      agentDIDs,
 		"execution_vcs":   executionVCsExport,
 		"workflow_vcs":    workflowVCs,
 		"agent_tag_vcs":   agentTagVCs,
 		"total_count":     len(executionVCs) + len(workflowVCs) + len(agentTagVCs),
 		"filters_applied": filters,
-	})
+	}
+	if controlPlaneDID != "" {
+		resp["verification_metadata"] = types.VerificationMetadata{
+			ExportVersion:   "1.0",
+			TotalSignatures: len(executionVCs) + len(workflowVCs),
+			ExportTimestamp: time.Now().UTC().Format(time.RFC3339),
+			ControlPlaneDID: controlPlaneDID,
+		}
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // GetDIDDocument handles DID document requests (W3C DID standard).

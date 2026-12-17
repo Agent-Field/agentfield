@@ -113,8 +113,22 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 	}
 
 	step5 := VerificationStep{Step: 5, Description: "Performing comprehensive verification"}
-	enhancedVerifier := NewEnhancedVCVerifier(didResolutions, options.Verbose)
+	trustPolicy := newIssuerTrustPolicy(options)
+	enhancedVerifier := NewEnhancedVCVerifier(didResolutions, options.Verbose).WithTrustPolicy(trustPolicy)
 	comprehensiveResult := enhancedVerifier.VerifyEnhancedVCChain(enhancedChain)
+	for _, didRes := range result.DIDResolutions {
+		if !didRes.Success && strings.Contains(didRes.Error, "bundled key does not match did:key") {
+			comprehensiveResult.CriticalIssues = append(comprehensiveResult.CriticalIssues, VerificationIssue{
+				Type:        "did_key_bundle_mismatch",
+				Severity:    "critical",
+				Field:       "did_resolution_bundle",
+				Actual:      didRes.DID,
+				Description: didRes.Error,
+			})
+			comprehensiveResult.Valid = false
+			comprehensiveResult.OverallScore = enhancedVerifier.calculateOverallScore(comprehensiveResult)
+		}
+	}
 	if parseKind == "workflow" {
 		var declared struct {
 			Verifiable *bool `json:"verifiable"`
@@ -170,7 +184,10 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 			IssuerDID:      compResult.IssuerDID,
 			Valid:          compResult.Valid,
 			SignatureValid: compResult.SignatureValid,
+			IssuerTrusted:  compResult.IssuerTrusted,
 			FormatValid:    compResult.FormatValid,
+			FactsSource:    compResult.FactsSource,
+			CallerReported: compResult.CallerReported,
 			Status:         compResult.Status,
 			DurationMS:     compResult.DurationMS,
 			Timestamp:      compResult.Timestamp,
@@ -180,6 +197,9 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 		if compResult.Valid {
 			validCount++
 		}
+	}
+	if comprehensiveResult.WorkflowVerification != nil && comprehensiveResult.WorkflowVerification.SignatureValid {
+		validSignatures++
 	}
 
 	step5.Success = comprehensiveResult.Valid
@@ -204,14 +224,44 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 		result.VerificationSteps = append(result.VerificationSteps, step6)
 	}
 
-	result.SignatureValid = comprehensiveResult.SecurityAnalysis.SecurityScore > 80.0
+	result.SignatureValid = totalSignatures > 0 && validSignatures == totalSignatures && len(comprehensiveResult.SecurityAnalysis.TamperEvidence) == 0
+	result.IssuerTrusted = comprehensiveResult.SecurityAnalysis.TrustedIssuer
+	result.CallerReportedFacts = comprehensiveResult.CallerReportedFacts
 	result.Valid = comprehensiveResult.Valid
+	if len(comprehensiveResult.Warnings) > 0 {
+		seenWarnings := make(map[string]struct{}, len(comprehensiveResult.Warnings))
+		for _, w := range comprehensiveResult.Warnings {
+			if w.Description == "" {
+				continue
+			}
+			if _, ok := seenWarnings[w.Description]; ok {
+				continue
+			}
+			seenWarnings[w.Description] = struct{}{}
+			result.Warnings = append(result.Warnings, w.Description)
+		}
+	}
 
 	if result.Valid {
+		notes := make([]string, 0, 2)
+		if result.CallerReportedFacts {
+			if parseKind == "credential" {
+				notes = append(notes, "facts reported by the caller")
+			} else {
+				notes = append(notes, "includes facts reported by the caller")
+			}
+		}
+		if !result.IssuerTrusted {
+			notes = append(notes, "issuer not pinned")
+		}
+		subject := "Workflow VC chain"
 		if parseKind == "credential" {
-			result.Message = fmt.Sprintf("Verifiable credential verified successfully (Score: %.1f/100)", comprehensiveResult.OverallScore)
+			subject = "Verifiable credential"
+		}
+		if len(notes) > 0 {
+			result.Message = fmt.Sprintf("%s verified (%s; Score: %.1f/100)", subject, strings.Join(notes, "; "), comprehensiveResult.OverallScore)
 		} else {
-			result.Message = fmt.Sprintf("Workflow VC chain verified successfully (Score: %.1f/100)", comprehensiveResult.OverallScore)
+			result.Message = fmt.Sprintf("%s verified successfully (Score: %.1f/100)", subject, comprehensiveResult.OverallScore)
 		}
 	} else {
 		if hasNoVCsFoundIssue(comprehensiveResult.CriticalIssues) {
@@ -221,6 +271,20 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 			} else {
 				result.Error = fmt.Sprintf("%d critical issues detected", len(comprehensiveResult.CriticalIssues))
 			}
+		} else if result.SignatureValid && !result.IssuerTrusted && onlyTrustedIssuerIssues(comprehensiveResult.CriticalIssues) {
+			untrustedIssuers := make([]string, 0, len(comprehensiveResult.CriticalIssues))
+			for _, issue := range comprehensiveResult.CriticalIssues {
+				if issue.Actual != "" {
+					untrustedIssuers = append(untrustedIssuers, issue.Actual)
+				}
+			}
+			untrustedMsg := trustPolicy.untrustedMessage(untrustedIssuers...)
+			if parseKind == "credential" {
+				result.Message = fmt.Sprintf("Verifiable credential: %s (Score: %.1f/100)", untrustedMsg, comprehensiveResult.OverallScore)
+			} else {
+				result.Message = fmt.Sprintf("Workflow VC chain: %s (Score: %.1f/100)", untrustedMsg, comprehensiveResult.OverallScore)
+			}
+			result.Error = untrustedMsg
 		} else {
 			if parseKind == "credential" {
 				result.Message = fmt.Sprintf("Verifiable credential verification failed (Score: %.1f/100)", comprehensiveResult.OverallScore)
@@ -252,6 +316,18 @@ func hasNoVCsFoundIssue(issues []VerificationIssue) bool {
 		}
 	}
 	return false
+}
+
+func onlyTrustedIssuerIssues(issues []VerificationIssue) bool {
+	if len(issues) == 0 {
+		return false
+	}
+	for _, issue := range issues {
+		if issue.Type != "trusted_issuer" {
+			return false
+		}
+	}
+	return true
 }
 
 // declaredUnresolvedDIDs returns the DIDs an exported workflow chain reports

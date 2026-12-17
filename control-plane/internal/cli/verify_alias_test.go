@@ -33,7 +33,7 @@ func TestVerifyAlias_FlagsMatchVCVerify(t *testing.T) {
 	canonical := NewVCVerifyCommand()
 	alias := NewVerifyAliasCommand()
 
-	expected := []string{"format", "resolve-web", "did-resolver", "verbose"}
+	expected := []string{"format", "resolve-web", "did-resolver", "verbose", "issuer"}
 	for _, name := range expected {
 		assert.NotNilf(t, canonical.Flag(name),
 			"canonical `vc verify` is missing flag --%s — test fixture is stale", name)

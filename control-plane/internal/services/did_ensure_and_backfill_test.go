@@ -95,7 +95,10 @@ func TestVCService_GenerateExecutionVC_EnsuresMissingNodeDID(t *testing.T) {
 	ensured, err := didService.GetExistingAgentDID(node.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, ensured.DID)
-	require.Equal(t, ensured.DID, vc.IssuerDID)
+	cpDID, err := didService.GetControlPlaneIssuerDID()
+	require.NoError(t, err)
+	require.Equal(t, cpDID, vc.IssuerDID)
+	require.Equal(t, ensured.Reasoners["run"].DID, vc.TargetDID)
 	require.Empty(t, vc.CallerDID, "execution with no recorded caller must not invent target agent as caller")
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
@@ -204,7 +205,8 @@ func (s *VCStorage) ListWorkflowVCStatusSummaries(ctx context.Context, workflowI
 	return s.storageProvider.ListWorkflowVCStatusSummaries(ctx, workflowIDs)
 }
 
-// StoreWorkflowVC persists workflow-level VC metadata.
+// StoreWorkflowVC persists workflow-level VC metadata and, when supported by the
+// backing storage provider, the full signed workflow VC document and signature.
 func (s *VCStorage) StoreWorkflowVC(ctx context.Context, vc *types.WorkflowVC) error {
 	if s.storageProvider == nil {
 		return fmt.Errorf("no storage provider configured for VC storage")
@@ -213,6 +215,14 @@ func (s *VCStorage) StoreWorkflowVC(ctx context.Context, vc *types.WorkflowVC) e
 	documentSizeBytes := vc.DocumentSize
 	if documentSizeBytes == 0 && len(vc.VCDocument) > 0 {
 		documentSizeBytes = int64(len(vc.VCDocument))
+	}
+	vc.DocumentSize = documentSizeBytes
+
+	type workflowRecordWriter interface {
+		StoreWorkflowVCRecord(ctx context.Context, vc *types.WorkflowVC) error
+	}
+	if rw, ok := s.storageProvider.(workflowRecordWriter); ok {
+		return rw.StoreWorkflowVCRecord(ctx, vc)
 	}
 
 	return s.storageProvider.StoreWorkflowVC(
@@ -369,13 +379,14 @@ func (s *VCStorage) convertVCInfoToExecutionVC(vcInfo *types.ExecutionVCInfo) (*
 	}, nil
 }
 
-// convertWorkflowVCInfo hydrates a WorkflowVC struct from stored metadata.
+// convertWorkflowVCInfo hydrates a WorkflowVC struct from stored metadata and,
+// when available in storage, its full VC document, signature, and issuer DID.
 func (s *VCStorage) convertWorkflowVCInfo(info *types.WorkflowVCInfo) (*types.WorkflowVC, error) {
 	if info == nil {
 		return nil, fmt.Errorf("workflow VC info is nil")
 	}
 
-	return &types.WorkflowVC{
+	wfVC := &types.WorkflowVC{
 		WorkflowID:     info.WorkflowID,
 		SessionID:      info.SessionID,
 		ComponentVCs:   info.ComponentVCIDs,
@@ -387,7 +398,25 @@ func (s *VCStorage) convertWorkflowVCInfo(info *types.WorkflowVCInfo) (*types.Wo
 		CompletedSteps: info.CompletedSteps,
 		StorageURI:     info.StorageURI,
 		DocumentSize:   info.DocumentSize,
-	}, nil
+	}
+
+	type fullWorkflowVCReader interface {
+		GetFullWorkflowVC(workflowVCID string) (json.RawMessage, string, error)
+	}
+	if r, ok := s.storageProvider.(fullWorkflowVCReader); ok {
+		if vcDoc, sig, err := r.GetFullWorkflowVC(info.WorkflowVCID); err == nil {
+			wfVC.VCDocument = vcDoc
+			wfVC.Signature = sig
+			var parsed struct {
+				Issuer string `json:"issuer"`
+			}
+			if json.Unmarshal(vcDoc, &parsed) == nil && strings.TrimSpace(parsed.Issuer) != "" {
+				wfVC.IssuerDID = strings.TrimSpace(parsed.Issuer)
+			}
+		}
+	}
+
+	return wfVC, nil
 }
 
 // loadExecutionVCsFromDatabaseWithFilters retrieves execution VCs that match the provided filters.

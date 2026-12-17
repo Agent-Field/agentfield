@@ -1,5 +1,12 @@
+import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import {
+  HEADER_CALLER_DID,
+  HEADER_DID_NONCE,
+  HEADER_DID_SIGNATURE,
+  HEADER_DID_TIMESTAMP
+} from '../src/client/DIDAuthenticator.js';
 import { DidClient } from '../src/did/DidClient.js';
 
 vi.mock('axios', () => {
@@ -469,5 +476,109 @@ describe('DidClient exported methods', () => {
         workflow_id: 'wf-1'
       }
     });
+  });
+
+  it('signs POST /api/v1/execution/vc with DID auth headers when configured and omits them when not', async () => {
+    const seed = Buffer.alloc(32, 0x2a);
+    const pkcs8Prefix = Buffer.from([
+      0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
+      0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
+    ]);
+    const privateKey = crypto.createPrivateKey({
+      key: Buffer.concat([pkcs8Prefix, seed]),
+      format: 'der',
+      type: 'pkcs8'
+    });
+    const publicKey = crypto.createPublicKey(privateKey);
+    const pubDer = publicKey.export({ type: 'spki', format: 'der' });
+    const pubBytes = pubDer.subarray(pubDer.length - 32);
+    const jwk = JSON.stringify({
+      kty: 'OKP',
+      crv: 'Ed25519',
+      d: seed.toString('base64url'),
+      x: pubBytes.toString('base64url')
+    });
+    const agentDid = 'did:web:localhost%3A8080:agents:ts-agent';
+
+    const mockResp = {
+      data: {
+        vc_id: 'vc-signed',
+        execution_id: 'exec-1',
+        workflow_id: 'wf-1',
+        status: 'succeeded',
+        created_at: '2026-01-01T00:00:00Z'
+      }
+    };
+
+    // Unconfigured: carries no DID auth headers.
+    const unsignedClient = new DidClient('http://localhost:8080', { 'X-API-Key': 'k1' });
+    expect(unsignedClient.didAuthConfigured).toBe(false);
+    const unsignedHttp = getCreatedClient();
+    unsignedHttp.post.mockResolvedValue(mockResp);
+    await unsignedClient.generateCredential({
+      executionContext: { executionId: 'exec-1', workflowId: 'wf-1', timestamp: '2026-01-01T00:00:00Z' },
+      inputData: { a: 1 },
+      outputData: { b: 2 }
+    });
+    const unsignedHeaders = unsignedHttp.post.mock.calls[0][2].headers as Record<string, string>;
+    expect(unsignedHeaders['X-API-Key']).toBe('k1');
+    expect(unsignedHeaders[HEADER_CALLER_DID]).toBeUndefined();
+    expect(unsignedHeaders[HEADER_DID_SIGNATURE]).toBeUndefined();
+    expect(unsignedHeaders[HEADER_DID_TIMESTAMP]).toBeUndefined();
+    expect(unsignedHeaders[HEADER_DID_NONCE]).toBeUndefined();
+
+    // Configured via setDIDCredentials: carries all 4 DID auth headers and signs the exact serialized body.
+    const signedClient = new DidClient('http://localhost:8080', { 'X-API-Key': 'k1' });
+    signedClient.setDIDCredentials(agentDid, jwk);
+    expect(signedClient.didAuthConfigured).toBe(true);
+    const signedHttp = getCreatedClient();
+    signedHttp.post.mockResolvedValue(mockResp);
+    await signedClient.generateCredential({
+      executionContext: {
+        executionId: 'exec-1',
+        workflowId: 'wf-1',
+        agentNodeDid: agentDid,
+        timestamp: '2026-01-01T00:00:00Z'
+      },
+      inputData: { a: 1 },
+      outputData: { b: 2 }
+    });
+
+    const [url, sentBody, config] = signedHttp.post.mock.calls[0];
+    expect(url).toBe('/api/v1/execution/vc');
+    expect(typeof sentBody).toBe('string');
+    const signedHeaders = config.headers as Record<string, string>;
+    expect(signedHeaders['X-API-Key']).toBe('k1');
+    expect(signedHeaders['Content-Type']).toBe('application/json');
+    expect(signedHeaders[HEADER_CALLER_DID]).toBe(agentDid);
+    expect(signedHeaders[HEADER_DID_SIGNATURE]).toBeTruthy();
+    expect(signedHeaders[HEADER_DID_TIMESTAMP]).toBeTruthy();
+    expect(signedHeaders[HEADER_DID_NONCE]).toBeTruthy();
+
+    const bodyHash = crypto.createHash('sha256').update(Buffer.from(sentBody)).digest('hex');
+    const payloadToVerify = `${signedHeaders[HEADER_DID_TIMESTAMP]}:${signedHeaders[HEADER_DID_NONCE]}:${bodyHash}`;
+    const validSig = crypto.verify(
+      null,
+      Buffer.from(payloadToVerify),
+      publicKey,
+      Buffer.from(signedHeaders[HEADER_DID_SIGNATURE], 'base64')
+    );
+    expect(validSig).toBe(true);
+
+    // Configured via constructor (static credentials) and overrides stale case-variant caller header.
+    const staticClient = new DidClient('http://localhost:8080', { 'X-API-Key': 'k2' }, agentDid, jwk);
+    expect(staticClient.didAuthConfigured).toBe(true);
+    const staticHttp = getCreatedClient();
+    staticHttp.post.mockResolvedValue(mockResp);
+    await staticClient.generateCredential({
+      executionContext: { executionId: 'exec-2', workflowId: 'wf-1', timestamp: '2026-01-01T00:00:00Z' },
+      headers: { 'x-caller-did': 'did:stale', 'content-type': 'text/plain' }
+    });
+    const staticHeaders = staticHttp.post.mock.calls[0][2].headers as Record<string, string>;
+    expect(staticHeaders['x-caller-did']).toBeUndefined();
+    expect(staticHeaders['content-type']).toBeUndefined();
+    expect(staticHeaders['Content-Type']).toBe('application/json');
+    expect(staticHeaders[HEADER_CALLER_DID]).toBe(agentDid);
+    expect(staticHeaders[HEADER_DID_SIGNATURE]).toBeTruthy();
   });
 });
