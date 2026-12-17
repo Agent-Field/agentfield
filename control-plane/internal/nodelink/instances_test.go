@@ -401,3 +401,59 @@ func TestInstanceAffinityAndLostInstancesArePruned(t *testing.T) {
 	h.poolMu.Unlock()
 	require.True(t, bKept, "recently lost instance is kept")
 }
+
+func TestHubHasReadyInstanceAndStartingAggregate(t *testing.T) {
+	ctx := context.Background()
+	s := newPoolStore()
+	h := poolHub(t, s)
+
+	require.False(t, h.HasReadyInstance("unknown"))
+
+	require.NoError(t, h.RegisterInstance(ctx, &types.AgentNode{
+		ID:         "worker",
+		Version:    "1",
+		InstanceID: "boot-1",
+		BaseURL:    "http://boot-1.example",
+	}))
+	require.True(t, h.HasInstances("worker"))
+	require.False(t, h.HasReadyInstance("worker"))
+
+	// Starting and degraded heartbeats keep the boot live without reporting offline.
+	agg, err := h.RenewInstance(ctx, "worker", "boot-1", "starting", time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, "starting", agg)
+	require.False(t, h.HasReadyInstance("worker"))
+
+	agg, err = h.RenewInstance(ctx, "worker", "boot-1", "degraded", time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, "degraded", agg)
+	require.False(t, h.HasReadyInstance("worker"))
+
+	// Becoming ready flips aggregate and HasReadyInstance.
+	agg, err = h.RenewInstance(ctx, "worker", "boot-1", "ready", time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, "ready", agg)
+	require.True(t, h.HasReadyInstance("worker"))
+
+	// A linked instance without an active link is not ready for dispatch.
+	h.poolMu.Lock()
+	h.pools["worker"].Instances["boot-1"].HasLink = true
+	h.poolMu.Unlock()
+	require.False(t, h.HasReadyInstance("worker"))
+
+	// Restore HTTP-only mode and verify draining / offline transitions.
+	h.poolMu.Lock()
+	h.pools["worker"].Instances["boot-1"].HasLink = false
+	h.poolMu.Unlock()
+	require.True(t, h.HasReadyInstance("worker"))
+
+	agg, err = h.RenewInstance(ctx, "worker", "boot-1", "draining", time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, "ready", agg)
+	require.False(t, h.HasReadyInstance("worker"))
+
+	agg, err = h.RenewInstance(ctx, "worker", "boot-1", "offline", time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, "offline", agg)
+	require.False(t, h.HasReadyInstance("worker"))
+}

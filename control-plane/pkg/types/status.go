@@ -98,6 +98,10 @@ const (
 	// ExecutionReasonAgentApprovalTimeout marks an execution timed out because
 	// its target agent was not approved within pending_approval_wait_timeout.
 	ExecutionReasonAgentApprovalTimeout = "agent_approval_timeout"
+	// ExecutionReasonAgentNotReady marks an execution failed because its target
+	// agent was approved, but no pooled instance became ready before the call's
+	// hold deadline.
+	ExecutionReasonAgentNotReady = "agent_not_ready"
 	// ExecutionReasonAgentRemoved marks an execution failed because its target
 	// agent was removed before tag approval completed.
 	ExecutionReasonAgentRemoved = "agent_removed"

@@ -84,16 +84,25 @@ func NodeStatusLeaseHandler(storageProvider storage.StorageProvider, statusManag
 		if !ok {
 			return
 		}
+		becameReady := false
 		if instanceID != "" {
 			phase := payload.Phase
 			if payload.HealthScore != nil && *payload.HealthScore == 0 {
 				phase = "degraded"
 			}
+			// Protect pending_approval: renew the lease and leave readiness as it is, so a
+			// never-ready instance is not promoted and a ready one (revoked while running)
+			// is not demoted. Calls to a pending agent are held by its lifecycle anyway.
+			if agent.LifecycleStatus == types.AgentStatusPendingApproval && (phase == "ready" || phase == "running") {
+				phase = ""
+			}
+			wasReady := agenturl.HasReadyInstance(nodeID)
 			aggregate, renewErr := agenturl.RenewInstance(ctx, nodeID, instanceID, phase, leaseTTL)
 			if renewErr != nil {
 				c.JSON(nodelink.CodeOf(renewErr), gin.H{"error": renewErr.Error()})
 				return
 			}
+			becameReady = !wasReady && aggregate == "ready" && agenturl.HasReadyInstance(nodeID)
 			payload.Phase = aggregate
 			if aggregate == "ready" {
 				score := 100
@@ -180,6 +189,12 @@ func NodeStatusLeaseHandler(storageProvider storage.StorageProvider, statusManag
 		if payload.Inflight != nil && !nodelink.IsInstanceExpiry(ctx) {
 			released, lost = ResolveOfflineHolds(ctx, storageProvider, nodeID, payload.Inflight, instanceID)
 			touched = TouchInflightExecutions(ctx, storageProvider, nodeID, payload.Inflight, instanceID)
+		}
+
+		if becameReady {
+			if holdMgr := GetApprovalHoldManager(); holdMgr != nil {
+				holdMgr.NotifyApproved(nodeID)
+			}
 		}
 
 		c.JSON(http.StatusOK, gin.H{

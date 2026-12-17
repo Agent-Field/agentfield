@@ -297,6 +297,118 @@ func TestWaitForApproval_PendingThenReadyUsesBackoffAndHonorsCancel(t *testing.T
 	assert.ErrorIs(t, cancelErr, context.Canceled)
 }
 
+func TestWaitForApproval_SendsStartingHeartbeatsAndReadyAfterApproval(t *testing.T) {
+	assert.LessOrEqual(t, approvalHeartbeatInterval, 15*time.Second, "default approval heartbeat must fit inside the 45s join lease")
+
+	origDelays := approvalPollDelays
+	approvalPollDelays = []time.Duration{30 * time.Millisecond}
+	t.Cleanup(func() { approvalPollDelays = origDelays })
+
+	origHB := approvalHeartbeatInterval
+	approvalHeartbeatInterval = 15 * time.Millisecond
+	t.Cleanup(func() { approvalHeartbeatInterval = origHB })
+
+	type statusCall struct {
+		phase         string
+		instanceID    string
+		headerInstID  string
+		afterApproval bool
+	}
+
+	var (
+		mu       sync.Mutex
+		polls    int
+		approved bool
+		statuses []statusCall
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/nodes":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(types.NodeRegistrationResponse{
+				ID:          "node-1",
+				Success:     true,
+				Status:      "pending_approval",
+				PendingTags: []string{"payments"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/nodes/node-1":
+			mu.Lock()
+			polls++
+			status := "pending_approval"
+			if polls >= 4 {
+				status = "starting"
+				approved = true
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":               "node-1",
+				"lifecycle_status": status,
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/nodes/node-1/status":
+			var body types.NodeStatusUpdate
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			statuses = append(statuses, statusCall{
+				phase:         body.Phase,
+				instanceID:    body.InstanceID,
+				headerInstID:  r.Header.Get("X-Agent-Instance-ID"),
+				afterApproval: approved,
+			})
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(types.LeaseResponse{LeaseSeconds: 300})
+		default:
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	defer server.Close()
+
+	// Use the default 2-minute LeaseRefreshInterval to prove approval-wait
+	// heartbeats still fire on approvalHeartbeatInterval, and ready fires
+	// immediately after approval without waiting for the lease loop.
+	a, err := New(Config{
+		NodeID:        "node-1",
+		Version:       "1.0.0",
+		AgentFieldURL: server.URL,
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { a.stopLeaseOnce.Do(func() { close(a.stopLease) }) })
+	a.RegisterReasoner("work", func(context.Context, map[string]any) (any, error) { return nil, nil })
+
+	require.NoError(t, a.Initialize(context.Background()))
+
+	mu.Lock()
+	recorded := append([]statusCall(nil), statuses...)
+	mu.Unlock()
+
+	var beforeApproval, readyAfter []statusCall
+	for _, s := range recorded {
+		assert.Equal(t, processInstanceID, s.headerInstID, "heartbeat must carry X-Agent-Instance-ID")
+		assert.Equal(t, processInstanceID, s.instanceID, "heartbeat body must carry instance_id")
+		if !s.afterApproval {
+			beforeApproval = append(beforeApproval, s)
+		} else if s.phase == "ready" {
+			readyAfter = append(readyAfter, s)
+		}
+	}
+
+	require.GreaterOrEqual(t, len(beforeApproval), 2, "expected starting heartbeats while waiting for approval")
+	for _, s := range beforeApproval {
+		assert.Equal(t, "starting", s.phase, "approval-wait heartbeats must use phase starting")
+	}
+	require.Len(t, readyAfter, 1, "expected immediate ready heartbeat right after approval")
+
+	// Also verify a smaller LeaseRefreshInterval and DisableLeaseLoop are honored.
+	fast := &Agent{cfg: Config{LeaseRefreshInterval: 5 * time.Millisecond}}
+	assert.Equal(t, 5*time.Millisecond, fast.approvalHeartbeatInterval())
+	disabled := &Agent{cfg: Config{DisableLeaseLoop: true}}
+	assert.Zero(t, disabled.approvalHeartbeatInterval())
+}
+
 func TestShutdown_HandlesNilClientAndNilServer(t *testing.T) {
 	a, err := New(Config{
 		NodeID:  "node-1",

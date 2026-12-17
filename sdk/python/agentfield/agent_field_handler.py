@@ -216,6 +216,7 @@ class AgentFieldHandler:
 
         except RegistrationError:
             self.agent.agentfield_connected = False
+            self.registration_stopped = True
             raise
         except Exception as e:
             self.agent.agentfield_connected = False
@@ -235,20 +236,45 @@ class AgentFieldHandler:
                     log_warn(f"Response text: {e.response.text}")
                 raise
 
-    async def _wait_for_approval(self, timeout: int = 300):
+    async def _send_approval_wait_heartbeat(self) -> None:
+        send_hb = getattr(self.agent.client, "send_enhanced_heartbeat", None)
+        if not callable(send_hb):
+            return
+        hb_data = HeartbeatData(
+            status=AgentStatus.STARTING,
+            timestamp=datetime.now().isoformat(),
+            version=getattr(self.agent, "version", "") or "",
+            instance_id=getattr(self.agent, "agent_instance_id", "") or "",
+        )
+        try:
+            await send_hb(
+                self.agent.node_id,
+                hb_data,
+                on_conflict=self._record_conflict,
+            )
+        except Exception as e:
+            log_debug(f"Approval-wait heartbeat failed: {e}")
+
+    async def _wait_for_approval(
+        self, timeout: int = 300, heartbeat_interval: float = 15.0
+    ):
         """Poll the control plane until the agent is no longer in pending_approval status.
 
-        Polls with backoff delays of 1s, 2s, then 5s thereafter. Raises
-        ``RegistrationError`` if the node transitions to ``offline`` (tag approval
-        rejected) and ``TimeoutError`` if ``timeout`` seconds elapse.
+        Polls with backoff delays of 1s, 2s, then 5s thereafter while sending
+        periodic ``starting`` heartbeats to keep pooled instance leases alive.
+        Raises ``RegistrationError`` if the node transitions to ``offline`` (tag
+        approval rejected) and ``TimeoutError`` if ``timeout`` seconds elapse.
 
         Args:
             timeout: Maximum seconds to wait for approval before raising an error.
                      Defaults to 300 (5 minutes).
+            heartbeat_interval: Maximum seconds between ``starting`` heartbeats
+                                sent while waiting. Defaults to 15.0.
         """
         backoff_schedule = (1, 2, 5)
         attempt = 0
         elapsed = 0
+        last_heartbeat_elapsed: Optional[float] = None
         while elapsed < timeout:
             poll_interval = backoff_schedule[min(attempt, len(backoff_schedule) - 1)]
             attempt += 1
@@ -267,7 +293,6 @@ class AgentFieldHandler:
                     status = (data.get("lifecycle_status") or "").strip().lower()
             except Exception as e:
                 log_debug(f"Polling for approval status failed: {e}")
-                continue
 
             if status == "offline":
                 msg = (
@@ -275,10 +300,22 @@ class AgentFieldHandler:
                     "(node lifecycle_status is 'offline')"
                 )
                 log_error(msg)
+                self.registration_stopped = True
                 raise RegistrationError(msg)
 
             if status and status != "pending_approval":
                 return
+
+            if (
+                last_heartbeat_elapsed is None
+                or (elapsed - last_heartbeat_elapsed) >= heartbeat_interval
+            ):
+                await self._send_approval_wait_heartbeat()
+                last_heartbeat_elapsed = float(elapsed)
+                if self.registration_stopped:
+                    raise RegistrationError(
+                        f"Agent '{self.agent.node_id}' instance registration stopped while waiting for approval"
+                    )
 
             log_debug(f"Node '{self.agent.node_id}' still pending approval...")
 
@@ -397,7 +434,11 @@ class AgentFieldHandler:
             if payload:
                 self.agent._apply_discovery_response(payload)
                 if payload.get("status") == "pending_approval":
-                    await self._wait_for_approval()
+                    try:
+                        await self._wait_for_approval()
+                    except RegistrationError:
+                        self.registration_stopped = True
+                        return False
             if self.agent._shutdown_requested:
                 return False
             # Registration alone does not mark the boot ready. Retry once.

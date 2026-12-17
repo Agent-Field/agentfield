@@ -225,10 +225,22 @@ func (h *Hub) RenewInstance(ctx context.Context, node, id, phase string, ttl tim
 		return "", refuse(http.StatusServiceUnavailable, "could not persist instance lease")
 	}
 	aggregate := "offline"
+	hasLive := false
+	now := time.Now()
 	for _, s := range p.Instances {
-		if !s.Lost && s.Ready && time.Now().Before(s.LeaseExpiry) {
-			aggregate = "ready"
-			break
+		if !s.Lost && now.Before(s.LeaseExpiry) {
+			if s.Ready {
+				aggregate = "ready"
+				break
+			}
+			hasLive = true
+		}
+	}
+	if aggregate != "ready" && hasLive {
+		if phase == "degraded" {
+			aggregate = "degraded"
+		} else {
+			aggregate = "starting"
 		}
 	}
 	return aggregate, nil
@@ -614,4 +626,32 @@ func (h *Hub) HasInstances(node string) bool {
 	h.poolMu.Lock()
 	defer h.poolMu.Unlock()
 	return h.pools[node] != nil && len(h.pools[node].Instances) > 0
+}
+
+// HasReadyInstance reports whether a pooled node has at least one healthy,
+// non-draining, unexpired instance ready to accept new executions.
+func (h *Hub) HasReadyInstance(node string) bool {
+	h.init()
+	h.poolMu.Lock()
+	defer h.poolMu.Unlock()
+	p := h.pools[node]
+	if p == nil {
+		return false
+	}
+	now := time.Now()
+	for id, i := range p.Instances {
+		if i.Lost || !i.Ready || i.Draining || !i.DisconnectedAt.IsZero() || now.After(i.LeaseExpiry) {
+			continue
+		}
+		if i.HasLink {
+			h.mu.Lock()
+			linked := h.links[instanceKey(node, id)] != nil
+			h.mu.Unlock()
+			if !linked {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }

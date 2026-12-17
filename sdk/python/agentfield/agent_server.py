@@ -11,6 +11,7 @@ import uvicorn
 from agentfield.agent_field_handler import report_instance_offline
 from agentfield.agent_utils import AgentUtils
 from agentfield.async_config import _env_flag_default_off
+from agentfield.exceptions import RegistrationError
 from agentfield.logger import log_debug, log_error, log_info, log_success, log_warn
 from agentfield.utils import get_free_port
 from fastapi import FastAPI, Request
@@ -887,12 +888,19 @@ class AgentServer:
         # Setup fast lifecycle signal handlers
         self.agent.agentfield_handler.setup_fast_lifecycle_signal_handlers()
 
+        startup_error: Optional[RegistrationError] = None
+
         @asynccontextmanager
         async def internal_lifespan(app: FastAPI):
+            nonlocal startup_error
             self.agent._server_lifespan_active = True
             try:
                 # Add startup event handler for resilient lifecycle
-                await startup_resilient_lifecycle()
+                try:
+                    await startup_resilient_lifecycle()
+                except RegistrationError as exc:
+                    startup_error = exc
+                    raise
                 loop = asyncio.get_running_loop()
                 installed_signals = []
                 if hasattr(loop, "add_signal_handler"):
@@ -1137,6 +1145,14 @@ class AgentServer:
             server = uvicorn.Server(config)
             self._uvicorn_server = server
             server.run()
+            if startup_error is not None:
+                raise startup_error
+        except SystemExit:
+            if startup_error is not None:
+                raise startup_error from None
+            raise
+        except RegistrationError:
+            raise
         except OSError as e:
             if "Address already in use" in str(e):
                 log_error(

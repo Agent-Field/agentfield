@@ -148,6 +148,7 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 		if !ok {
 			return
 		}
+		becameReady := false
 		if instanceID != "" {
 			phase := enhancedHeartbeat.Phase
 			if phase == "" {
@@ -156,11 +157,33 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 			if phase == "running" {
 				phase = "ready"
 			}
+			// Protect pending_approval: renew the lease and leave readiness as it is, so a
+			// never-ready instance is not promoted and a ready one (revoked while running)
+			// is not demoted. Calls to a pending agent are held by its lifecycle anyway.
+			// Only a heartbeat that would make the node ready needs the stored lifecycle.
+			wasReady := agenturl.HasReadyInstance(nodeID)
+			if phase == "ready" && !wasReady {
+				if existingNode == nil {
+					var getErr error
+					if enhancedHeartbeat.Version != "" {
+						existingNode, getErr = storageProvider.GetAgentVersion(ctx, nodeID, enhancedHeartbeat.Version)
+					} else {
+						existingNode, getErr = storageProvider.GetAgent(ctx, nodeID)
+					}
+					if getErr != nil {
+						logger.Logger.Error().Err(getErr).Msgf("❌ Failed to get node %s for pending_approval check", nodeID)
+					}
+				}
+				if existingNode != nil && existingNode.LifecycleStatus == types.AgentStatusPendingApproval {
+					phase = ""
+				}
+			}
 			aggregate, err := agenturl.RenewInstance(ctx, nodeID, instanceID, phase, DefaultLeaseTTL)
 			if err != nil {
 				c.JSON(nodelink.CodeOf(err), gin.H{"error": err.Error()})
 				return
 			}
+			becameReady = !wasReady && aggregate == "ready" && agenturl.HasReadyInstance(nodeID)
 			enhancedHeartbeat.Status = aggregate
 			if aggregate == "ready" {
 				score := 100
@@ -323,6 +346,12 @@ func HeartbeatHandler(storageProvider storage.StorageProvider, uiService *servic
 
 		// Note: Status change events are now handled by the unified status system
 		// The StatusManager will detect status changes and emit appropriate events
+
+		if becameReady {
+			if holdMgr := GetApprovalHoldManager(); holdMgr != nil {
+				holdMgr.NotifyApproved(nodeID)
+			}
+		}
 
 		logger.Logger.Debug().Msgf("💓 Heartbeat received from node: %s at %s", nodeID, now.Format(time.RFC3339))
 

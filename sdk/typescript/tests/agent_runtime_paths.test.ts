@@ -86,6 +86,10 @@ describe('Agent runtime paths', () => {
   beforeEach(() => {
     vi.spyOn(AgentFieldClient.prototype, 'publishExecutionLogs').mockImplementation(() => {});
     vi.spyOn(AgentFieldClient.prototype, 'publishWorkflowEvent').mockResolvedValue(undefined);
+    vi.spyOn(AgentFieldClient.prototype, 'heartbeat').mockResolvedValue({
+      status: 'running',
+      node_id: 'agent-test'
+    });
   });
 
   afterEach(() => {
@@ -285,6 +289,31 @@ describe('Agent runtime paths', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await expect(waiting).resolves.toBeUndefined();
     expect(getNode).toHaveBeenCalledTimes(2);
+  });
+
+  it('waitForApproval sends starting heartbeats inside the join lease while pending', async () => {
+    vi.useFakeTimers();
+
+    const agent = createAgent({ heartbeatIntervalMs: 30_000 });
+    let polls = 0;
+    vi.spyOn(AgentFieldClient.prototype, 'getNode').mockImplementation(async () => {
+      polls++;
+      return { lifecycle_status: polls <= 8 ? 'pending_approval' : 'starting' };
+    });
+    const heartbeat = vi.spyOn(AgentFieldClient.prototype, 'heartbeat').mockResolvedValue({
+      status: 'running',
+      node_id: 'agent-test'
+    });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const waiting = (agent as unknown as AgentInternals).waitForApproval();
+    await vi.advanceTimersByTimeAsync(40_000);
+    await expect(waiting).resolves.toBeUndefined();
+
+    expect(heartbeat.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const [phase] of heartbeat.mock.calls) {
+      expect(phase).toBe('starting');
+    }
   });
 
   it('handler() returns discovery payload for discover actions', async () => {

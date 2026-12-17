@@ -142,3 +142,11 @@ func HasInstances(node string) bool {
 	}
 	return false
 }
+
+func HasReadyInstance(node string) bool {
+	box, _ := carrier.Load().(carrierBox)
+	if c, ok := box.c.(interface{ HasReadyInstance(string) bool }); ok {
+		return c.HasReadyInstance(node)
+	}
+	return false
+}

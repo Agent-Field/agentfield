@@ -692,6 +692,7 @@ export class Agent {
         .on('error', reject);
     });
     this.memoryEventClient.start();
+    await this.sendReadyHeartbeat();
     this.startHeartbeat();
     if (options.handleSignals !== false) this.installSignalHandlers();
   }
@@ -2223,6 +2224,9 @@ export class Agent {
   private async waitForApproval(): Promise<void> {
     const timeoutMs = 5 * 60 * 1000; // 5 minutes
     const deadline = Date.now() + timeoutMs;
+    const configuredInterval = this.config.heartbeatIntervalMs ?? 30_000;
+    const heartbeatIntervalMs = configuredInterval > 0 ? Math.min(configuredInterval, 15_000) : 15_000;
+    let lastHeartbeatAt = 0;
     let polls = 0;
 
     while (Date.now() < deadline) {
@@ -2234,7 +2238,6 @@ export class Agent {
         node = await this.agentFieldClient.getNode(this.config.nodeId);
       } catch (err) {
         console.warn('[AgentField] Polling for approval status failed:', err);
-        continue;
       }
 
       // A rejected agent stops here; this is outside the try/catch so it propagates to the caller.
@@ -2245,6 +2248,16 @@ export class Agent {
       if (status && status !== 'pending_approval') {
         return;
       }
+
+      const now = Date.now();
+      if (lastHeartbeatAt === 0 || now - lastHeartbeatAt >= heartbeatIntervalMs) {
+        try {
+          await this.agentFieldClient.heartbeat('starting');
+        } catch (err) {
+          console.warn('[AgentField] Heartbeat during approval wait failed:', err);
+        }
+        lastHeartbeatAt = now;
+      }
       console.log(`[AgentField] Node ${this.config.nodeId} still pending approval...`);
     }
 
@@ -2253,20 +2266,21 @@ export class Agent {
     );
   }
 
+  private async sendReadyHeartbeat(): Promise<void> {
+    try {
+      await this.agentFieldClient.heartbeat('ready');
+    } catch (err) {
+      console.warn('Heartbeat failed', err);
+    }
+  }
+
   private startHeartbeat() {
     const interval = this.config.heartbeatIntervalMs ?? 30_000;
     if (interval <= 0) return;
 
-    const tick = async () => {
-      try {
-        await this.agentFieldClient.heartbeat('ready');
-      } catch (err) {
-        console.warn('Heartbeat failed', err);
-      }
-    };
-
-    this.heartbeatTimer = setInterval(tick, interval);
-    tick();
+    this.heartbeatTimer = setInterval(() => {
+      void this.sendReadyHeartbeat();
+    }, interval);
   }
 
   private health(): HealthStatus {
