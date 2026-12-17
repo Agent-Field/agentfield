@@ -12,7 +12,12 @@ from typing import Any, Dict, List, Optional, Union
 
 from agentfield.data_url import decode_data_url, is_data_url
 from agentfield.logger import log_error, log_warn
+from agentfield.safe_download import fetch_bytes
 from pydantic import BaseModel, Field
+
+# Upper bound on any single media body fetched from a URL. Large enough for
+# generated video, small enough that one response cannot exhaust memory.
+MAX_MEDIA_DOWNLOAD_BYTES = 256 * 1024 * 1024
 
 
 class AudioOutput(BaseModel):
@@ -44,16 +49,9 @@ class AudioOutput(BaseModel):
             # Inline payload - decode locally, never hand a data: URL to requests
             return decode_data_url(self.url)
         elif self.url:
-            try:
-                import requests
-            except ImportError:
-                raise ImportError(
-                    "URL download requires requests: pip install requests"
-                )
-
-            response = requests.get(self.url, timeout=120)
-            response.raise_for_status()
-            return response.content
+            return fetch_bytes(
+                self.url, max_bytes=MAX_MEDIA_DOWNLOAD_BYTES, purpose="audio"
+            )
         else:
             raise ValueError(missing_message)
 
@@ -123,15 +121,9 @@ class ImageOutput(BaseModel):
             if is_data_url(self.url):
                 # data:image/jpeg;base64,<payload>
                 return decode_data_url(self.url)
-            try:
-                import requests
-            except ImportError:
-                raise ImportError(
-                    "URL download requires requests: pip install requests"
-                )
-            response = requests.get(self.url)
-            response.raise_for_status()
-            return response.content
+            return fetch_bytes(
+                self.url, max_bytes=MAX_MEDIA_DOWNLOAD_BYTES, purpose="image"
+            )
         raise ValueError("No image data or URL available")
 
     def show(self) -> None:
@@ -169,17 +161,9 @@ class FileOutput(BaseModel):
             # Inline payload - decode locally, never hand a data: URL to requests
             file_bytes = decode_data_url(self.url)
         elif self.url:
-            # Download from URL
-            try:
-                import requests
-
-                response = requests.get(self.url)
-                response.raise_for_status()
-                file_bytes = response.content
-            except ImportError:
-                raise ImportError(
-                    "URL download requires requests: pip install requests"
-                )
+            file_bytes = fetch_bytes(
+                self.url, max_bytes=MAX_MEDIA_DOWNLOAD_BYTES, purpose="file"
+            )
         else:
             raise ValueError("No file data or URL available to save")
 
@@ -195,16 +179,9 @@ class FileOutput(BaseModel):
         elif is_data_url(self.url):
             return decode_data_url(self.url)
         elif self.url:
-            try:
-                import requests
-
-                response = requests.get(self.url)
-                response.raise_for_status()
-                return response.content
-            except ImportError:
-                raise ImportError(
-                    "URL download requires requests: pip install requests"
-                )
+            return fetch_bytes(
+                self.url, max_bytes=MAX_MEDIA_DOWNLOAD_BYTES, purpose="file"
+            )
         else:
             raise ValueError("No file data or URL available")
 
@@ -233,16 +210,9 @@ class VideoOutput(BaseModel):
             # Inline payload - decode locally, never hand a data: URL to requests
             video_bytes = decode_data_url(self.url)
         elif self.url:
-            try:
-                import requests
-
-                response = requests.get(self.url, timeout=120)
-                response.raise_for_status()
-                video_bytes = response.content
-            except ImportError:
-                raise ImportError(
-                    "URL download requires requests: pip install requests"
-                )
+            video_bytes = fetch_bytes(
+                self.url, max_bytes=MAX_MEDIA_DOWNLOAD_BYTES, purpose="video"
+            )
         else:
             raise ValueError("No video data or URL available to save")
 
@@ -258,16 +228,9 @@ class VideoOutput(BaseModel):
         elif is_data_url(self.url):
             return decode_data_url(self.url)
         elif self.url:
-            try:
-                import requests
-
-                response = requests.get(self.url, timeout=120)
-                response.raise_for_status()
-                return response.content
-            except ImportError:
-                raise ImportError(
-                    "URL download requires requests: pip install requests"
-                )
+            return fetch_bytes(
+                self.url, max_bytes=MAX_MEDIA_DOWNLOAD_BYTES, purpose="video"
+            )
         else:
             raise ValueError("No video data or URL available")
 

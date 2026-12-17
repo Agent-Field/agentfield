@@ -92,10 +92,19 @@ def no_network(monkeypatch):
 
 
 class _FakeResponse:
-    def __init__(self, content):
+    def __init__(self, content, status_code=200, headers=None):
         self.content = content
+        self.status_code = status_code
+        self.headers = headers or {}
 
     def raise_for_status(self):
+        return None
+
+    def iter_content(self, chunk_size=1):
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start : start + chunk_size]
+
+    def close(self):
         return None
 
 
@@ -195,7 +204,8 @@ class TestVideoOutputDataUrl:
         assert path.read_bytes() == PAYLOAD
         url, kwargs = recorded_download[0]
         assert url == HTTP_URL
-        assert kwargs["timeout"] == 120
+        # Per-request timeout is the time left on the shared 120 s deadline.
+        assert 119 < kwargs["timeout"] <= 120
 
     def test_uppercase_scheme_is_still_decoded(self, tmp_path, no_network):
         assert VideoOutput(url=UPPERCASE_DATA_URL).get_bytes() == PAYLOAD
