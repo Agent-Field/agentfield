@@ -67,6 +67,13 @@ describe("RunTrace helpers", () => {
     expect(formatDuration(3_780_000)).toBe("1h 3m");
     expect(formatDuration(93_600_000)).toBe("1d 2h");
   });
+
+  it("carries rounded remainders into the next unit", () => {
+    expect(formatDuration(119_600)).toBe("2m 0s");
+    expect(formatDuration(3_599_600)).toBe("1h 0m");
+    expect(formatDuration(7_199_000)).toBe("2h 0m");
+    expect(formatDuration(172_799_000)).toBe("2d 0h");
+  });
 });
 
 describe("RunTrace", () => {
