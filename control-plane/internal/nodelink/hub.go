@@ -105,15 +105,17 @@ type Hub struct {
 	PongWait       time.Duration
 	Sweep          time.Duration
 
-	poolMu  sync.Mutex
-	pools   map[string]*instancePool
-	poolErr error
-	mu      sync.Mutex
-	links   map[string]*link
-	queue   map[string][]*pending
-	byID    map[string]*pending
-	once    sync.Once
-	stopCh  chan struct{}
+	poolMu      sync.Mutex
+	pools       map[string]*instancePool
+	poolErr     error
+	mu          sync.Mutex
+	links       map[string]*link
+	activeLinks map[*link]struct{}
+	queue       map[string][]*pending
+	byID        map[string]*pending
+	once        sync.Once
+	stopCh      chan struct{}
+	wg          sync.WaitGroup
 }
 
 type link struct {
@@ -130,6 +132,7 @@ type link struct {
 func (h *Hub) init() {
 	h.once.Do(func() {
 		h.links = map[string]*link{}
+		h.activeLinks = map[*link]struct{}{}
 		h.queue = map[string][]*pending{}
 		h.byID = map[string]*pending{}
 		h.stopCh = make(chan struct{})
@@ -147,12 +150,20 @@ func (h *Hub) init() {
 		}
 		h.loadPools()
 		h.watchTerminals()
+		h.wg.Add(1)
 		go h.sweep()
 	})
 }
 
-// Close stops the sweeper and closes every link with 1012 (service restart),
-// so nodes reconnect at once.
+// closeWait bounds how long Close waits for link handlers and background
+// loops, so a stalled handler cannot hold up server shutdown.
+var closeWait = 10 * time.Second
+
+// Close stops the sweeper, closes every link with 1012 (service restart),
+// and waits (up to closeWait) for the link handlers, the sweeper and the
+// terminal watcher to return, so a link drop no longer writes to storage the
+// caller is about to close. Goroutines a link starts for its pipes are not
+// waited for.
 func (h *Hub) Close() {
 	h.init()
 	h.mu.Lock()
@@ -161,14 +172,24 @@ func (h *Hub) Close() {
 	default:
 		close(h.stopCh)
 	}
-	links := make([]*link, 0, len(h.links))
-	for _, l := range h.links {
+	links := make([]*link, 0, len(h.activeLinks))
+	for l := range h.activeLinks {
 		links = append(links, l)
 	}
 	h.mu.Unlock()
 	for _, l := range links {
 		l.write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseServiceRestart, "restart"))
 		_ = l.conn.Close()
+	}
+	done := make(chan struct{})
+	go func() {
+		h.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(closeWait):
+		logger.Logger.Warn().Dur("waited", closeWait).Msg("nodelink: link handlers still running at shutdown; not waiting longer")
 	}
 }
 
@@ -340,6 +361,7 @@ func (h *Hub) settle(id string, o Outcome) bool {
 
 // sweep redelivers what is unacked and expires what is too old.
 func (h *Hub) sweep() {
+	defer h.wg.Done()
 	t := time.NewTicker(h.Sweep)
 	defer t.Stop()
 	for {
@@ -462,6 +484,23 @@ func (h *Hub) serve(node, instance string, conn *websocket.Conn) {
 		instance = ""
 	}
 	l := &link{id: newID("lnk_"), node: node, instance: instance, conn: conn, done: make(chan struct{})}
+	h.mu.Lock()
+	select {
+	case <-h.stopCh:
+		h.mu.Unlock()
+		_ = conn.Close()
+		return
+	default:
+		h.activeLinks[l] = struct{}{}
+		h.wg.Add(1)
+	}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.activeLinks, l)
+		h.mu.Unlock()
+		h.wg.Done()
+	}()
 	defer close(l.done)
 	if err := l.send(Frame{T: TWelcome}, Welcome{LinkID: l.id, HeartbeatS: int(h.PingEvery.Seconds()), MaxFrame: MaxFrame}); err != nil {
 		_ = conn.Close()

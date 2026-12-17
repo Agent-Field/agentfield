@@ -21,8 +21,8 @@ import (
 // prepare path documents (execute_prepare.go: "GetAgent returns error for
 // 'not found'"): the default lookup only succeeds when an unversioned row exists.
 // The SQLite query behind LocalStorage.GetAgent has no version filter, so for a
-// version-only node it would return the lowest version instead of an error and
-// the ListAgentVersions fallback would never run. Everything else, including
+// version-only node it returns the newest registered version instead of an error
+// and the ListAgentVersions fallback would never run. Everything else, including
 // ListAgentVersions and the node_suspensions join, is the real store.
 type versionOnlyAgentStore struct {
 	*storage.LocalStorage
@@ -42,7 +42,10 @@ func (s *versionOnlyAgentStore) GetAgent(ctx context.Context, id string) (*types
 
 func registerSuspendedVersionOnlyNode(t *testing.T, ctx context.Context, store *storage.LocalStorage, agentURL string) {
 	t.Helper()
+	// v2 is registered strictly after v1 so GetAgent (newest registered version) resolves to it.
+	registered := time.Now().UTC().Add(-time.Hour)
 	for _, ver := range []string{"v1", "v2"} {
+		registered = registered.Add(time.Minute)
 		require.NoError(t, store.RegisterAgent(ctx, &types.AgentNode{
 			ID:              "ver-only",
 			Version:         ver,
@@ -51,7 +54,7 @@ func registerSuspendedVersionOnlyNode(t *testing.T, ctx context.Context, store *
 			HealthStatus:    types.HealthStatusActive,
 			LifecycleStatus: types.AgentStatusReady,
 			Reasoners:       []types.ReasonerDefinition{{ID: "compute"}},
-			RegisteredAt:    time.Now().UTC(),
+			RegisteredAt:    registered,
 			LastHeartbeat:   time.Now().UTC(),
 		}))
 	}
@@ -336,8 +339,8 @@ func TestExecutePrepare_Suspension_PlainStoreVersionOnlyTargetRefusedAfterResolu
 	registerSuspendedVersionOnlyNode(t, ctx, store, agentSrv.URL)
 
 	resolved, err := store.GetAgent(ctx, "ver-only")
-	require.NoError(t, err, "LocalStorage.GetAgent has no version filter and returns the lowest version")
-	require.Equal(t, "v1", resolved.Version)
+	require.NoError(t, err, "LocalStorage.GetAgent has no version filter and resolves a version-only node to its newest registered version")
+	require.Equal(t, "v2", resolved.Version)
 	require.NotNil(t, resolved.Suspension)
 
 	controller := newExecutionController(store, nil, nil, 5*time.Second, "")

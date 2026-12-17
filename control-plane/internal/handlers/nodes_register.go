@@ -25,6 +25,10 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
+// orphanReapWG tracks deferred orphan-reap goroutines so tests can wait for
+// them before swapping globals. Only non-parallel tests call Wait.
+var orphanReapWG sync.WaitGroup
+
 // readCloser wraps a reader to implement io.ReadCloser
 type readCloser struct {
 	io.Reader
@@ -725,7 +729,9 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			// in-memory and is lost if the control plane restarts; the stale-execution
 			// sweep is the backstop for any executions left non-terminal.
 			nodeID, newInstanceID := newNode.ID, newNode.InstanceID
+			orphanReapWG.Add(1)
 			go func() {
+				defer orphanReapWG.Done()
 				grace := AgentDrainGrace()
 				if grace > 0 {
 					timer := time.NewTimer(grace)

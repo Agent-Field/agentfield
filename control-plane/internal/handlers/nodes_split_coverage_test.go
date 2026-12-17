@@ -32,7 +32,6 @@ func (s *bulkStatusFailStore) GetAgentVersion(context.Context, string, string) (
 
 func TestListNodesHandler_FilterBranches(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("health_status query param drives filter", func(t *testing.T) {
 		store := &nodeRESTStorageStub{listAgents: []*types.AgentNode{
@@ -106,7 +105,7 @@ func TestHeartbeatHandler_RegistersHealthMonitorAndTouchesPresence(t *testing.T)
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Eventually(t, func() bool { return len(store.heartbeats) == 1 }, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool { return store.heartbeatCount() == 1 }, 5*time.Second, 50*time.Millisecond)
 	assert.True(t, presence.HasLease("node-hm"))
 }
 
@@ -166,7 +165,6 @@ func TestHeartbeatHandler_PendingApprovalIgnoresStatusManagerPath(t *testing.T) 
 
 func TestUpdateLifecycleStatusHandler_Branches(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("missing node id returns bad request", func(t *testing.T) {
 		rec := httptest.NewRecorder()
@@ -211,7 +209,6 @@ func TestUpdateLifecycleStatusHandler_Branches(t *testing.T) {
 
 func TestNodeStatusHandlers_MissingNodeID(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	manager := services.NewStatusManager(&nodeRESTStorageStub{}, services.StatusManagerConfig{}, nil, nil)
 
@@ -258,7 +255,6 @@ func TestNodeStatusHandlers_MissingNodeID(t *testing.T) {
 
 func TestBulkNodeStatusHandler_AllFailedReturns500(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	store := &bulkStatusFailStore{nodeRESTStorageStub: &nodeRESTStorageStub{}}
 	manager := services.NewStatusManager(store, services.StatusManagerConfig{}, nil, nil)
@@ -278,7 +274,6 @@ func TestBulkNodeStatusHandler_AllFailedReturns500(t *testing.T) {
 
 func TestRegisterNodeHandler_AutoDiscoveryPath(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	store := &nodeRESTStorageStub{}
 	router := gin.New()
