@@ -590,7 +590,7 @@ func (f *observabilityForwarder) Redrive(ctx context.Context) types.Observabilit
 				EventID:     eventID,
 				EventType:   entry.EventType,
 				EventSource: entry.EventSource,
-				Timestamp:   entry.EventTimestamp.Format(time.RFC3339),
+				Timestamp:   entry.EventTimestamp.UTC().Format(time.RFC3339Nano),
 				Data:        json.RawMessage(entry.Payload),
 			}
 
@@ -605,7 +605,7 @@ func (f *observabilityForwarder) Redrive(ctx context.Context) types.Observabilit
 				BatchID:    uuid.New().String(),
 				EventCount: 1,
 				Events:     []types.ObservabilityEvent{event},
-				Timestamp:  time.Now().UTC().Format(time.RFC3339),
+				Timestamp:  time.Now().UTC().Format(time.RFC3339Nano),
 			}
 
 			body, err := json.Marshal(batch)
@@ -918,7 +918,7 @@ func (f *observabilityForwarder) publishSnapshot() {
 		EventID:     uuid.New().String(),
 		EventType:   string(events.SystemStateSnapshot),
 		EventSource: "system",
-		Timestamp:   time.Now().Format(time.RFC3339),
+		Timestamp:   time.Now().UTC().Format(time.RFC3339Nano),
 		Data:        snapshotData,
 	}
 
@@ -1027,7 +1027,7 @@ func (f *observabilityForwarder) sendBatch(events []types.ObservabilityEvent) {
 		BatchID:    uuid.New().String(),
 		EventCount: len(events),
 		Events:     events,
-		Timestamp:  time.Now().UTC().Format(time.RFC3339),
+		Timestamp:  time.Now().UTC().Format(time.RFC3339Nano),
 	}
 
 	body, err := json.Marshal(batch)
@@ -1186,7 +1186,7 @@ func (f *observabilityForwarder) transformExecutionEvent(e events.ExecutionEvent
 		EventID:     uuid.New().String(),
 		EventType:   string(e.Type),
 		EventSource: "execution",
-		Timestamp:   e.Timestamp.Format(time.RFC3339),
+		Timestamp:   e.Timestamp.UTC().Format(time.RFC3339Nano),
 		Data:        data,
 	}
 }
@@ -1216,7 +1216,7 @@ func (f *observabilityForwarder) transformNodeEvent(e events.NodeEvent) types.Ob
 		EventID:     uuid.New().String(),
 		EventType:   string(e.Type),
 		EventSource: "node",
-		Timestamp:   e.Timestamp.Format(time.RFC3339),
+		Timestamp:   e.Timestamp.UTC().Format(time.RFC3339Nano),
 		Data:        data,
 	}
 }
@@ -1235,7 +1235,7 @@ func (f *observabilityForwarder) transformReasonerEvent(e events.ReasonerEvent) 
 		EventID:     uuid.New().String(),
 		EventType:   string(e.Type),
 		EventSource: "reasoner",
-		Timestamp:   e.Timestamp.Format(time.RFC3339),
+		Timestamp:   e.Timestamp.UTC().Format(time.RFC3339Nano),
 		Data:        data,
 	}
 }
@@ -1276,7 +1276,7 @@ func (f *observabilityForwarder) transformAccessEvent(e events.AccessEvent) type
 		EventID:     uuid.New().String(),
 		EventType:   eventType,
 		EventSource: "access",
-		Timestamp:   ts.UTC().Format(time.RFC3339),
+		Timestamp:   ts.UTC().Format(time.RFC3339Nano),
 		Data:        data,
 	}
 }
@@ -1312,7 +1312,7 @@ func (f *observabilityForwarder) transformIdentityEvent(e events.IdentityEvent) 
 		EventID:     uuid.New().String(),
 		EventType:   string(e.Type),
 		EventSource: "identity",
-		Timestamp:   ts.UTC().Format(time.RFC3339),
+		Timestamp:   ts.UTC().Format(time.RFC3339Nano),
 		Data:        data,
 	}
 }
@@ -1346,7 +1346,7 @@ func (f *observabilityForwarder) transformCredentialEvent(e events.CredentialEve
 		EventID:     uuid.New().String(),
 		EventType:   string(e.Type),
 		EventSource: "credential",
-		Timestamp:   ts.UTC().Format(time.RFC3339),
+		Timestamp:   ts.UTC().Format(time.RFC3339Nano),
 		Data:        data,
 	}
 }
