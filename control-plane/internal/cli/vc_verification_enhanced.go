@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -93,6 +94,24 @@ type ComplianceChecks struct {
 
 // VerifyEnhancedVCChain performs comprehensive verification of a VC chain
 func (v *EnhancedVCVerifier) VerifyEnhancedVCChain(chain EnhancedVCChain) *ComprehensiveVerificationResult {
+	if len(chain.ExecutionVCs) == 0 && !hasVCDocument(chain.WorkflowVC.VCDocument) {
+		return &ComprehensiveVerificationResult{
+			Valid:        false,
+			OverallScore: 0,
+			CriticalIssues: []VerificationIssue{{
+				Type:        "no_vcs_found",
+				Severity:    "critical",
+				Description: "No verifiable credentials found for this workflow",
+			}},
+			Warnings:              []VerificationIssue{},
+			ComponentResults:      []ComponentVerification{},
+			IntegrityChecks:       IntegrityCheckResults{Issues: []VerificationIssue{}},
+			SecurityAnalysis:      SecurityAnalysis{TamperEvidence: []string{}, Issues: []VerificationIssue{}},
+			ComplianceChecks:      ComplianceChecks{Issues: []VerificationIssue{}},
+			VerificationTimestamp: time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+
 	result := &ComprehensiveVerificationResult{
 		VerificationTimestamp: time.Now().UTC().Format(time.RFC3339),
 		CriticalIssues:        []VerificationIssue{},
@@ -624,4 +643,9 @@ func (v *EnhancedVCVerifier) calculateOverallScore(result *ComprehensiveVerifica
 // isStatusConsistent checks if status values are consistent, accounting for AgentField system status mapping
 func (v *EnhancedVCVerifier) isStatusConsistent(metadataStatus, vcDocStatus string) bool {
 	return types.NormalizeExecutionStatus(metadataStatus) == types.NormalizeExecutionStatus(vcDocStatus)
+}
+
+func hasVCDocument(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && string(trimmed) != "null"
 }

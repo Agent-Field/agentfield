@@ -89,6 +89,13 @@ export function VerifyProvenancePage() {
 
   const score = result?.comprehensive?.overall_score ?? 0;
   const tamper = result?.comprehensive?.security_analysis?.tamper_evidence ?? [];
+  const criticalIssues = result?.comprehensive?.critical_issues ?? [];
+  const hasNoCredentials =
+    !result?.valid &&
+    criticalIssues.some((issue) => issue.type === "no_vcs_found");
+  const onlyNoCredentials =
+    hasNoCredentials &&
+    criticalIssues.every((issue) => issue.type === "no_vcs_found");
 
   return (
     <div className="flex flex-col gap-6 p-4 md:p-6">
@@ -238,15 +245,29 @@ export function VerifyProvenancePage() {
             )}
             {result && (
               <>
-                <Alert variant={result.valid ? "default" : "destructive"}>
+                <Alert variant={result.valid || onlyNoCredentials ? "default" : "destructive"}>
                   <AlertTitle className="flex flex-wrap items-center gap-2">
-                    {result.valid ? "Audit passed" : "Audit failed"}
-                    <Badge variant={result.valid ? "secondary" : "destructive"}>
+                    {result.valid
+                      ? "Audit passed"
+                      : onlyNoCredentials
+                        ? "No credentials"
+                        : "Audit failed"}
+                    <Badge
+                      variant={
+                        result.valid || onlyNoCredentials
+                          ? "secondary"
+                          : "destructive"
+                      }
+                    >
                       {result.type}
                     </Badge>
                   </AlertTitle>
                   <AlertDescription className="space-y-2">
-                    <p>{result.message}</p>
+                    <p>
+                      {hasNoCredentials
+                        ? "No credentials were issued for this run"
+                        : result.message}
+                    </p>
                     {result.workflow_id && (
                       <p className="text-xs text-muted-foreground">
                         Workflow <code className="rounded bg-muted px-1">{result.workflow_id}</code>
@@ -343,7 +364,7 @@ export function VerifyProvenancePage() {
                   </>
                 )}
 
-                {(result.comprehensive?.critical_issues?.length ?? 0) > 0 && (
+                {criticalIssues.length > 0 && !onlyNoCredentials && (
                   <>
                     <Separator />
                     <div>
@@ -351,7 +372,7 @@ export function VerifyProvenancePage() {
                         Critical issues
                       </h3>
                       <ul className="space-y-2 text-sm">
-                        {result.comprehensive!.critical_issues.map((issue, i) => (
+                        {criticalIssues.map((issue, i) => (
                           <li key={i} className="rounded-md border border-destructive/30 bg-destructive/5 p-2">
                             <span className="font-medium">{issue.type}</span>
                             <p className="text-muted-foreground">{issue.description}</p>
