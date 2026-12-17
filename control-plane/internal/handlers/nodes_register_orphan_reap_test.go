@@ -36,13 +36,23 @@ type orphanReapCall struct {
 }
 
 func (s *orphanReapStorageStub) MarkAgentExecutionsOrphaned(_ context.Context, agentNodeID, reasonMessage string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.orphanCalls = append(s.orphanCalls, orphanReapCall{agentNodeID: agentNodeID, reason: reasonMessage})
 	return len(s.orphanCalls), nil // pretend we reaped one row per call
 }
 
 func (s *orphanReapStorageStub) MarkAgentInstanceExecutionsOrphaned(_ context.Context, agentNodeID, instanceID, reasonMessage string, createdBefore time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.orphanCalls = append(s.orphanCalls, orphanReapCall{agentNodeID: agentNodeID, instanceID: instanceID, reason: reasonMessage, createdBefore: createdBefore})
 	return len(s.orphanCalls), nil
+}
+
+func (s *orphanReapStorageStub) snapshotOrphanCalls() []orphanReapCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]orphanReapCall(nil), s.orphanCalls...)
 }
 
 // registerNodeWithBody is a tiny test helper to keep the body construction out
@@ -74,7 +84,10 @@ func registerNodeWithBody(t *testing.T, router *gin.Engine, body string) *httpte
 func TestRegisterNodeHandler_ReapsOrphansOnInstanceChange(t *testing.T) {
 	previous := AgentDrainGrace()
 	SetAgentDrainGrace(20 * time.Millisecond)
-	t.Cleanup(func() { SetAgentDrainGrace(previous) })
+	t.Cleanup(func() {
+		orphanReapWG.Wait()
+		SetAgentDrainGrace(previous)
+	})
 	gin.SetMode(gin.TestMode)
 	store := &orphanReapStorageStub{
 		nodeRESTStorageStub: nodeRESTStorageStub{
@@ -106,20 +119,22 @@ func TestRegisterNodeHandler_ReapsOrphansOnInstanceChange(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code,
 		"re-registration with new instance must succeed; instance mismatch is signal, not error")
 
-	assert.Empty(t, store.orphanCalls, "registration must return before deferred cleanup")
-	require.Eventually(t, func() bool { return len(store.orphanCalls) == 1 }, time.Second, 5*time.Millisecond,
+	assert.Empty(t, store.snapshotOrphanCalls(), "registration must return before deferred cleanup")
+	require.Eventually(t, func() bool { return len(store.snapshotOrphanCalls()) == 1 }, time.Second, 5*time.Millisecond,
 		"exactly one orphan-reap must fire when stored instance differs from incoming")
-	assert.Equal(t, "github-buddy", store.orphanCalls[0].agentNodeID,
+	calls := store.snapshotOrphanCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "github-buddy", calls[0].agentNodeID,
 		"reap must target the re-registering agent only")
-	assert.Equal(t, "alpha", store.orphanCalls[0].instanceID)
-	assert.False(t, store.orphanCalls[0].createdBefore.IsZero())
-	assert.False(t, store.orphanCalls[0].createdBefore.Before(beforeRegistration))
-	assert.False(t, store.orphanCalls[0].createdBefore.After(afterRegistration))
-	assert.Contains(t, store.orphanCalls[0].reason, "agent_restart_orphaned",
+	assert.Equal(t, "alpha", calls[0].instanceID)
+	assert.False(t, calls[0].createdBefore.IsZero())
+	assert.False(t, calls[0].createdBefore.Before(beforeRegistration))
+	assert.False(t, calls[0].createdBefore.After(afterRegistration))
+	assert.Contains(t, calls[0].reason, "agent_restart_orphaned",
 		"reason must lead with the audit token operators grep for")
-	assert.Contains(t, store.orphanCalls[0].reason, "alpha",
+	assert.Contains(t, calls[0].reason, "alpha",
 		"reason must record the old instance for forensics")
-	assert.NotContains(t, store.orphanCalls[0].reason, "cannot be revived")
+	assert.NotContains(t, calls[0].reason, "cannot be revived")
 }
 
 // TestRegisterNodeHandler_NoReapOnSameInstance pins that an idempotent
@@ -251,7 +266,10 @@ func TestRegisterNodeHandler_PersistsInstanceID(t *testing.T) {
 func TestRegisterNodeHandler_InstanceChangeWithNothingToReap(t *testing.T) {
 	previous := AgentDrainGrace()
 	SetAgentDrainGrace(time.Millisecond)
-	t.Cleanup(func() { SetAgentDrainGrace(previous) })
+	t.Cleanup(func() {
+		orphanReapWG.Wait()
+		SetAgentDrainGrace(previous)
+	})
 	gin.SetMode(gin.TestMode)
 	store := &zeroReapStorageStub{
 		orphanReapStorageStub: orphanReapStorageStub{
@@ -279,7 +297,7 @@ func TestRegisterNodeHandler_InstanceChangeWithNothingToReap(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code,
 		"instance change with nothing to reap is the common idle-agent "+
 			"restart case; registration must complete normally")
-	require.Eventually(t, func() bool { return len(store.orphanCalls) == 1 }, time.Second, time.Millisecond,
+	require.Eventually(t, func() bool { return len(store.snapshotOrphanCalls()) == 1 }, time.Second, time.Millisecond,
 		"the reap is still invoked — the handler can't know in advance "+
 			"whether there's anything to reap")
 	require.NotNil(t, store.registeredAgent)
@@ -293,11 +311,15 @@ type zeroReapStorageStub struct {
 }
 
 func (s *zeroReapStorageStub) MarkAgentExecutionsOrphaned(_ context.Context, agentNodeID, reasonMessage string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.orphanCalls = append(s.orphanCalls, orphanReapCall{agentNodeID: agentNodeID, reason: reasonMessage})
 	return 0, nil
 }
 
 func (s *zeroReapStorageStub) MarkAgentInstanceExecutionsOrphaned(_ context.Context, agentNodeID, instanceID, reasonMessage string, createdBefore time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.orphanCalls = append(s.orphanCalls, orphanReapCall{agentNodeID: agentNodeID, instanceID: instanceID, reason: reasonMessage, createdBefore: createdBefore})
 	return 0, nil
 }
@@ -307,6 +329,12 @@ func (s *zeroReapStorageStub) MarkAgentInstanceExecutionsOrphaned(_ context.Cont
 // transient DB hiccup during cleanup never wedges agent registration —
 // without this, a fragile reap could brick the entire restart flow.
 func TestRegisterNodeHandlerReapFailureDoesNotBlockRegistration(t *testing.T) {
+	previous := AgentDrainGrace()
+	SetAgentDrainGrace(time.Millisecond)
+	t.Cleanup(func() {
+		orphanReapWG.Wait()
+		SetAgentDrainGrace(previous)
+	})
 	gin.SetMode(gin.TestMode)
 	store := &reapFailingStorageStub{
 		orphanReapStorageStub: orphanReapStorageStub{
@@ -467,7 +495,7 @@ func TestRegisterNodeHandler_DoesNotReapSiblingInstance(t *testing.T) {
 		"callback_discovery":{"mode":"manual","preferred":"http://10.0.0.5:8080"}}`
 	rec := registerNodeWithInstanceHeader(t, router, body, "beta")
 	require.Equal(t, http.StatusCreated, rec.Code)
-	require.Never(t, func() bool { return len(store.orphanCalls) > 0 }, 60*time.Millisecond, 5*time.Millisecond, "a sibling registration cannot reap the first instance")
+	require.Never(t, func() bool { return len(store.snapshotOrphanCalls()) > 0 }, 60*time.Millisecond, 5*time.Millisecond, "a sibling registration cannot reap the first instance")
 }
 
 // SDKs that send instance_id in the body alone (Python) never report readiness

@@ -316,6 +316,7 @@ func TestExecuteHandler_TargetNotFound(t *testing.T) {
 
 func TestExecuteAsyncHandler_ReturnsAccepted(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	withTestAsyncPool(t)
 
 	var requestCount int32
 	agentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

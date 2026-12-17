@@ -46,7 +46,17 @@ func (s *hierarchyErrorStore) GetWorkflowExecution(ctx context.Context, executio
 	return s.testExecutionStorage.GetWorkflowExecution(ctx, executionID)
 }
 
+func cloneAgentNode(agent *types.AgentNode) *types.AgentNode {
+	if agent == nil {
+		return nil
+	}
+	cp := *agent
+	return &cp
+}
+
 func (s *statusManagerStorageStub) UpdateAgentHealth(ctx context.Context, id string, status types.HealthStatus) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.healthUpdates = append(s.healthUpdates, status)
 	if s.agent != nil && s.agent.ID == id {
 		s.agent.HealthStatus = status
@@ -59,7 +69,14 @@ func (s *statusManagerStorageStub) UpdateAgentHealth(ctx context.Context, id str
 	return nil
 }
 
+func (s *statusManagerStorageStub) healthUpdateSnapshot() []types.HealthStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]types.HealthStatus(nil), s.healthUpdates...)
+}
+
 func (s *statusManagerStorageStub) UpdateAgentHeartbeat(ctx context.Context, id, version string, ts time.Time) error {
+	s.mu.Lock()
 	if s.agent != nil && s.agent.ID == id {
 		s.agent.LastHeartbeat = ts
 	}
@@ -68,16 +85,19 @@ func (s *statusManagerStorageStub) UpdateAgentHeartbeat(ctx context.Context, id,
 			agent.LastHeartbeat = ts
 		}
 	}
+	s.mu.Unlock()
 	return s.nodeRESTStorageStub.UpdateAgentHeartbeat(ctx, id, version, ts)
 }
 
 func (s *statusManagerStorageStub) GetAgent(ctx context.Context, id string) (*types.AgentNode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.nodeRESTStorageStub.agent != nil && s.nodeRESTStorageStub.agent.ID == id {
-		return s.nodeRESTStorageStub.agent, nil
+		return cloneAgentNode(s.nodeRESTStorageStub.agent), nil
 	}
 	for _, agent := range s.nodeRESTStorageStub.listAgents {
 		if agent != nil && agent.ID == id {
-			return agent, nil
+			return cloneAgentNode(agent), nil
 		}
 	}
 	return nil, nil
@@ -684,9 +704,10 @@ func TestHeartbeatHandler_AdditionalCoverage(t *testing.T) {
 		router.ServeHTTP(rec, req)
 
 		require.Equal(t, http.StatusOK, rec.Code)
-		require.Eventually(t, func() bool { return len(store.heartbeats) == 1 }, 5*time.Second, 50*time.Millisecond)
-		assert.Equal(t, "node-1", store.lastHeartbeatID)
-		assert.Equal(t, "v1", store.lastVersion)
+		require.Eventually(t, func() bool { return store.heartbeatCount() == 1 }, 5*time.Second, 50*time.Millisecond)
+		lastID, lastVersion := store.lastHeartbeatSnapshot()
+		assert.Equal(t, "node-1", lastID)
+		assert.Equal(t, "v1", lastVersion)
 		require.NotNil(t, store.updatedLifecycle)
 		assert.Equal(t, types.AgentStatusReady, *store.updatedLifecycle)
 	})
@@ -721,7 +742,7 @@ func TestHeartbeatHandler_AdditionalCoverage(t *testing.T) {
 		router.ServeHTTP(rec, req)
 
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.NotEmpty(t, store.healthUpdates)
+		assert.NotEmpty(t, store.healthUpdateSnapshot())
 	})
 
 	t.Run("returns not found when node cannot be loaded for db update", func(t *testing.T) {
@@ -749,8 +770,9 @@ func TestProcessHeartbeatAsync_UsesVersionFallback(t *testing.T) {
 
 	processHeartbeatAsync(store, nil, "node-async", "", &CachedNodeData{LastDBUpdate: time.Now().UTC()})
 
-	require.Eventually(t, func() bool { return len(store.heartbeats) == 1 }, 5*time.Second, 50*time.Millisecond)
-	assert.Equal(t, "node-async", store.lastHeartbeatID)
+	require.Eventually(t, func() bool { return store.heartbeatCount() == 1 }, 5*time.Second, 50*time.Millisecond)
+	lastID, _ := store.lastHeartbeatSnapshot()
+	assert.Equal(t, "node-async", lastID)
 }
 
 func TestNodeStatusHandlers_WithStatusManager(t *testing.T) {
@@ -801,7 +823,7 @@ func TestNodeStatusHandlers_WithStatusManager(t *testing.T) {
 		router.ServeHTTP(rec, req)
 
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.NotEmpty(t, store.healthUpdates)
+		assert.NotEmpty(t, store.healthUpdateSnapshot())
 	})
 
 	t.Run("bulk node status succeeds", func(t *testing.T) {

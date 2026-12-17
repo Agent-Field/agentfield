@@ -70,9 +70,15 @@ func (hc *HeartbeatCache) shouldUpdateDatabase(nodeID string, now time.Time, sta
 	return false, cached
 }
 
+// heartbeatAsyncWG tracks processHeartbeatAsync goroutines so tests can wait
+// for them before swapping globals. Only non-parallel tests call Wait.
+var heartbeatAsyncWG sync.WaitGroup
+
 // processHeartbeatAsync processes heartbeat database updates asynchronously
 func processHeartbeatAsync(storageProvider storage.StorageProvider, uiService *services.UIService, nodeID string, version string, cached *CachedNodeData) {
+	heartbeatAsyncWG.Add(1)
 	go func() {
+		defer heartbeatAsyncWG.Done()
 		ctx := context.Background()
 
 		// Verify node exists using the resolved version

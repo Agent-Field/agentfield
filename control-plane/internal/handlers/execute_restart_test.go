@@ -21,6 +21,7 @@ import (
 
 func TestExecuteAsyncHandler_ReplaysMatchingSucceededChildCall(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	withTestAsyncPool(t)
 
 	var agentCalls int32
 	agentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -666,11 +667,18 @@ func seedExecutionRecord(t *testing.T, store *testExecutionStorage, exec *types.
 func withTestAsyncPool(t *testing.T) {
 	t.Helper()
 	prevAsyncPool := asyncPool
-	asyncPool = newAsyncWorkerPool(1, 8)
+	pool := newAsyncWorkerPool(1, 8)
+	asyncPool = pool
 	asyncPoolOnce = sync.Once{}
 	asyncPoolOnce.Do(func() {})
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		pool.Stop(ctx)
 		asyncPool = prevAsyncPool
 		asyncPoolOnce = sync.Once{}
+		if prevAsyncPool != nil {
+			asyncPoolOnce.Do(func() {})
+		}
 	})
 }

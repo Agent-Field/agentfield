@@ -734,8 +734,9 @@ func TestDiscoveryAndNodeHandlers_AdditionalCoverage(t *testing.T) {
 		router.ServeHTTP(rec, req)
 
 		require.Equal(t, http.StatusOK, rec.Code)
-		require.Eventually(t, func() bool { return len(versionStore.heartbeats) == 1 }, 5*time.Second, 50*time.Millisecond)
-		assert.Equal(t, "v2", versionStore.lastVersion)
+		require.Eventually(t, func() bool { return versionStore.heartbeatCount() == 1 }, 5*time.Second, 50*time.Millisecond)
+		_, gotVersion := versionStore.lastHeartbeatSnapshot()
+		assert.Equal(t, "v2", gotVersion)
 		require.NotNil(t, versionStore.updatedLifecycle)
 		assert.Equal(t, types.AgentStatusReady, *versionStore.updatedLifecycle)
 
@@ -747,7 +748,8 @@ func TestDiscoveryAndNodeHandlers_AdditionalCoverage(t *testing.T) {
 		}
 
 		processHeartbeatAsync(errStore, nil, "node-error", "v1", &CachedNodeData{LastDBUpdate: time.Now().UTC()})
-		// Assert that the async goroutine does not record a heartbeat on error.
-		require.Never(t, func() bool { return len(errStore.heartbeats) > 0 }, 200*time.Millisecond, 10*time.Millisecond)
+		// Wait for the async goroutine to finish and assert it did not record a heartbeat on error.
+		heartbeatAsyncWG.Wait()
+		require.Zero(t, errStore.heartbeatCount())
 	})
 }

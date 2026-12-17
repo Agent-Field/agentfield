@@ -507,7 +507,9 @@ func (h *Hub) watchTerminals() {
 	}
 	name := newID("instance-load-")
 	ch := bus.Subscribe(name)
+	h.wg.Add(1)
 	go func() {
+		defer h.wg.Done()
 		defer bus.Unsubscribe(name)
 		for {
 			select {
