@@ -237,7 +237,8 @@ func main() {
 	validateRegistration()
 
 	// Keep running so heartbeats continue
-	fmt.Println("\nAll agents running. Press Ctrl+C to stop.\n")
+	fmt.Println("\nAll agents running. Press Ctrl+C to stop.")
+	fmt.Println()
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
