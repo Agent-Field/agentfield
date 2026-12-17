@@ -566,22 +566,23 @@ type DBTX interface {
 // - WAL mode allows multiple concurrent readers with a single writer without blocking
 // - This eliminates the performance bottleneck where analytics queries blocked all writes
 type LocalStorage struct {
-	db                        *sqlDatabase
-	gormDB                    *gorm.DB                       // GORM handle for ORM operations
-	kvStore                   *bolt.DB                       // BoltDB for key-value (memory)
-	cache                     *sync.Map                      // In-memory cache for hot data
-	subscribers               map[string][]*memorySubscriber // Local pub/sub
-	mu                        sync.RWMutex
-	mode                      string
-	config                    LocalStorageConfig
-	postgresConfig            PostgresStorageConfig
-	vectorConfig              VectorStoreConfig
-	vectorMetric              VectorDistanceMetric
-	vectorStore               vectorStore
-	eventBus                  *events.ExecutionEventBus // Event bus for real-time updates
-	workflowExecutionEventBus *events.EventBus[*types.WorkflowExecutionEvent]
-	executionLogEventBus      *events.EventBus[*types.ExecutionLogEntry]
-	ftsEnabled                bool
+	db                         *sqlDatabase
+	gormDB                     *gorm.DB                       // GORM handle for ORM operations
+	kvStore                    *bolt.DB                       // BoltDB for key-value (memory)
+	cache                      *sync.Map                      // In-memory cache for hot data
+	subscribers                map[string][]*memorySubscriber // Local pub/sub
+	mu                         sync.RWMutex
+	mode                       string
+	config                     LocalStorageConfig
+	postgresConfig             PostgresStorageConfig
+	vectorConfig               VectorStoreConfig
+	vectorMetric               VectorDistanceMetric
+	vectorStore                vectorStore
+	eventBus                   *events.ExecutionEventBus // Event bus for real-time updates
+	workflowExecutionEventBus  *events.EventBus[*types.WorkflowExecutionEvent]
+	executionLogEventBus       *events.EventBus[*types.ExecutionLogEntry]
+	ftsEnabled                 bool
+	pendingApprovalAdmissionMu sync.Mutex
 }
 
 // NewLocalStorage creates a new instance of LocalStorage.

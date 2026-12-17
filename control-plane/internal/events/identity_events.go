@@ -21,6 +21,7 @@ type IdentityEvent struct {
 	NodeID    string            `json:"node_id"`
 	Tags      []string          `json:"tags,omitempty"`
 	Actor     string            `json:"actor,omitempty"`
+	Reason    string            `json:"reason,omitempty"`
 	DID       string            `json:"did,omitempty"`
 	Method    string            `json:"method,omitempty"` // "key" or "web" for did_registered
 	Timestamp time.Time         `json:"timestamp"`
@@ -42,13 +43,18 @@ func PublishAgentTagsApproved(nodeID string, tags []string, actor string) {
 }
 
 // PublishAgentTagsRejected publishes an agent_tags_rejected event.
-func PublishAgentTagsRejected(nodeID string, tags []string, actor string) {
+func PublishAgentTagsRejected(nodeID string, tags []string, actor string, reason ...string) {
 	tagsCopy := append([]string(nil), tags...)
+	var reasonText string
+	if len(reason) > 0 {
+		reasonText = reason[0]
+	}
 	GlobalIdentityEventBus.Publish(IdentityEvent{
 		Type:      AgentTagsRejected,
 		NodeID:    nodeID,
 		Tags:      tagsCopy,
 		Actor:     actor,
+		Reason:    reasonText,
 		Timestamp: time.Now().UTC(),
 	})
 }

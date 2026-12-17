@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/agenturl"
+	"github.com/Agent-Field/agentfield/control-plane/internal/config"
+	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/nodelink"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
@@ -44,6 +49,11 @@ type TriggerDispatcher struct {
 	link *nodelink.Hub
 	// watchedRuns caches positive RunOwner answers because an owner never moves.
 	watchedRuns sync.Map
+	// authConfig controls pending_approval hold behavior (defaults to wait mode).
+	authConfig config.AuthorizationConfig
+	// onPendingApprovalSettle is invoked after a TOCTOU re-check detects that a
+	// target agent left pending_approval while a trigger hold row was inserted.
+	onPendingApprovalSettle func(agentID string)
 }
 
 // WithInternalToken sets the bearer every dispatch carries.
@@ -55,6 +65,18 @@ func (d *TriggerDispatcher) WithInternalToken(token string) *TriggerDispatcher {
 // WithLink routes dispatches to linked nodes down their link.
 func (d *TriggerDispatcher) WithLink(h *nodelink.Hub) *TriggerDispatcher {
 	d.link = h
+	return d
+}
+
+// WithAuthorizationConfig configures pending-approval hold behavior for triggers.
+func (d *TriggerDispatcher) WithAuthorizationConfig(cfg config.AuthorizationConfig) *TriggerDispatcher {
+	d.authConfig = cfg
+	return d
+}
+
+// WithPendingApprovalSettleCallback registers the TOCTOU settlement callback.
+func (d *TriggerDispatcher) WithPendingApprovalSettleCallback(fn func(agentID string)) *TriggerDispatcher {
+	d.onPendingApprovalSettle = fn
 	return d
 }
 
@@ -125,6 +147,10 @@ func (d *TriggerDispatcher) DispatchEvent(ctx context.Context, trig *types.Trigg
 	}
 	if node.Suspension != nil {
 		d.markFailed(ctx, ev.ID, "agent_suspended")
+		return
+	}
+	if node.LifecycleStatus == types.AgentStatusPendingApproval && d.authConfig.HoldPendingApprovalEnabled() {
+		d.handlePendingApprovalEvent(ctx, node, trig, ev)
 		return
 	}
 	// A linked node takes the dispatch as a dispatch frame (codeaf's factory
@@ -541,6 +567,524 @@ func (d *TriggerDispatcher) markFailed(ctx context.Context, eventID, msg string)
 	if err := d.storage.MarkInboundEventProcessed(ctx, eventID, types.InboundEventStatusFailed, msg, ""); err != nil {
 		logger.Logger.Error().Err(err).Str("event_id", eventID).Msg("failed to mark inbound event failed")
 	}
+}
+
+// FailHeldEvent marks a held trigger's inbound_events row as failed.
+func (d *TriggerDispatcher) FailHeldEvent(ctx context.Context, eventID, msg string) {
+	if strings.TrimSpace(eventID) == "" {
+		return
+	}
+	d.markFailed(ctx, eventID, msg)
+}
+
+func (d *TriggerDispatcher) handlePendingApprovalEvent(ctx context.Context, node *types.AgentNode, trig *types.Trigger, ev *types.InboundEvent) {
+	if !d.authConfig.HoldPendingApprovalEnabled() {
+		d.markFailed(ctx, ev.ID, "agent_pending_approval")
+		return
+	}
+
+	reasonerExists := false
+	for _, r := range node.Reasoners {
+		if r.ID == trig.TargetReasoner {
+			reasonerExists = true
+			break
+		}
+	}
+	if !reasonerExists {
+		d.markFailed(ctx, ev.ID, fmt.Sprintf("reasoner %q not found on node %q", trig.TargetReasoner, trig.TargetNodeID))
+		return
+	}
+
+	holdStore, hasHoldStore := d.storage.(storage.PendingApprovalCallStore)
+	if !hasHoldStore {
+		d.markFailed(ctx, ev.ID, "agent_pending_approval")
+		return
+	}
+	maxPerAgent := d.authConfig.EffectiveMaxPendingApprovalCallsPerAgent()
+	maxTotal := d.authConfig.EffectiveMaxPendingApprovalCallsTotal()
+	if cnt, err := holdStore.CountActivePendingApprovalCalls(ctx, node.ID); err != nil {
+		d.markFailed(ctx, ev.ID, fmt.Sprintf("check pending approval queue cap: %v", err))
+		return
+	} else if cnt >= maxPerAgent {
+		d.markFailed(ctx, ev.ID, "agent_approval_queue_full")
+		return
+	}
+	if total, err := holdStore.CountTotalActivePendingApprovalCalls(ctx); err != nil {
+		d.markFailed(ctx, ev.ID, fmt.Sprintf("check global pending approval queue cap: %v", err))
+		return
+	} else if total >= maxTotal {
+		d.markFailed(ctx, ev.ID, "agent_approval_queue_full")
+		return
+	}
+
+	parentVCID := ev.VCID
+	if parentVCID == "" && d.vcService != nil {
+		triggerVC, err := d.vcService.GenerateTriggerEventVC(ctx, TriggerEventInput{
+			TriggerID:  trig.ID,
+			SourceName: trig.SourceName,
+			EventType:  ev.EventType,
+			EventID:    ev.ID,
+			Payload:    ev.RawPayload,
+			ReceivedAt: ev.ReceivedAt,
+			Verification: types.VCTriggerVerification{
+				Passed:    true,
+				Algorithm: trig.SourceName,
+				Detail:    "verified at ingest",
+			},
+		})
+		if err != nil {
+			logger.Logger.Warn().Err(err).Str("event_id", ev.ID).Str("trigger_id", trig.ID).Msg("trigger event VC mint failed while holding for approval")
+		} else if triggerVC != nil {
+			parentVCID = triggerVC.VCID
+			ev.VCID = triggerVC.VCID
+		}
+	}
+
+	var normalized any
+	if len(ev.NormalizedPayload) > 0 {
+		_ = json.Unmarshal(ev.NormalizedPayload, &normalized)
+	}
+	body, err := json.Marshal(map[string]any{
+		"event": normalized,
+		"_meta": map[string]any{
+			"trigger_id":      trig.ID,
+			"source":          trig.SourceName,
+			"event_type":      ev.EventType,
+			"event_id":        ev.ID,
+			"idempotency_key": ev.IdempotencyKey,
+			"received_at":     ev.ReceivedAt.UTC().Format(time.RFC3339),
+		},
+	})
+	if err != nil {
+		d.markFailed(ctx, ev.ID, fmt.Sprintf("marshal dispatch body: %v", err))
+		return
+	}
+
+	now := time.Now().UTC()
+	waitTimeout := d.authConfig.EffectivePendingApprovalWaitTimeout()
+	expiresAt := now.Add(waitTimeout)
+	dispatchWorkflowID := utils.GenerateWorkflowID()
+	dispatchExecutionID := utils.GenerateExecutionID()
+	requestID := utils.GenerateAgentFieldRequestID()
+	waitingReason := types.ExecutionReasonWaitingForAgentApproval
+
+	hold := &types.PendingApprovalCall{
+		ExecutionID:    dispatchExecutionID,
+		AgentNodeID:    node.ID,
+		Kind:           types.PendingApprovalCallKindTrigger,
+		State:          types.PendingApprovalCallStateHeld,
+		TargetType:     "reasoner",
+		ExecutionMode:  "async",
+		InboundEventID: ev.ID,
+		TriggerID:      trig.ID,
+		ParentVCID:     parentVCID,
+		RequestID:      requestID,
+		HeldAt:         now,
+		ExpiresAt:      expiresAt,
+	}
+	if err := d.createWaitingDispatchRecords(ctx, holdStore, node, trig, ev, dispatchWorkflowID, dispatchExecutionID, requestID, body, waitingReason, hold, maxPerAgent, maxTotal); err != nil {
+		if errors.Is(err, storage.ErrPendingApprovalAgentCapExceeded) || errors.Is(err, storage.ErrPendingApprovalTotalCapExceeded) {
+			d.markFailed(ctx, ev.ID, "agent_approval_queue_full")
+			return
+		}
+		d.markFailed(ctx, ev.ID, fmt.Sprintf("create held dispatch execution record: %v", err))
+		return
+	}
+	if err := d.storage.SetInboundEventDispatchedWorkflow(ctx, ev.ID, dispatchWorkflowID); err != nil {
+		logger.Logger.Warn().Err(err).Str("event_id", ev.ID).Str("workflow_id", dispatchWorkflowID).Msg("failed to record dispatched workflow id on held inbound event")
+	}
+	if err := d.storage.MarkInboundEventProcessed(ctx, ev.ID, types.InboundEventStatusWaitingApproval, "", parentVCID); err != nil {
+		logger.Logger.Warn().Err(err).Str("event_id", ev.ID).Msg("failed to mark inbound event waiting_approval")
+	}
+
+	pendingTags := CollectAllProposedTags(node)
+	eventPayload, _ := json.Marshal(map[string]interface{}{
+		"status_reason":  waitingReason,
+		"wait_kind":      "agent_approval",
+		"target_node_id": node.ID,
+		"pending_tags":   pendingTags,
+		"expires_at":     expiresAt.Format(time.RFC3339),
+	})
+	waitingStatus := types.ExecutionStatusWaiting
+	_ = d.storage.StoreWorkflowExecutionEvent(ctx, &types.WorkflowExecutionEvent{
+		ExecutionID:  dispatchExecutionID,
+		WorkflowID:   dispatchWorkflowID,
+		RunID:        &dispatchWorkflowID,
+		EventType:    "execution.waiting",
+		Status:       &waitingStatus,
+		StatusReason: &waitingReason,
+		Payload:      eventPayload,
+		EmittedAt:    now,
+	})
+	busData := map[string]interface{}{
+		"status_reason":  waitingReason,
+		"wait_kind":      "agent_approval",
+		"target_node_id": node.ID,
+		"pending_tags":   pendingTags,
+		"expires_at":     expiresAt.Format(time.RFC3339),
+	}
+	if bus := d.storage.GetExecutionEventBus(); bus != nil {
+		bus.Publish(events.ExecutionEvent{
+			Type:        events.ExecutionWaiting,
+			ExecutionID: dispatchExecutionID,
+			WorkflowID:  dispatchWorkflowID,
+			AgentNodeID: node.ID,
+			Status:      types.ExecutionStatusWaiting,
+			Timestamp:   now,
+			Data:        busData,
+		})
+	}
+	events.PublishExecutionWaiting(dispatchExecutionID, dispatchWorkflowID, node.ID, busData)
+
+	// TOCTOU re-check: if the agent left pending_approval while we were inserting, settle now.
+	if refreshed, err := d.storage.GetAgent(ctx, node.ID); err != nil || refreshed == nil || refreshed.LifecycleStatus != types.AgentStatusPendingApproval {
+		if d.onPendingApprovalSettle != nil {
+			d.onPendingApprovalSettle(node.ID)
+		}
+	}
+}
+
+func (d *TriggerDispatcher) createWaitingDispatchRecords(
+	ctx context.Context,
+	holdStore storage.PendingApprovalCallStore,
+	node *types.AgentNode,
+	trig *types.Trigger,
+	ev *types.InboundEvent,
+	workflowID, executionID, requestID string,
+	input []byte,
+	reason string,
+	hold *types.PendingApprovalCall,
+	maxPerAgent, maxTotal int,
+) error {
+	now := time.Now().UTC()
+	runID := workflowID
+	workflowName := fmt.Sprintf("%s.%s", node.ID, trig.TargetReasoner)
+	rootWorkflowID := workflowID
+
+	exec := &types.Execution{
+		ExecutionID:  executionID,
+		RunID:        runID,
+		AgentNodeID:  node.ID,
+		ReasonerID:   trig.TargetReasoner,
+		NodeID:       node.ID,
+		Status:       types.ExecutionStatusWaiting,
+		StatusReason: &reason,
+		InputPayload: json.RawMessage(cloneBytes(input)),
+		StartedAt:    now,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := holdStore.CreateExecutionWithPendingApprovalCall(ctx, exec, hold, maxPerAgent, maxTotal); err != nil {
+		return err
+	}
+	if owners, ok := d.storage.(runOwnerSetter); ok {
+		if err := owners.SetRunOwner(ctx, runID, node.ID); err != nil {
+			logger.Logger.Warn().Err(err).Str("run_id", runID).Msg("failed to record the run's owner")
+		}
+	}
+
+	workflowExec := &types.WorkflowExecution{
+		WorkflowID:          workflowID,
+		ExecutionID:         executionID,
+		AgentFieldRequestID: requestID,
+		RunID:               &runID,
+		AgentNodeID:         node.ID,
+		RootWorkflowID:      &rootWorkflowID,
+		WorkflowDepth:       0,
+		ReasonerID:          trig.TargetReasoner,
+		InputData:           json.RawMessage(cloneBytes(input)),
+		InputSize:           len(input),
+		WorkflowName:        &workflowName,
+		WorkflowTags:        []string{"trigger", trig.SourceName},
+		Status:              string(types.ExecutionStatusWaiting),
+		StatusReason:        &reason,
+		StartedAt:           now,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+		Notes: []types.ExecutionNote{{
+			Message:   fmt.Sprintf("Held %s event %s from trigger %s awaiting tag approval", trig.SourceName, ev.EventType, trig.ID),
+			Tags:      []string{"trigger", trig.SourceName},
+			Timestamp: now,
+		}},
+	}
+	if err := d.storage.StoreWorkflowExecution(ctx, workflowExec); err != nil {
+		d.failDispatchExecution(ctx, executionID, fmt.Sprintf("store workflow execution: %v", err))
+		_ = holdStore.SettlePendingApprovalCall(ctx, executionID, types.PendingApprovalCallStateFailed, time.Now().UTC())
+		return err
+	}
+	return nil
+}
+
+// DispatchHeldEvent dispatches a trigger event that was previously held while
+// its target agent awaited tag approval.
+func (d *TriggerDispatcher) DispatchHeldEvent(ctx context.Context, call *types.PendingApprovalCall, node *types.AgentNode) error {
+	if call == nil || node == nil {
+		return fmt.Errorf("missing hold call or node")
+	}
+	exec, err := d.storage.GetExecutionRecord(ctx, call.ExecutionID)
+	if err != nil {
+		return err
+	}
+	if exec == nil {
+		d.FailHeldEvent(ctx, call.InboundEventID, "held execution record not found")
+		return nil
+	}
+	if exec.Status != types.ExecutionStatusWaiting {
+		if exec.Status == types.ExecutionStatusCancelled {
+			d.FailHeldEvent(ctx, call.InboundEventID, "execution cancelled")
+		}
+		return nil
+	}
+
+	trig, err := d.storage.GetTrigger(ctx, call.TriggerID)
+	if err != nil || trig == nil {
+		msg := fmt.Sprintf("trigger %q not found", call.TriggerID)
+		d.failDispatchExecution(ctx, call.ExecutionID, msg)
+		d.FailHeldEvent(ctx, call.InboundEventID, msg)
+		return nil
+	}
+	ev, err := d.storage.GetInboundEvent(ctx, call.InboundEventID)
+	if err != nil || ev == nil {
+		msg := fmt.Sprintf("inbound event %q not found", call.InboundEventID)
+		d.failDispatchExecution(ctx, call.ExecutionID, msg)
+		return nil
+	}
+
+	reasonerExists := false
+	for _, r := range node.Reasoners {
+		if r.ID == trig.TargetReasoner {
+			reasonerExists = true
+			break
+		}
+	}
+	if !reasonerExists {
+		msg := fmt.Sprintf("reasoner %q not found on node %q", trig.TargetReasoner, trig.TargetNodeID)
+		d.failDispatchExecution(ctx, call.ExecutionID, msg)
+		d.FailHeldEvent(ctx, ev.ID, msg)
+		return nil
+	}
+
+	now := time.Now().UTC()
+	var instanceID string
+	if d.link != nil {
+		id, _, assignErr := d.link.AssignExecution(ctx, exec)
+		if assignErr != nil {
+			msg := fmt.Sprintf("assign execution instance: %v", assignErr)
+			d.failDispatchExecution(ctx, call.ExecutionID, msg)
+			d.FailHeldEvent(ctx, ev.ID, msg)
+			return nil
+		}
+		instanceID = id
+	}
+
+	// Guarded transition waiting -> running so a concurrent cancel wins cleanly.
+	var transitioned bool
+	updatedExec, err := d.storage.UpdateExecutionRecord(ctx, call.ExecutionID, func(current *types.Execution) (*types.Execution, error) {
+		if current == nil {
+			return nil, fmt.Errorf("execution %s not found", call.ExecutionID)
+		}
+		if current.Status != types.ExecutionStatusWaiting {
+			return current, nil
+		}
+		current.Status = types.ExecutionStatusRunning
+		current.StatusReason = nil
+		if instanceID != "" {
+			current.InstanceID = instanceID
+		}
+		current.UpdatedAt = now
+		transitioned = true
+		return current, nil
+	})
+	if err != nil {
+		if d.link != nil {
+			d.link.ReleaseAssignment(ctx, node.ID, call.ExecutionID)
+		}
+		return err
+	}
+	if !transitioned {
+		if d.link != nil {
+			d.link.ReleaseAssignment(ctx, node.ID, call.ExecutionID)
+		}
+		if updatedExec != nil && updatedExec.Status == types.ExecutionStatusCancelled {
+			d.FailHeldEvent(ctx, ev.ID, "execution cancelled")
+		}
+		return nil
+	}
+	_ = d.storage.UpdateWorkflowExecution(ctx, call.ExecutionID, func(current *types.WorkflowExecution) (*types.WorkflowExecution, error) {
+		if current == nil {
+			return nil, nil
+		}
+		if current.Status != string(types.ExecutionStatusWaiting) {
+			return current, nil
+		}
+		current.Status = string(types.ExecutionStatusRunning)
+		current.StatusReason = nil
+		if instanceID != "" {
+			current.InstanceID = instanceID
+		}
+		current.UpdatedAt = now
+		return current, nil
+	})
+
+	body := cloneBytes(exec.InputPayload)
+	workflowID := exec.RunID
+	executionID := exec.ExecutionID
+	requestID := call.RequestID
+	if requestID == "" {
+		requestID = utils.GenerateAgentFieldRequestID()
+	}
+	parentVCID := call.ParentVCID
+
+	linkDispatch := d.link != nil && d.link.LiveFor(node.ID, nodelink.KindDispatch)
+	linkHTTP := d.link != nil && d.link.LiveFor(node.ID, nodelink.KindHTTP)
+	if d.link != nil && (linkDispatch || (node.BaseURL == "" && !linkHTTP)) {
+		headers := map[string]string{
+			"X-Workflow-ID":           workflowID,
+			"X-Run-ID":                workflowID,
+			"X-Execution-ID":          executionID,
+			"X-AgentField-Request-ID": requestID,
+			"X-Trigger-ID":            trig.ID,
+			"X-Source-Name":           trig.SourceName,
+			"X-Event-Type":            ev.EventType,
+			"X-Event-ID":              ev.ID,
+		}
+		if parentVCID != "" {
+			headers["X-Parent-VC-ID"] = parentVCID
+		}
+		if d.isRunWatched(ctx, workflowID) {
+			headers[nodelink.RunWatchedHeader] = "1"
+		}
+		if instanceID == "" {
+			instanceID = d.link.ExecutionInstance(ctx, node.ID, executionID)
+		}
+		headers["X-Agent-Instance-ID"] = instanceID
+		eventID := ev.ID
+		settleCtx := context.WithoutCancel(ctx)
+		d.link.Deliver(node.ID, nodelink.Delivery{
+			InstanceID:  instanceID,
+			Kind:        nodelink.KindDispatch,
+			ExecutionID: executionID,
+			Dedupe:      ev.IdempotencyKey,
+			Dispatch:    &nodelink.Dispatch{Reasoner: trig.TargetReasoner, Input: body, Headers: headers},
+			OnSettle: func(o nodelink.Outcome) {
+				switch o.Outcome {
+				case nodelink.OutcomeAccepted, nodelink.OutcomeDuplicate:
+					d.settle(settleCtx, eventID, executionID, parentVCID, http.StatusAccepted, nil)
+				case nodelink.OutcomeDone:
+					d.settle(settleCtx, eventID, executionID, parentVCID, http.StatusOK, o.Result)
+				case nodelink.OutcomeExpired:
+					msg := "dispatch request failed: no link from node " + node.ID + " took it before it expired"
+					d.failDispatchExecution(settleCtx, executionID, msg)
+					d.markFailed(settleCtx, eventID, msg)
+				default:
+					d.settle(settleCtx, eventID, executionID, parentVCID, http.StatusUnprocessableEntity, []byte(o.Error))
+				}
+			},
+		})
+		return nil
+	}
+
+	base := node.BaseURL
+	if linkHTTP {
+		base = "http://" + agenturl.LinkHost(node.ID)
+	}
+	endpoint, err := agenturl.ForNode(node.ID, base, "reasoners", trig.TargetReasoner)
+	if err != nil {
+		msg := fmt.Sprintf("build request: %v", err)
+		d.failDispatchExecution(ctx, executionID, msg)
+		d.markFailed(ctx, ev.ID, msg)
+		return nil
+	}
+
+	buildReq := func() (*http.Request, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Workflow-ID", workflowID)
+		req.Header.Set("X-Run-ID", workflowID)
+		req.Header.Set("X-Execution-ID", executionID)
+		if d.link != nil {
+			inst := instanceID
+			if inst == "" {
+				inst = d.link.ExecutionInstance(ctx, node.ID, executionID)
+			}
+			req.Header.Set("X-Agent-Instance-ID", inst)
+			if ep := d.link.InstanceEndpoint(node.ID, inst); ep != "" && !linkHTTP {
+				if target, err := agenturl.ForNode(node.ID, ep, "reasoners", trig.TargetReasoner); err == nil {
+					req.URL = target
+				}
+			}
+		}
+		if d.isRunWatched(ctx, workflowID) {
+			req.Header.Set(nodelink.RunWatchedHeader, "1")
+		}
+		req.Header.Set("X-AgentField-Request-ID", requestID)
+		req.Header.Set("X-Trigger-ID", trig.ID)
+		req.Header.Set("X-Source-Name", trig.SourceName)
+		req.Header.Set("X-Event-Type", ev.EventType)
+		req.Header.Set("X-Event-ID", ev.ID)
+		if parentVCID != "" {
+			req.Header.Set("X-Parent-VC-ID", parentVCID)
+		}
+		if d.internalToken != "" {
+			req.Header.Set("Authorization", "Bearer "+d.internalToken)
+		}
+		return req, nil
+	}
+
+	grace := d.authConfig.EffectivePostApprovalReadyGrace()
+	deadline := time.Now().Add(grace)
+	var resp *http.Response
+	var callErr error
+	for {
+		req, reqErr := buildReq()
+		if reqErr != nil {
+			msg := fmt.Sprintf("build request: %v", reqErr)
+			d.failDispatchExecution(ctx, executionID, msg)
+			d.markFailed(ctx, ev.ID, msg)
+			return nil
+		}
+		resp, callErr = d.httpClient.Do(req)
+		agenturl.WarnNode(node.ID, callErr)
+		if callErr == nil || !isTriggerDialRefused(callErr) || time.Now().After(deadline) {
+			break
+		}
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			callErr = ctx.Err()
+			goto done
+		case <-timer.C:
+		}
+	}
+done:
+	if callErr != nil {
+		msg := fmt.Sprintf("dispatch request failed: %v", callErr)
+		d.failDispatchExecution(ctx, executionID, msg)
+		d.markFailed(ctx, ev.ID, msg)
+		return nil
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	d.settle(ctx, ev.ID, executionID, parentVCID, resp.StatusCode, respBody)
+	return nil
+}
+
+func isTriggerDialRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
 }
 
 func truncate(b []byte, n int) string {

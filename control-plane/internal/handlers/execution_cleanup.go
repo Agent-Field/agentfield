@@ -259,6 +259,16 @@ func (ecs *ExecutionCleanupService) performCleanup(ctx context.Context) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
+	if effectiveRetention > 0 {
+		if holdStore, ok := ecs.storage.(storage.PendingApprovalCallStore); ok {
+			if cleanedHolds, err := holdStore.CleanupSettledPendingApprovalCalls(cleanupCtx, effectiveRetention, ecs.config.BatchSize); err != nil {
+				logger.Logger.Warn().Err(err).Msg("failed to cleanup settled pending approval calls")
+			} else if cleanedHolds > 0 {
+				logger.Logger.Debug().Int("cleaned_holds", cleanedHolds).Msg("cleaned settled pending approval calls")
+			}
+		}
+	}
+
 	duration := time.Since(startTime)
 
 	// Update metrics

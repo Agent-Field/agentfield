@@ -707,8 +707,37 @@ export function StepDetail({ executionId }: { executionId: string }) {
           </Collapsible>
         )}
 
+        {/* Agent Tag Approval Waiting Section */}
+        {execution.status === "waiting" &&
+          execution.status_reason === "waiting_for_agent_approval" && (
+            <Card className="border-amber-500/30 bg-amber-500/5">
+              <CardHeader className="py-2 px-3">
+                <CardTitle className="text-xs font-medium flex items-center gap-1.5">
+                  <ShieldAlert className="size-3.5 text-amber-500" />
+                  Agent Tag Approval Required
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="px-3 pb-3 flex flex-col gap-2">
+                <p className="text-micro-plus text-muted-foreground">
+                  Execution is held until tags for agent{" "}
+                  <span className="font-mono text-foreground">
+                    {execution.agent_node_id}
+                  </span>{" "}
+                  are approved.
+                </p>
+                <Link
+                  to="/access"
+                  className="text-xs font-medium text-amber-500 hover:underline w-fit"
+                >
+                  Review in Access →
+                </Link>
+              </CardContent>
+            </Card>
+          )}
+
         {/* HITL Approval Section */}
-        {(execution.status === "waiting" || execution.approval_request_id) && (
+        {execution.status_reason !== "waiting_for_agent_approval" &&
+          (execution.status === "waiting" || execution.approval_request_id) && (
           <Card className="border-amber-500/30 bg-amber-500/5">
             <CardHeader className="py-2 px-3">
               <CardTitle className="text-xs font-medium flex items-center gap-1.5">

@@ -143,6 +143,15 @@ features:
       default_approval_duration_hours: 24
       admin_token: "admin-secret"
       internal_token: "internal-secret-token"
+      # Controls calls to agents awaiting manual tag approval:
+      #   "wait" (default) holds calls until approval/rejection or timeout.
+      #   "reject" immediately returns HTTP 503 agent_pending_approval.
+      # Can also be overridden per-request via header X-AgentField-Pending-Approval: reject.
+      # pending_approval_policy: "wait"
+      # pending_approval_wait_timeout: "30m"       # <= 0 normalizes to 30m
+      # max_pending_approval_calls_per_agent: 100
+      # max_pending_approval_calls_total: 1000
+      # post_approval_ready_grace: "15s"
       tag_approval_rules:
         default_mode: "auto"
         rules:

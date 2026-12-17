@@ -50,6 +50,8 @@ type TagApprovalService struct {
 	storage   TagApprovalStorage
 	vcService TagApprovalVCService // optional, can be nil
 	onRevoke  func(ctx context.Context, agentID string)
+	onApprove func(ctx context.Context, agentID string)
+	onReject  func(ctx context.Context, agentID, reason string)
 	mu        sync.RWMutex
 }
 
@@ -72,6 +74,18 @@ func NewTagApprovalService(cfg config.TagApprovalRulesConfig, storage TagApprova
 // Must be called during initialization before any concurrent use.
 func (s *TagApprovalService) SetOnRevokeCallback(fn func(ctx context.Context, agentID string)) {
 	s.onRevoke = fn
+}
+
+// SetOnApproveCallback sets a callback invoked after tags are approved.
+// Must be called during initialization before any concurrent use.
+func (s *TagApprovalService) SetOnApproveCallback(fn func(ctx context.Context, agentID string)) {
+	s.onApprove = fn
+}
+
+// SetOnRejectCallback sets a callback invoked after tags are rejected.
+// Must be called during initialization before any concurrent use.
+func (s *TagApprovalService) SetOnRejectCallback(fn func(ctx context.Context, agentID, reason string)) {
+	s.onReject = fn
 }
 
 // SetVCService sets the VC service for tag VC issuance (optional dependency).
@@ -269,6 +283,10 @@ func (s *TagApprovalService) ApproveAgentTags(ctx context.Context, agentID strin
 	// Issue a signed Agent Tag VC (non-fatal on failure)
 	s.issueTagVC(ctx, agentID, approvedTags, approvedBy)
 
+	if s.onApprove != nil {
+		s.onApprove(ctx, agentID)
+	}
+
 	return nil
 }
 
@@ -350,6 +368,10 @@ func (s *TagApprovalService) ApproveAgentTagsPerSkill(ctx context.Context, agent
 	// Issue a signed Agent Tag VC (non-fatal on failure)
 	s.issueTagVC(ctx, agentID, allApproved, approvedBy)
 
+	if s.onApprove != nil {
+		s.onApprove(ctx, agentID)
+	}
+
 	return nil
 }
 
@@ -395,7 +417,11 @@ func (s *TagApprovalService) RejectAgentTags(ctx context.Context, agentID string
 		Str("reason", reason).
 		Msg("Agent tags rejected")
 
-	events.PublishAgentTagsRejected(agentID, rejectedTags, rejectedBy)
+	events.PublishAgentTagsRejected(agentID, rejectedTags, rejectedBy, reason)
+
+	if s.onReject != nil {
+		s.onReject(ctx, agentID, reason)
+	}
 
 	return nil
 }

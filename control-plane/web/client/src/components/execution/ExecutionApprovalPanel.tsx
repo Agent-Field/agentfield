@@ -1,3 +1,4 @@
+import { Link } from "react-router";
 import { safeExternalUrl } from "@/utils/safeExternalUrl";
 import {
   CheckCircle,
@@ -80,6 +81,29 @@ export function ExecutionApprovalPanel({ execution }: ExecutionApprovalPanelProp
   const hasApproval = !!execution.approval_request_id;
 
   if (!hasApproval) {
+    if (execution.status_reason === "waiting_for_agent_approval") {
+      return (
+        <div className="flex flex-col items-center justify-center py-16 text-center space-y-3">
+          <PauseCircle className="w-10 h-10 text-amber-500/70" />
+          <p className="text-sm font-medium text-foreground">
+            Awaiting Agent Approval
+          </p>
+          <p className="text-sm text-muted-foreground max-w-md">
+            This execution is held until tags for agent{" "}
+            <span className="font-mono text-foreground">
+              {execution.agent_node_id}
+            </span>{" "}
+            are approved.
+          </p>
+          <Link
+            to="/access"
+            className="text-sm font-medium text-amber-500 hover:underline"
+          >
+            Review pending agent tags in Access →
+          </Link>
+        </div>
+      );
+    }
     return (
       <div className="flex flex-col items-center justify-center py-16 text-center">
         <PauseCircle className="w-10 h-10 text-muted-foreground/40 mb-3" />

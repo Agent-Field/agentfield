@@ -91,8 +91,9 @@ func (s *AgentFieldServer) registerCoreRoutes(agentAPI *gin.RouterGroup) {
 		legacyReasonerGroup := agentAPI.Group("/reasoners")
 		legacySkillGroup := agentAPI.Group("/skills")
 		permConfigLegacy := middleware.PermissionConfig{
-			Enabled:     true,
-			DefaultDeny: s.config.Features.DID.Authorization.DefaultDeny,
+			Enabled:             true,
+			DefaultDeny:         s.config.Features.DID.Authorization.DefaultDeny,
+			HoldPendingApproval: s.holdPendingApprovalEnabled(),
 		}
 		legacyMiddleware := middleware.PermissionCheckMiddleware(
 			s.accessPolicyService,
@@ -181,8 +182,9 @@ func (s *AgentFieldServer) registerCoreRoutes(agentAPI *gin.RouterGroup) {
 	{
 		if s.config.Features.DID.Authorization.Enabled && s.accessPolicyService != nil && s.didWebService != nil {
 			permConfig := middleware.PermissionConfig{
-				Enabled:     true,
-				DefaultDeny: s.config.Features.DID.Authorization.DefaultDeny,
+				Enabled:             true,
+				DefaultDeny:         s.config.Features.DID.Authorization.DefaultDeny,
+				HoldPendingApproval: false,
 			}
 			sessionTargetGroup.Use(middleware.PermissionCheckMiddleware(
 				s.accessPolicyService,
@@ -220,13 +222,21 @@ func (s *AgentFieldServer) executeRouteMiddleware() []gin.HandlerFunc {
 			s.storage,
 			s.didWebService,
 			middleware.PermissionConfig{
-				Enabled:     true,
-				DefaultDeny: s.config.Features.DID.Authorization.DefaultDeny,
+				Enabled:             true,
+				DefaultDeny:         s.config.Features.DID.Authorization.DefaultDeny,
+				HoldPendingApproval: s.holdPendingApprovalEnabled(),
 			},
 		))
 		logger.Logger.Info().Msg("🔒 Permission checking enabled on execute endpoints")
 	}
 	return chain
+}
+
+func (s *AgentFieldServer) holdPendingApprovalEnabled() bool {
+	if s == nil || s.config == nil {
+		return true
+	}
+	return s.config.Features.DID.Authorization.HoldPendingApprovalEnabled()
 }
 
 // unregisterAgentFromMonitoring removes an agent from health monitoring.

@@ -131,6 +131,29 @@ export function getStatusLabel(status?: string | null): string {
   }
 }
 
+export function getWaitingReasonLabel(statusReason?: string | null): {
+  label: string;
+  description: string;
+} {
+  switch (statusReason) {
+    case 'waiting_for_agent_approval':
+      return {
+        label: 'Awaiting Agent Approval',
+        description: 'Execution is held until the target agent\'s tags are approved',
+      };
+    case 'awaiting_child':
+      return {
+        label: 'Waiting on Child',
+        description: 'Execution is waiting for a child call to resume',
+      };
+    default:
+      return {
+        label: 'Awaiting Input',
+        description: 'Execution is paused waiting for human input',
+      };
+  }
+}
+
 import {
   Ban,
   CheckCircle2,
