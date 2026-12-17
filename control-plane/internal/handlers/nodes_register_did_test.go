@@ -248,6 +248,28 @@ func (s *orderRecordingStorage) RegisterAgent(ctx context.Context, agent *types.
 	return s.LocalStorage.RegisterAgent(ctx, agent)
 }
 
+func (s *orderRecordingStorage) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	didBefore := false
+	if existingDID, didErr := s.didSvc.GetExistingAgentDID(id); didErr == nil && existingDID != nil && existingDID.DID != "" {
+		didBefore = true
+	}
+	wrote := false
+	err := s.LocalStorage.UpdateAgentLocked(ctx, id, version, func(existing *types.AgentNode) (*types.AgentNode, error) {
+		updated, fnErr := fn(existing)
+		if fnErr == nil && updated != nil {
+			wrote = true
+		}
+		return updated, fnErr
+	})
+	if wrote {
+		s.storeCalls++
+		if didBefore {
+			s.didExistedAtStore = true
+		}
+	}
+	return err
+}
+
 // TestRegisterNodeHandler_StoresNodeBeforeDIDRegistration pins main's order on
 // the standard path: the node row is persisted before the DID service is asked
 // to register it, and the response still carries the DID.

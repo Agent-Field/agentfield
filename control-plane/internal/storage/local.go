@@ -4667,6 +4667,18 @@ func (ls *LocalStorage) ListAgentVersions(ctx context.Context, id string) ([]*ty
 
 // scanAgentNode scans a single row into an AgentNode, applying post-processing.
 func (ls *LocalStorage) scanAgentNode(row *sql.Row) (*types.AgentNode, error) {
+	agent, err := ls.scanAgentNodeRow(row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, fmt.Errorf("agent node with ID '' version '' not found")
+		}
+		return nil, err
+	}
+	return agent, nil
+}
+
+// scanAgentNodeRow scans a single row into an AgentNode, returning sql.ErrNoRows unwrapped when missing.
+func (ls *LocalStorage) scanAgentNodeRow(row *sql.Row) (*types.AgentNode, error) {
 	agent := &types.AgentNode{}
 	var reasonersJSON, skillsJSON, commConfigJSON, featuresJSON, metadataJSON []byte
 	var proposedTagsJSON, approvedTagsJSON []byte
@@ -4685,7 +4697,7 @@ func (ls *LocalStorage) scanAgentNode(row *sql.Row) (*types.AgentNode, error) {
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("agent node with ID '%s' version '%s' not found", agent.ID, agent.Version)
+			return nil, sql.ErrNoRows
 		}
 		return nil, fmt.Errorf("failed to scan agent node: %w", err)
 	}
@@ -5086,14 +5098,29 @@ func (ls *LocalStorage) UpdateAgentLifecycleStatus(ctx context.Context, id strin
 	return nil
 }
 
-// executeUpdateAgentLifecycleStatus performs the actual lifecycle status update using DBTX interface
+// executeUpdateAgentLifecycleStatus performs the actual lifecycle status update using DBTX interface.
+// Partial lifecycle writers (health monitor, heartbeat, status manager) must not
+// move an agent out of pending_approval; only locked full-row writes may do so.
 func (ls *LocalStorage) executeUpdateAgentLifecycleStatus(ctx context.Context, q DBTX, id string, status types.AgentLifecycleStatus) error {
-	query := `
-		UPDATE agent_nodes
-		SET lifecycle_status = ?
-		WHERE id = ?;`
+	var (
+		query string
+		args  []any
+	)
+	if status == types.AgentStatusPendingApproval {
+		query = `
+			UPDATE agent_nodes
+			SET lifecycle_status = ?
+			WHERE id = ?;`
+		args = []any{status, id}
+	} else {
+		query = `
+			UPDATE agent_nodes
+			SET lifecycle_status = ?
+			WHERE id = ? AND COALESCE(lifecycle_status, '') <> ?;`
+		args = []any{status, id, types.AgentStatusPendingApproval}
+	}
 
-	_, err := q.ExecContext(ctx, query, status, id)
+	_, err := q.ExecContext(ctx, query, args...)
 	if err != nil {
 		fmt.Printf("❌ DEBUG: Database update failed for node %s: %v\n", id, err)
 		return fmt.Errorf("failed to update agent lifecycle status for ID '%s': %w", id, err)

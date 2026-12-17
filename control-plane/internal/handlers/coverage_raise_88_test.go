@@ -111,6 +111,19 @@ func (s *registerCoverageStore) RegisterAgent(ctx context.Context, agent *types.
 	return s.nodeRESTStorageStub.RegisterAgent(ctx, agent)
 }
 
+func (s *registerCoverageStore) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	return s.nodeRESTStorageStub.UpdateAgentLocked(ctx, id, version, func(existing *types.AgentNode) (*types.AgentNode, error) {
+		updated, err := fn(existing)
+		if err != nil || updated == nil {
+			return updated, err
+		}
+		if s.registerErr != nil {
+			return nil, s.registerErr
+		}
+		return updated, nil
+	})
+}
+
 func TestExecuteReasonerAndSkillHandlers_AdditionalCoverage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

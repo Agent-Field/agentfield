@@ -329,6 +329,14 @@ type StorageProvider interface {
 	// The ctx scopes the write, and agent contains the agent node information to persist.
 	// Returns an error if the agent cannot be registered.
 	RegisterAgent(ctx context.Context, agent *types.AgentNode) error
+	// UpdateAgentLocked serializes a read-modify-write of a single agent row in
+	// one database transaction. When version is non-empty it loads that exact
+	// (id, version) row; otherwise it loads the default/latest row matching GetAgent.
+	// If no row exists yet, fn receives nil. Returning a non-nil error rolls back
+	// without writing; returning (nil, nil) leaves the row unchanged. The callback
+	// fn must perform only in-memory computation and must not call storage or
+	// acquire other locks.
+	UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error
 	// GetAgent retrieves the current agent record by identifier.
 	// The ctx scopes the read, and id identifies the agent to load.
 	// Returns the agent record or an error if it is missing or unreadable.
