@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.28] - 2026-12-17
+
+
+### Other
+
+- The control plane issues each run's receipt when the run ends, and records the verified caller (#1324)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (0f0d11b)
+
 ## [0.1.148-rc.27] - 2026-12-17
 
 
