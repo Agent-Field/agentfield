@@ -6,8 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import BaseModel
 
 from agentfield.agent_ai import AgentAI
+from agentfield.tool_calling import ToolCallResponse
 from tests.helpers import StubAgent
 
 
@@ -439,3 +441,41 @@ async def test_ai_rejects_non_positive_timeout(monkeypatch, agent_with_ai):
 
     with pytest.raises(ValueError, match="timeout must be positive"):
         await ai.ai("hi", timeout=-1.0)
+
+
+@pytest.mark.parametrize(
+    "content, parsed",
+    [
+        ('```json\n{"answer": "42"}\n```', True),
+        ('Here is the result: {"answer": "42"}', True),
+        ("no JSON here", False),
+        ('```json\n{"other": 1}\n```', False),
+    ],
+)
+async def test_ai_tool_loop_schema_parses_wrapped_json(
+    monkeypatch, agent_with_ai, content, parsed
+):
+    setup_litellm_stub(monkeypatch)
+
+    class Answer(BaseModel):
+        answer: str
+
+    async def fake_loop(**kwargs):
+        return make_chat_response(content), []
+
+    monkeypatch.setattr("agentfield.tool_calling.execute_tool_call_loop", fake_loop)
+    monkeypatch.setattr(
+        "agentfield.tool_calling._build_tool_config",
+        lambda tools, agent: (
+            [],
+            SimpleNamespace(max_turns=2, max_tool_calls=2),
+            False,
+        ),
+    )
+
+    result = await AgentAI(agent_with_ai).ai(user="hello", tools=[], schema=Answer)
+
+    if parsed:
+        assert result == Answer(answer="42")
+    else:
+        assert isinstance(result, ToolCallResponse)
