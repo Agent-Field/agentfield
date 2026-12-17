@@ -117,6 +117,13 @@ func NewStorageLoadProvider(store LoadStore, ttl time.Duration) func() *LoadInfo
 	return p.Load
 }
 
+// loadRunSummaryPageSize is the page size the load provider uses when walking
+// active runs. QueryRunSummaries defaults an unpaged call to 20 runs (silently
+// dropping every active run past the 20th) and clamps any page at storage's
+// maxRunSummaryLimit of 1000, so 1000 is the largest page that does not get
+// truncated.
+const loadRunSummaryPageSize = 1000
+
 func computeStorageLoad(store LoadStore) (*LoadInfo, error) {
 	ctx := context.Background()
 
@@ -133,13 +140,30 @@ func computeStorageLoad(store LoadStore) (*LoadInfo, error) {
 
 	// active_executions is best-effort: a failure here should not sink the rest
 	// of the load snapshot, so a query error just leaves the count at zero.
+	// Page until exhausted because QueryRunSummaries both defaults to 20 runs
+	// and clamps at maxRunSummaryLimit; a single page — even an explicit 1000 —
+	// would still drop runs past the ceiling. A failure on a later page keeps
+	// the runs already counted from earlier pages.
 	active := 0
-	if summaries, _, err := store.QueryRunSummaries(ctx, types.ExecutionFilter{ActiveOnly: true}); err == nil {
+	offset := 0
+	for {
+		summaries, total, err := store.QueryRunSummaries(ctx, types.ExecutionFilter{
+			ActiveOnly: true,
+			Limit:      loadRunSummaryPageSize,
+			Offset:     offset,
+		})
+		if err != nil {
+			break
+		}
 		for _, agg := range summaries {
 			if agg == nil {
 				continue
 			}
 			active += activeExecutionCount(agg.StatusCounts)
+		}
+		offset += len(summaries)
+		if len(summaries) == 0 || offset >= total {
+			break
 		}
 	}
 
