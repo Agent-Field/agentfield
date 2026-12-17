@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,6 +13,7 @@ import responses as responses_lib
 
 import agentfield.agent_field_handler as handler_module
 import agentfield.client as client_module
+import agentfield.log_writer as log_writer
 from agentfield.agent import Agent, clear_current_agent, set_current_agent
 from agentfield.agent_field_handler import AgentFieldHandler
 from agentfield.async_config import AsyncConfig
@@ -1066,3 +1068,291 @@ async def test_wait_for_approval_stops_on_terminal_heartbeat_conflict_and_reconn
     assert attempts == 1
     assert manager.state == ConnectionState.DISCONNECTED
     assert agent2.agentfield_handler.registration_stopped is True
+
+
+# 6. Rejected agent: the reason in the message, and one line with no tracebacks
+# ---------------------------------------------------------------------------
+
+
+def _approval_wait_agent(monkeypatch, *, node_payload, node_id="rejected-node"):
+    """A handler whose approval poll returns ``node_payload`` (then ``offline``)."""
+    agent = StubAgent(node_id=node_id, base_url="http://agent:8000", dev_mode=False)
+    polls = {"n": 0}
+
+    async def fake_async_request(method, url, **kwargs):
+        assert method == "GET" and url.endswith(f"/nodes/{node_id}")
+        polls["n"] += 1
+        if polls["n"] == 1:
+            return _StubHttpxResponse(200, {"lifecycle_status": "pending_approval"})
+        return _StubHttpxResponse(200, node_payload)
+
+    agent.client = SimpleNamespace(
+        api_base="http://control-plane.test/api/v1",
+        _async_request=fake_async_request,
+        _get_auth_headers=lambda: {},
+    )
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    return AgentFieldHandler(agent)
+
+
+async def test_wait_for_approval_rejection_message_names_reason_and_tags(monkeypatch):
+    handler = _approval_wait_agent(
+        monkeypatch,
+        node_payload={
+            "lifecycle_status": "offline",
+            "tag_rejection_reason": "Tag 'root' is not allowed on this cluster",
+            "rejected_tags": ["root", "payments"],
+        },
+    )
+
+    with pytest.raises(RegistrationError) as exc_info:
+        await handler._wait_for_approval(timeout=60)
+
+    msg = str(exc_info.value)
+    assert msg == (
+        "Agent 'rejected-node' was rejected by the control plane: "
+        "Tag 'root' is not allowed on this cluster (rejected tags: root, payments)"
+    )
+    assert "tag approval was rejected" not in msg
+    assert "lifecycle_status" not in msg
+
+
+async def test_wait_for_approval_rejection_message_without_reason(monkeypatch):
+    handler = _approval_wait_agent(
+        monkeypatch, node_payload={"lifecycle_status": "offline"}
+    )
+
+    error_logs = []
+    monkeypatch.setattr(
+        handler_module, "log_error", lambda m: error_logs.append(str(m))
+    )
+
+    with pytest.raises(RegistrationError) as exc_info:
+        await handler._wait_for_approval(timeout=60)
+
+    assert str(exc_info.value) == (
+        "Agent 'rejected-node' was rejected by the control plane: (no reason given)"
+    )
+    assert error_logs == [str(exc_info.value)]
+    assert handler.registration_stopped is True
+
+
+class _FakeUvicornServerLoggingLifespanError:
+    """Drives the real lifespan the way uvicorn does and, when it raises, logs
+    the failure through the ``uvicorn.error`` logger exactly as uvicorn +
+    starlette do on a startup error, then exits like ``uvicorn.Server.run``:
+
+    * starlette's ``Router.lifespan`` sends the pre-formatted traceback as the
+      ``lifespan.startup.failed`` message, which ``LifespanOn.receive`` logs
+      as a plain string;
+    * ``LifespanOn.main`` logs ``"Exception in 'lifespan' protocol"`` with
+      ``exc_info`` for the re-raised exception.
+    """
+
+    def __init__(self, config):
+        self.config = config
+        self.should_exit = False
+
+    def run(self):
+        import traceback
+
+        async def run_lifespan():
+            try:
+                async with self.config.app.router.lifespan_context(self.config.app):
+                    pass
+            except BaseException as exc:
+                self.should_exit = True
+                logging.getLogger("uvicorn.error").error(traceback.format_exc())
+                logging.getLogger("uvicorn.error").error(
+                    "Exception in 'lifespan' protocol\n", exc_info=exc
+                )
+                logging.getLogger("uvicorn.error").error(
+                    "Application startup failed. Exiting."
+                )
+                raise SystemExit(3)
+
+        asyncio.run(run_lifespan())
+
+
+def _script_rejection_setup(monkeypatch):
+    """Wire a real ``Agent`` so its lifespan hits a real tag rejection.
+
+    Returns ``(agent, uvicorn_error_records, agentfield_messages, handlers)``.
+    """
+    import logging
+
+    import uvicorn
+
+    from agentfield.logger import get_logger
+
+    # A script's first log call installs the SDK console handler on the
+    # "agentfield" logger; make sure the test process has the same setup.
+    get_logger()
+
+    agent = Agent(
+        node_id="rejected-script-node",
+        agentfield_server="http://control-plane.test",
+        dev_mode=False,
+        auto_register=False,
+    )
+
+    async def fake_async_request(self, method, url, **kwargs):
+        if method == "POST" and url.endswith("/nodes/register"):
+            return _StubHttpxResponse(
+                201, {"status": "pending_approval", "pending_tags": ["root"]}
+            )
+        if method == "GET" and url.endswith("/nodes/rejected-script-node"):
+            return _StubHttpxResponse(
+                200,
+                {
+                    "lifecycle_status": "offline",
+                    "tag_rejection_reason": "Tag 'root' is not allowed on this cluster",
+                    "rejected_tags": ["root"],
+                },
+            )
+        return _StubHttpxResponse(200, {"success": True})
+
+    monkeypatch.setattr(AgentFieldClient, "_async_request", fake_async_request)
+    monkeypatch.setattr(
+        "agentfield.agent._build_callback_candidates",
+        lambda value, port, include_defaults=True: [],
+    )
+    monkeypatch.setattr("agentfield.agent._is_running_in_container", lambda: False)
+
+    monkeypatch.setattr(uvicorn, "Server", _FakeUvicornServerLoggingLifespanError)
+
+    uvicorn_records, agentfield_messages = [], []
+
+    class _Capture(logging.Handler):
+        def __init__(self, sink, get_message):
+            super().__init__()
+            self._sink, self._get_message = sink, get_message
+
+        def emit(self, record):
+            self._sink.append(self._get_message(record))
+
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    uvicorn_error.setLevel(logging.ERROR)
+    uvicorn_handler = _Capture(uvicorn_records, lambda r: r)
+    af_handler = _Capture(agentfield_messages, lambda r: r.getMessage())
+    uvicorn_error.addHandler(uvicorn_handler)
+    logging.getLogger("agentfield").addHandler(af_handler)
+    handlers = (uvicorn_error, uvicorn_handler, af_handler)
+    return agent, uvicorn_records, agentfield_messages, handlers
+
+
+def _release_capture(handlers):
+    import logging
+
+    uvicorn_error, uvicorn_handler, af_handler = handlers
+    uvicorn_error.removeHandler(uvicorn_handler)
+    logging.getLogger("agentfield").removeHandler(af_handler)
+
+
+EXPECTED_REJECTION_LINE = (
+    "❌ Agent 'rejected-script-node' was rejected by the control plane: "
+    "Tag 'root' is not allowed on this cluster (rejected tags: root)"
+)
+
+
+def _assert_one_clear_line(uvicorn_records, agentfield_messages, out, err):
+    # The one clear line, logged exactly once by the SDK and printed to stdout.
+    assert agentfield_messages.count(EXPECTED_REJECTION_LINE) == 1
+    assert [m for m in agentfield_messages if "was rejected" in m] == [
+        EXPECTED_REJECTION_LINE
+    ]
+    assert out.count("was rejected by the control plane") == 1
+    # uvicorn's lifespan logging must not carry the traceback...
+    assert not [r for r in uvicorn_records if r.exc_info]
+    assert not [r for r in uvicorn_records if "lifespan" in r.getMessage()]
+    # ...and neither the stdout nor the stderr the script's user sees.
+    assert "Traceback" not in out
+    assert "Traceback" not in err
+    assert "RegistrationError" not in out
+    assert "RegistrationError" not in err
+
+
+def test_agent_serve_exits_1_with_one_line_on_rejection(monkeypatch, capfd):
+    agent, uvicorn_records, agentfield_messages, handlers = _script_rejection_setup(
+        monkeypatch
+    )
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            agent.serve(port=18998, host="127.0.0.1")
+    finally:
+        _release_capture(handlers)
+
+    assert exc_info.value.code == 1
+    # Raised `from None`: nothing for the interpreter to print with the exit.
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__ is True
+    assert log_writer.flush(5.0) is True
+    out, err = capfd.readouterr()
+    _assert_one_clear_line(uvicorn_records, agentfield_messages, out, err)
+
+
+def test_agent_run_exits_1_with_one_line_on_rejection(monkeypatch, capfd):
+    agent, uvicorn_records, agentfield_messages, handlers = _script_rejection_setup(
+        monkeypatch
+    )
+    monkeypatch.setattr("sys.argv", ["agent.py"])
+    try:
+        with pytest.raises(SystemExit) as exc_info:
+            agent.run(port=18998, host="127.0.0.1")
+    finally:
+        _release_capture(handlers)
+
+    assert exc_info.value.code == 1
+    assert log_writer.flush(5.0) is True
+    out, err = capfd.readouterr()
+    _assert_one_clear_line(uvicorn_records, agentfield_messages, out, err)
+
+
+def test_uvicorn_lifespan_traceback_filter_drops_only_registration_error():
+    import traceback
+
+    from agentfield.agent_server import _SilenceRegistrationTraceback
+
+    filt = _SilenceRegistrationTraceback()
+
+    def kept(msg, exc_info=None, level=logging.ERROR):
+        record = logging.LogRecord("uvicorn.error", level, "x", 1, msg, None, exc_info)
+        return filt.filter(record)
+
+    try:
+        raise RegistrationError("Agent 'a' was rejected by the control plane: x")
+    except RegistrationError:
+        rejection_traceback = traceback.format_exc()
+    try:
+        raise RuntimeError("boom")
+    except RuntimeError:
+        other_traceback = traceback.format_exc()
+
+    # Both forms uvicorn emits for a lifespan RegistrationError are dropped...
+    assert kept(rejection_traceback) is False
+    assert kept(
+        "Exception in 'lifespan' protocol\n",
+        (RegistrationError, RegistrationError("x"), None),
+    ) is False
+    # ...and everything else is kept.
+    assert kept(other_traceback) is True
+    assert kept(
+        "Exception in 'lifespan' protocol\n", (RuntimeError, RuntimeError("x"), None)
+    ) is True
+    assert kept("Application startup failed. Exiting.") is True
+    assert kept("Waiting for application startup.", level=logging.INFO) is True
+    # A RegistrationError merely chained under another exception is not the
+    # terminal exception, so that traceback is kept.
+    assert (
+        kept(
+            "Traceback (most recent call last):\n"
+            "agentfield.exceptions.RegistrationError: inner\n\n"
+            "During handling of the above exception, another exception occurred:\n\n"
+            "RuntimeError: outer"
+        )
+        is True
+    )

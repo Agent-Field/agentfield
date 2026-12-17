@@ -42,6 +42,7 @@ from agentfield.execution_context import (
     set_execution_context,
 )
 from agentfield.execution_state import ExecuteError, is_permanent_refusal
+from agentfield.exceptions import RegistrationError
 from agentfield.did_manager import DIDManager
 from agentfield.vc_generator import VCGenerator
 from agentfield.memory import MemoryClient, MemoryInterface
@@ -6084,11 +6085,20 @@ class Agent(FastAPI):
             - Memory and execution context are automatically managed
             - Use `dev=True` for development, `dev=False` for production
         """
-        return self.server_handler.serve(
-            port=port,
-            host=host,
-            dev=dev,
-            heartbeat_interval=heartbeat_interval,
-            auto_port=auto_port,
-            **kwargs,
-        )
+        # Script entry point: a tag rejection is a clean exit, not a traceback.
+        # AgentServer.serve() keeps raising RegistrationError for programmatic
+        # callers (PR #1326); here the one clear line was already logged by the
+        # handler, so make sure of it and exit with status 1.
+        try:
+            return self.server_handler.serve(
+                port=port,
+                host=host,
+                dev=dev,
+                heartbeat_interval=heartbeat_interval,
+                auto_port=auto_port,
+                **kwargs,
+            )
+        except RegistrationError as exc:
+            if not getattr(exc, "reported", False):
+                log_error(str(exc))
+            raise SystemExit(1) from None

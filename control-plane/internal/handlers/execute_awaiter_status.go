@@ -15,8 +15,10 @@ import (
 
 // awaiterStatusReason marks WAITING transitions driven by the awaiter-status
 // endpoint, so the matching RUNNING transition can be distinguished from one
-// that would resume an approval (which has its own status_reason).
-const awaiterStatusReason = "awaiting_child"
+// that would resume an approval (which has its own status_reason). The value
+// is shared with pkg/types so the storage layer can clear it when the
+// execution reaches a terminal status (types.ClearAwaitingChildReasonOnTerminalStatus).
+const awaiterStatusReason = types.ExecutionReasonAwaitingChild
 
 // AwaiterStatusRequest is the body for POST /executions/:execution_id/awaiter-status.
 //
@@ -32,7 +34,7 @@ type AwaiterStatusRequest struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// AwaiterStatusResponse is returned to the agent. ``Applied`` indicates whether
+// AwaiterStatusResponse is returned to the agent. Applied indicates whether
 // the transition actually changed state; the SDK treats no-ops as success.
 type AwaiterStatusResponse struct {
 	Status  string `json:"status"`

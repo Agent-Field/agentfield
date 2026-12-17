@@ -7,9 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
 	"github.com/gin-gonic/gin"
@@ -338,4 +341,115 @@ func TestUpdateAwaiterStatusHandler_UpdateWorkflowExecutionFailure500(t *testing
 
 	resp := postAwaiterStatus(t, store, "agent-1", "exec-1", "waiting", "")
 	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+}
+
+// ---------------------------------------------------------------------------
+// Terminal status clears the awaiter marker
+//
+// A parent marked awaiting_child while blocked on app.call() must not keep
+// that marker once it finishes. The awaiter reason describes a WAITING state;
+// a succeeded/failed record that still says "awaiting_child" misleads every
+// reader of the record (UI, webhooks, failure categorisation). A reason that
+// belongs to the terminal outcome (a failure reason) must survive untouched.
+//
+// These run against the real LocalStorage so the clear is proven on the
+// persisted row, through the completion paths the execution controller uses
+// (completeExecution / failExecution), which set a terminal status without
+// touching status_reason.
+// ---------------------------------------------------------------------------
+
+func newAwaiterLocalStorage(t *testing.T) *storage.LocalStorage {
+	t.Helper()
+	dir := t.TempDir()
+	ls := storage.NewLocalStorage(storage.LocalStorageConfig{})
+	if err := ls.Initialize(context.Background(), storage.StorageConfig{
+		Mode:  "local",
+		Local: storage.LocalStorageConfig{DatabasePath: dir + "/cp.db", KVStorePath: dir + "/cp.bolt"},
+	}); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "fts5") {
+			t.Skip("sqlite3 compiled without FTS5; skipping test")
+		}
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { _ = ls.Close(context.Background()) })
+	return ls
+}
+
+// markAwaiterWaiting puts a seeded parent into awaiter-driven WAITING the way
+// the SDK's app.call() wait loop does, then returns the parent's current record.
+func markAwaiterWaiting(t *testing.T, store ExecutionStore, execID string) {
+	t.Helper()
+	resp := postAwaiterStatus(t, store, "agent-1", execID, "waiting", "awaiting child exec-child")
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	exec, err := store.GetExecutionRecord(context.Background(), execID)
+	require.NoError(t, err)
+	require.NotNil(t, exec.StatusReason, "precondition: parent must carry the awaiter marker before completing")
+	require.Equal(t, awaiterStatusReason, *exec.StatusReason)
+}
+
+func TestAwaiterReasonClearedOnTerminalSuccess(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	store := newAwaiterLocalStorage(t)
+	seedRunningExecution(t, store, "exec-parent", "agent-1")
+	markAwaiterWaiting(t, store, "exec-parent")
+
+	// The awaiter handler's own documented race: the child resolved after the
+	// cascade fired, so the parent row is still WAITING/awaiting_child and
+	// nothing flips it back to RUNNING. The stale sweep (which covers WAITING
+	// rows and syncs both tables) then times it out. The terminal record must
+	// not keep the awaiter marker.
+	ls := store
+	_, err := ls.MarkStaleWorkflowExecutions(context.Background(), -time.Second, 10)
+	require.NoError(t, err)
+
+	exec, err := store.GetExecutionRecord(context.Background(), "exec-parent")
+	require.NoError(t, err)
+	require.NotNil(t, exec)
+	assert.Equal(t, types.ExecutionStatusTimeout, exec.Status)
+	assert.Nil(t, exec.StatusReason,
+		"a terminal execution must not keep status_reason %q from its awaiter wait", awaiterStatusReason)
+
+	// The workflow-execution mirror (which the awaiter handler also marks)
+	// goes through the same sweep and must be cleared the same way.
+	wfExec, err := store.GetWorkflowExecution(context.Background(), "exec-parent")
+	require.NoError(t, err)
+	require.NotNil(t, wfExec)
+	assert.Equal(t, types.ExecutionStatusTimeout, wfExec.Status)
+	assert.Nil(t, wfExec.StatusReason,
+		"the workflow-execution mirror must not keep status_reason %q either", awaiterStatusReason)
+}
+
+func TestAwaiterReasonYieldsToFailureReason(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	store := newAwaiterLocalStorage(t)
+	seedRunningExecution(t, store, "exec-parent", "agent-1")
+	markAwaiterWaiting(t, store, "exec-parent")
+
+	// The parent was resumed (child resolved) and then failed with an error
+	// of its own; failExecution classifies it and writes that category as the
+	// reason. The awaiter marker must never win over it.
+	_, err := store.UpdateExecutionRecord(context.Background(), "exec-parent", func(current *types.Execution) (*types.Execution, error) {
+		reason := awaiterStatusReason
+		current.Status = types.ExecutionStatusRunning
+		current.StatusReason = &reason
+		return current, nil
+	})
+	require.NoError(t, err)
+
+	ctrl := newExecutionController(store, services.NopPayloadStore{}, nil, time.Second, "")
+	plan := &preparedExecution{
+		exec:   &types.Execution{ExecutionID: "exec-parent", RunID: "run-1", AgentNodeID: "agent-1"},
+		target: &parsedTarget{NodeID: "agent-1", TargetName: "reasoner-a", TargetType: "reasoner"},
+	}
+	require.NoError(t, ctrl.failExecution(context.Background(), plan, errors.New("boom: reasoner crashed"), time.Second, nil))
+
+	exec, err := store.GetExecutionRecord(context.Background(), "exec-parent")
+	require.NoError(t, err)
+	require.NotNil(t, exec)
+	assert.Equal(t, types.ExecutionStatusFailed, exec.Status)
+	require.NotNil(t, exec.StatusReason, "a failure reason of the execution's own must be kept")
+	assert.NotEqual(t, awaiterStatusReason, *exec.StatusReason)
+	assert.False(t, strings.HasPrefix(*exec.StatusReason, "awaiting_child"), "failure reason must replace the awaiter marker, got %q", *exec.StatusReason)
 }
