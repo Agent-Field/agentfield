@@ -41,7 +41,7 @@ from agentfield.execution_context import (
     reset_execution_context,
     set_execution_context,
 )
-from agentfield.execution_state import ExecuteError
+from agentfield.execution_state import ExecuteError, is_permanent_refusal
 from agentfield.did_manager import DIDManager
 from agentfield.vc_generator import VCGenerator
 from agentfield.memory import MemoryClient, MemoryInterface
@@ -4873,10 +4873,9 @@ class Agent(FastAPI):
                                 f"Async execution failed: {type(async_error).__name__}: {str(async_error)}"
                             )
 
-                        # Never fall back on authorization errors (401/403) —
-                        # these are permanent failures that retrying won't fix.
-                        _err_status = getattr(async_error, "status", None)
-                        if _err_status in (401, 403):
+                        # Never fall back on permanent per-target refusals
+                        # (400/401/403/404/409/422 or 503 approval/suspension).
+                        if is_permanent_refusal(async_error):
                             raise async_error
 
                         # Never fall back when the failure happened AFTER the

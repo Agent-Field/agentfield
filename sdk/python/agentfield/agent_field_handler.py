@@ -10,6 +10,7 @@ from typing import Optional
 import requests
 from agentfield.types import AgentStatus, HeartbeatData
 from agentfield.connection_manager import register_current_agent
+from agentfield.exceptions import RegistrationError
 from agentfield.logger import (
     log_heartbeat,
     log_debug,
@@ -213,6 +214,9 @@ class AgentFieldHandler:
                 log_error("Registration failed")
                 self.agent.agentfield_connected = False
 
+        except RegistrationError:
+            self.agent.agentfield_connected = False
+            raise
         except Exception as e:
             self.agent.agentfield_connected = False
             if self.agent.dev_mode:
@@ -234,17 +238,23 @@ class AgentFieldHandler:
     async def _wait_for_approval(self, timeout: int = 300):
         """Poll the control plane until the agent is no longer in pending_approval status.
 
+        Polls with backoff delays of 1s, 2s, then 5s thereafter. Raises
+        ``RegistrationError`` if the node transitions to ``offline`` (tag approval
+        rejected) and ``TimeoutError`` if ``timeout`` seconds elapse.
+
         Args:
             timeout: Maximum seconds to wait for approval before raising an error.
                      Defaults to 300 (5 minutes).
         """
-        import asyncio
-
-        poll_interval = 5  # seconds
+        backoff_schedule = (1, 2, 5)
+        attempt = 0
         elapsed = 0
         while elapsed < timeout:
+            poll_interval = backoff_schedule[min(attempt, len(backoff_schedule) - 1)]
+            attempt += 1
             await asyncio.sleep(poll_interval)
             elapsed += poll_interval
+            status = ""
             try:
                 resp = await self.agent.client._async_request(
                     "GET",
@@ -254,14 +264,23 @@ class AgentFieldHandler:
                 )
                 if resp.status_code == 200:
                     data = resp.json()
-                    status = data.get("lifecycle_status", "")
-                    if status and status != "pending_approval":
-                        return
-                log_debug(
-                    f"Node '{self.agent.node_id}' still pending approval..."
-                )
+                    status = (data.get("lifecycle_status") or "").strip().lower()
             except Exception as e:
                 log_debug(f"Polling for approval status failed: {e}")
+                continue
+
+            if status == "offline":
+                msg = (
+                    f"Agent '{self.agent.node_id}' tag approval was rejected "
+                    "(node lifecycle_status is 'offline')"
+                )
+                log_error(msg)
+                raise RegistrationError(msg)
+
+            if status and status != "pending_approval":
+                return
+
+            log_debug(f"Node '{self.agent.node_id}' still pending approval...")
 
         log_error(
             f"Node '{self.agent.node_id}' approval timed out after {timeout}s"

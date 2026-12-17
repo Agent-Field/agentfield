@@ -12,6 +12,43 @@ from typing import Any, Dict, Optional, List
 import time
 
 
+PERMANENT_REFUSAL_STATUS_CODES = frozenset({400, 401, 403, 404, 409, 422})
+
+PERMANENT_503_ERROR_CODES = frozenset(
+    {
+        "agent_pending_approval",
+        "agent_approval_queue_full",
+        "agent_suspended",
+    }
+)
+
+
+def is_permanent_refusal(exc: BaseException) -> bool:
+    """Return True if *exc* represents a permanent per-target HTTP refusal.
+
+    Permanent refusals are HTTP 400, 401, 403, 404, 409, 422, or HTTP 503
+    whose JSON body carries an ``error`` in ``PERMANENT_503_ERROR_CODES``.
+    Callers must not fall back or count these against the circuit breaker.
+    """
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status", None)
+    if status is None:
+        response = getattr(exc, "response", None)
+        if response is not None:
+            status = getattr(response, "status_code", None)
+
+    if status in PERMANENT_REFUSAL_STATUS_CODES:
+        return True
+
+    if status == 503:
+        body = getattr(exc, "error_details", None)
+        if isinstance(body, dict):
+            return body.get("error") in PERMANENT_503_ERROR_CODES
+
+    return False
+
+
 class ExecuteError(Exception):
     """Error from a failed execution HTTP request with structured error details preserved."""
 
@@ -133,6 +170,7 @@ class ExecutionState:
 
     # Status and lifecycle
     status: ExecutionStatus = ExecutionStatus.QUEUED
+    status_reason: Optional[str] = None
     priority: ExecutionPriority = ExecutionPriority.NORMAL
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -388,6 +426,7 @@ class ExecutionState:
             "execution_id": self.execution_id,
             "target": self.target,
             "status": self.status.value,
+            "status_reason": self.status_reason,
             "priority": self.priority.value,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),

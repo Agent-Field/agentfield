@@ -27,6 +27,7 @@ from .execution_state import (
     ExecutionPriority,
     ExecutionState,
     ExecutionStatus,
+    is_permanent_refusal,
 )
 from .exceptions import (
     AgentFieldClientError,
@@ -571,6 +572,10 @@ class AsyncExecutionManager:
 
             workflow_id = result.get("workflow_id") or result.get("run_id")
             status = self._map_execution_status(result.get("status"))
+            raw_reason = result.get("status_reason")
+            status_reason = (
+                raw_reason.strip() or None if isinstance(raw_reason, str) else None
+            )
             created_at = self._parse_timestamp(result.get("created_at"))
             webhook_registered = bool(result.get("webhook_registered"))
             webhook_error = result.get("webhook_error")
@@ -588,6 +593,7 @@ class AsyncExecutionManager:
                 target=target,
                 input_data=input_data,
                 status=status,
+                status_reason=status_reason,
                 priority=priority,
                 timeout=execution_timeout,
                 workflow_id=workflow_id,
@@ -627,7 +633,8 @@ class AsyncExecutionManager:
 
         except Exception as e:
             self._capacity_semaphore.release()
-            self._record_circuit_breaker_failure()
+            if not is_permanent_refusal(e):
+                self._record_circuit_breaker_failure()
             logger.error(f"Failed to submit execution for target {target}: {e}")
             raise
 
@@ -770,8 +777,13 @@ class AsyncExecutionManager:
                             # outcome. Transient transport / submission errors
                             # still surface as plain AgentFieldClientError and
                             # remain retry-eligible.
+                            reason_suffix = (
+                                f" ({execution.status_reason})"
+                                if execution.status_reason
+                                else ""
+                            )
                             raise ExecutionFailedError(
-                                f"Execution failed: {execution.error_message}"
+                                f"Execution failed: {execution.error_message}{reason_suffix}"
                             )
                         elif execution.status == ExecutionStatus.CANCELLED:
                             # Surface as ExecutionCancelledError (NOT a subclass
@@ -782,8 +794,13 @@ class AsyncExecutionManager:
                                 f"Execution was cancelled: {execution._cancellation_reason}"
                             )
                         elif execution.status == ExecutionStatus.TIMEOUT:
+                            reason_suffix = (
+                                f" ({execution.status_reason})"
+                                if execution.status_reason
+                                else ""
+                            )
                             raise ExecutionTimeoutError(
-                                f"Execution timed out after {execution.timeout} seconds"
+                                f"Execution timed out after {execution.timeout} seconds{reason_suffix}"
                             )
 
                 # Toggle the parent's pause-clock based on the child's status.
@@ -840,14 +857,18 @@ class AsyncExecutionManager:
                 await asyncio.sleep(0.1)
 
             # Timeout reached
+            last_status_reason: Optional[str] = None
             async with self._execution_lock:
                 execution = self._executions.get(execution_id)
-                if execution and execution.is_active:
-                    execution.timeout_execution()
-                    self.metrics.timeout_executions += 1
+                if execution:
+                    last_status_reason = execution.status_reason
+                    if execution.is_active:
+                        execution.timeout_execution()
+                        self.metrics.timeout_executions += 1
 
+            reason_suffix = f" ({last_status_reason})" if last_status_reason else ""
             raise ExecutionTimeoutError(
-                f"Wait timeout reached after {wait_timeout} seconds"
+                f"Wait timeout reached after {wait_timeout} seconds{reason_suffix}"
             )
         finally:
             # Ensure we don't leave the parent's clock stuck in a paused state
@@ -1130,6 +1151,10 @@ class AsyncExecutionManager:
                 else:
                     new_status = ExecutionStatus.SUCCEEDED
                 schedule_poll = True
+
+            raw_reason = payload.get("status_reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                execution.status_reason = raw_reason.strip()
 
             if new_status is not None and new_status != execution.status:
                 execution.update_status(new_status)
@@ -1421,6 +1446,20 @@ class AsyncExecutionManager:
 
         old_status = execution.status
 
+        raw_reason = status_data.get("status_reason")
+        if isinstance(raw_reason, str) and raw_reason.strip():
+            execution.status_reason = raw_reason.strip()
+        elif "status_reason" in status_data or (
+            new_status != old_status
+            and new_status
+            in (
+                ExecutionStatus.RUNNING,
+                ExecutionStatus.SUCCEEDED,
+                ExecutionStatus.QUEUED,
+            )
+        ):
+            execution.status_reason = None
+
         should_apply_terminal_payload = (
             new_status != old_status
             or (new_status == ExecutionStatus.SUCCEEDED and execution.result is None)
@@ -1442,7 +1481,11 @@ class AsyncExecutionManager:
                 self._release_capacity_for_execution(execution)
 
             elif new_status == ExecutionStatus.FAILED:
-                error_msg = status_data.get("error", "Execution failed")
+                error_msg = (
+                    status_data.get("error_message")
+                    or status_data.get("error")
+                    or "Execution failed"
+                )
                 error_details = status_data.get("error_details")
                 execution.set_error(error_msg, error_details)
 

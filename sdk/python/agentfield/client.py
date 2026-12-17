@@ -20,7 +20,7 @@ from .types import (
     WebhookConfig,
 )
 from .async_config import AsyncConfig
-from .execution_state import ExecuteError, ExecutionStatus
+from .execution_state import ExecuteError, ExecutionStatus, is_permanent_refusal
 from .result_cache import ResultCache
 from .async_execution_manager import AsyncExecutionManager
 from .logger import get_logger
@@ -147,6 +147,7 @@ class _Submission:
     target: str
     status: str
     target_type: Optional[str] = None
+    status_reason: Optional[str] = None
 
 
 def _is_background_dispatch_loop(loop: asyncio.AbstractEventLoop) -> bool:
@@ -1119,6 +1120,10 @@ class AgentFieldClient:
         run_id = body.get("run_id") or headers.get("X-Run-ID")
         status = (body.get("status") or "pending").lower()
         target_type = body.get("type") or body.get("target_type")
+        raw_reason = body.get("status_reason")
+        status_reason = (
+            raw_reason.strip() or None if isinstance(raw_reason, str) else None
+        )
 
         if not execution_id or not run_id:
             raise AgentFieldClientError("Execution submission missing identifiers")
@@ -1129,6 +1134,7 @@ class AgentFieldClient:
             target=target,
             status=status,
             target_type=target_type,
+            status_reason=status_reason,
         )
 
     def _await_execution_sync(
@@ -1146,6 +1152,8 @@ class AgentFieldClient:
 
         interval = max(self.async_config.initial_poll_interval, 0.25)
         start = time.time()
+        in_waiting = False
+        last_status_reason: Optional[str] = submission.status_reason
 
         while True:
             response = requests.get(
@@ -1157,6 +1165,27 @@ class AgentFieldClient:
             payload = response.json()
             normalized_status = normalize_status(payload.get("status"))
             payload["status"] = normalized_status
+            raw_reason = payload.get("status_reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                last_status_reason = raw_reason.strip()
+                payload["status_reason"] = last_status_reason
+            elif "status_reason" in payload or normalized_status in (
+                "running",
+                "succeeded",
+            ):
+                last_status_reason = None
+
+            if normalized_status == "waiting":
+                if not in_waiting:
+                    in_waiting = True
+                    reason_detail = (
+                        f" ({last_status_reason})" if last_status_reason else ""
+                    )
+                    logger.info(
+                        f"Execution {submission.execution_id} waiting{reason_detail}"
+                    )
+            else:
+                in_waiting = False
 
             if normalized_status in SUCCESS_STATUSES:
                 return payload
@@ -1167,8 +1196,11 @@ class AgentFieldClient:
                 return payload
 
             if (time.time() - start) > self.async_config.max_execution_timeout:
+                reason_suffix = (
+                    f" ({last_status_reason})" if last_status_reason else ""
+                )
                 raise ExecutionTimeoutError(
-                    f"Execution {submission.execution_id} exceeded timeout"
+                    f"Execution {submission.execution_id} exceeded timeout{reason_suffix}"
                 )
 
             time.sleep(self._next_poll_interval(interval))
@@ -1189,6 +1221,8 @@ class AgentFieldClient:
 
         interval = max(self.async_config.initial_poll_interval, 0.25)
         start = time.time()
+        in_waiting = False
+        last_status_reason: Optional[str] = submission.status_reason
 
         while True:
             response = await self._async_request(
@@ -1201,6 +1235,27 @@ class AgentFieldClient:
             payload = response.json()
             normalized_status = normalize_status(payload.get("status"))
             payload["status"] = normalized_status
+            raw_reason = payload.get("status_reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                last_status_reason = raw_reason.strip()
+                payload["status_reason"] = last_status_reason
+            elif "status_reason" in payload or normalized_status in (
+                "running",
+                "succeeded",
+            ):
+                last_status_reason = None
+
+            if normalized_status == "waiting":
+                if not in_waiting:
+                    in_waiting = True
+                    reason_detail = (
+                        f" ({last_status_reason})" if last_status_reason else ""
+                    )
+                    logger.info(
+                        f"Execution {submission.execution_id} waiting{reason_detail}"
+                    )
+            else:
+                in_waiting = False
 
             if normalized_status in SUCCESS_STATUSES:
                 return payload
@@ -1211,8 +1266,11 @@ class AgentFieldClient:
                 return payload
 
             if (time.time() - start) > self.async_config.max_execution_timeout:
+                reason_suffix = (
+                    f" ({last_status_reason})" if last_status_reason else ""
+                )
                 raise ExecutionTimeoutError(
-                    f"Execution {submission.execution_id} exceeded timeout"
+                    f"Execution {submission.execution_id} exceeded timeout{reason_suffix}"
                 )
 
             await asyncio.sleep(self._next_poll_interval(interval))
@@ -1619,11 +1677,11 @@ class AgentFieldClient:
             if isinstance(e, AgentFieldError):
                 raise
 
-            # Never fall back on authorization errors (401/403) — these are
-            # permanent failures that retrying won't fix and would hit replay
+            # Never fall back on permanent per-target refusals
+            # (400/401/403/404/409/422 or 503 approval/suspension) — retrying
+            # won't succeed and would duplicate policy decisions / hit replay
             # protection (Ed25519 signatures are deterministic within the same second).
-            _status = getattr(e, "status", None)
-            if _status in (401, 403):
+            if is_permanent_refusal(e):
                 raise
 
             # Fallback to sync execution if enabled
@@ -1639,7 +1697,9 @@ class AgentFieldClient:
                     return synthetic_id
                 except Exception as sync_error:
                     logger.error(f"Sync fallback also failed: {sync_error}")
-                    if isinstance(sync_error, AgentFieldError):
+                    if isinstance(sync_error, AgentFieldError) or is_permanent_refusal(
+                        sync_error
+                    ):
                         raise
                     raise AgentFieldClientError(
                         f"Async execution failed for target {target}"
