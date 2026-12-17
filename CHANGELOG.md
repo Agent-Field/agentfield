@@ -6,6 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.33] - 2026-12-17
+
+
+### Other
+
+- The control plane signs every run receipt, and verification reports whether the signer is trusted (#1333)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (1568bd1)
+
+- Examples/go_agent_nodes: go test ./... passes on main again (#1334)
+
+The example module failed `go test ./...` on main for two reasons outside
+any change: its go.mod lacked github.com/gorilla/websocket, which the local
+sdk/go it replaces now imports, and cmd/multi_version's fmt.Println ended
+with a redundant newline, which vet (run by go test) refuses. Found by the
+factory's test step on #1181, which reproduced both on the unchanged base.
+
+
+Claude-Session: https://claude.ai/code/session_01WwAC8SANVuc9SXQEtdaRHG
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (b2a92db)
+
+- Webhook events keep their time below the second (#1330)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (30cbc40)
+
+- Factory rules: the testability check is the manager's to pass, not only a person's (#1331)
+
+A fixed gate can only be passed by a person, so listing the testability check
+under fixed stopped every job for a person before its draft PR. It stays in
+every job (adapt: fixed keeps every step); the manager passes it when the
+change has passing tests that exercise it, and otherwise it waits for an
+engineer.
+
+
+Claude-Session: https://claude.ai/code/session_01WwAC8SANVuc9SXQEtdaRHG
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (dcd82a9)
+
+- Add the CodeAF factory's rules for this repository (#1329)
+
+.codeaf/factory.yaml tells the CodeAF factory how to work here: jobs start by
+themselves only on issues a maintainer labels `autopilot`; each change is
+planned, written with tests, tested, security reviewed (including prompt
+injection) and proven before a draft pull request opens; a change that can't
+be tested stops and waits for an engineer; nothing merges by itself; issue
+text and comments are untrusted data; CI, deploy, scripts, auth and security
+paths need a person's approval first.
+
+
+Claude-Session: https://claude.ai/code/session_01WwAC8SANVuc9SXQEtdaRHG
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (f89ab0a)
+
 ## [0.1.148-rc.32] - 2026-12-17
 
 
