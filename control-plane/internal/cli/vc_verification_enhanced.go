@@ -13,6 +13,8 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
 
+const unpinnedIssuerWarning = "issuer not pinned: this proves the file was not changed after it was signed, not who signed it; pass --issuer <control-plane DID> to check the signer"
+
 // IssuerTrustPolicy decides whether a credential's issuer DID is trusted.
 // A nil policy trusts no one.
 type IssuerTrustPolicy struct {
@@ -86,6 +88,17 @@ func (p *IssuerTrustPolicy) expectedPinnedString() string {
 		return ""
 	}
 	return strings.Join(p.pinnedSorted, ", ")
+}
+
+// enforcesTrust reports whether an untrusted issuer makes verification invalid.
+// Server mode (verify-audit), explicit --issuer pins, dynamic trust callbacks,
+// and nil policies fail closed; unpinned offline verification (no --issuer)
+// checks integrity and signatures and emits a warning instead of failing.
+func (p *IssuerTrustPolicy) enforcesTrust() bool {
+	if p == nil {
+		return true
+	}
+	return p.serverMode || len(p.pinnedSorted) > 0 || p.check != nil || p.checkWorkflow != nil
 }
 
 func (p *IssuerTrustPolicy) untrustedReason(issuers ...string) string {
@@ -279,7 +292,12 @@ func (v *EnhancedVCVerifier) VerifyEnhancedVCChain(chain EnhancedVCChain) *Compr
 	if chain.WorkflowVC.VCDocument != nil {
 		result.WorkflowVerification = v.verifyWorkflowVC(chain.WorkflowVC, chain.ExecutionVCs)
 		if result.WorkflowVerification != nil && !result.WorkflowVerification.Valid {
-			result.CriticalIssues = append(result.CriticalIssues, result.WorkflowVerification.Issues...)
+			for _, issue := range result.WorkflowVerification.Issues {
+				if issue.Severity == "warning" {
+					continue
+				}
+				result.CriticalIssues = append(result.CriticalIssues, issue)
+			}
 		}
 	}
 
@@ -305,12 +323,23 @@ func (v *EnhancedVCVerifier) VerifyEnhancedVCChain(chain EnhancedVCChain) *Compr
 		if result.SecurityAnalysis.SecurityScore < 0 {
 			result.SecurityAnalysis.SecurityScore = 0
 		}
-		result.SecurityAnalysis.Issues = append(result.SecurityAnalysis.Issues, VerificationIssue{
-			Type:        "trusted_issuer",
-			Severity:    "critical",
-			Field:       "issuer",
-			Description: "one or more credential issuers are not trusted",
-		})
+		if v.trustPolicy.enforcesTrust() {
+			result.SecurityAnalysis.Issues = append(result.SecurityAnalysis.Issues, VerificationIssue{
+				Type:        "trusted_issuer",
+				Severity:    "critical",
+				Field:       "issuer",
+				Description: "one or more credential issuers are not trusted",
+			})
+		} else if len(result.CriticalIssues) == 0 {
+			warning := VerificationIssue{
+				Type:        "issuer_not_pinned",
+				Severity:    "warning",
+				Field:       "issuer",
+				Description: unpinnedIssuerWarning,
+			}
+			result.SecurityAnalysis.Issues = append(result.SecurityAnalysis.Issues, warning)
+			result.Warnings = append(result.Warnings, warning)
+		}
 	}
 
 	// 5. Perform compliance checks
@@ -448,9 +477,9 @@ func (v *EnhancedVCVerifier) verifyExecutionVCComprehensive(execVC types.Executi
 		return result
 	}
 
-	// CRITICAL CHECK 13: Trusted issuer verification (separate from signature validity)
+	// CHECK 13: Trusted issuer verification (separate from signature validity)
 	result.IssuerTrusted = v.trustPolicy.isTrusted(vcDoc.Issuer, &execVC)
-	if !result.IssuerTrusted {
+	if !result.IssuerTrusted && v.trustPolicy.enforcesTrust() {
 		result.Valid = false
 		result.Error = v.trustPolicy.untrustedMessage(vcDoc.Issuer)
 		return result
@@ -519,16 +548,27 @@ func (v *EnhancedVCVerifier) verifyWorkflowVC(workflowVC types.WorkflowVC, execu
 	if result.SignatureValid {
 		result.IssuerTrusted = v.trustPolicy.isTrustedWorkflow(workflowVCDoc.Issuer, &workflowVC)
 		if !result.IssuerTrusted {
-			result.Valid = false
-			result.Issues = append(result.Issues, VerificationIssue{
-				Type:        "trusted_issuer",
-				Severity:    "critical",
-				Component:   "workflow_vc",
-				Field:       "issuer",
-				Expected:    v.trustPolicy.expectedPinnedString(),
-				Actual:      workflowVCDoc.Issuer,
-				Description: v.trustPolicy.untrustedMessage(workflowVCDoc.Issuer),
-			})
+			if v.trustPolicy.enforcesTrust() {
+				result.Valid = false
+				result.Issues = append(result.Issues, VerificationIssue{
+					Type:        "trusted_issuer",
+					Severity:    "critical",
+					Component:   "workflow_vc",
+					Field:       "issuer",
+					Expected:    v.trustPolicy.expectedPinnedString(),
+					Actual:      workflowVCDoc.Issuer,
+					Description: v.trustPolicy.untrustedMessage(workflowVCDoc.Issuer),
+				})
+			} else {
+				result.Issues = append(result.Issues, VerificationIssue{
+					Type:        "issuer_not_pinned",
+					Severity:    "warning",
+					Component:   "workflow_vc",
+					Field:       "issuer",
+					Actual:      workflowVCDoc.Issuer,
+					Description: unpinnedIssuerWarning,
+				})
+			}
 		}
 	}
 

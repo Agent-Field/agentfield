@@ -1093,12 +1093,21 @@ func TestExecutionReceipt_VerifyAuditAndOfflineTrust(t *testing.T) {
 	randomBytes, err := json.Marshal(randomDoc)
 	require.NoError(t, err)
 
+	unpinnedRandom := cli.VerifyProvenanceJSON(randomBytes, cli.VerifyOptions{})
+	require.True(t, unpinnedRandom.Valid, "offline_unpinned: intact receipt without --issuer must remain valid")
+	require.True(t, unpinnedRandom.SignatureValid, "offline_unpinned: cryptographic signature is valid")
+	require.False(t, unpinnedRandom.IssuerTrusted, "offline_unpinned: issuer must not be trusted without --issuer")
+	require.Empty(t, unpinnedRandom.Error)
+	require.Less(t, unpinnedRandom.Comprehensive.OverallScore, 100.0, "offline_unpinned: score must be below 100")
+	require.Contains(t, unpinnedRandom.Message, "issuer not pinned")
+	require.NotEmpty(t, unpinnedRandom.Warnings)
+	require.Contains(t, unpinnedRandom.Warnings[0], "issuer not pinned: this proves the file was not changed after it was signed, not who signed it; pass --issuer <control-plane DID> to check the signer")
+
 	for _, pair := range []struct {
 		name    string
 		res     cli.VCVerificationResult
 		wantMsg string
 	}{
-		{"offline_unpinned", cli.VerifyProvenanceJSON(randomBytes, cli.VerifyOptions{}), "issuer not pinned: pass --issuer"},
 		{"offline_pinned_to_cp", cli.VerifyProvenanceJSON(randomBytes, cli.VerifyOptions{TrustedIssuers: []string{cpDID}}), "issuer not trusted: pinned " + cpDID + ", receipt signed by " + randomDID},
 		{"server_api_verify_audit", postVerifyAudit("/api/v1/did/verify-audit", randomBytes), "valid signature, issuer not trusted"},
 		{"server_ui_verify_audit", postVerifyAudit("/api/ui/v1/did/verify-audit", randomBytes), "valid signature, issuer not trusted"},
@@ -1187,9 +1196,12 @@ func TestExecutionReceipt_VerifyAuditAndOfflineTrust(t *testing.T) {
 	require.Equal(t, cpDID, realVC.IssuerDID)
 
 	unpinnedReal := cli.VerifyProvenanceJSON(realVC.VCDocument, cli.VerifyOptions{})
-	require.False(t, unpinnedReal.Valid)
+	require.True(t, unpinnedReal.Valid)
 	require.True(t, unpinnedReal.SignatureValid)
 	require.False(t, unpinnedReal.IssuerTrusted)
+	require.Empty(t, unpinnedReal.Error)
+	require.NotEmpty(t, unpinnedReal.Warnings)
+	require.Contains(t, unpinnedReal.Warnings[0], "issuer not pinned:")
 
 	pinnedReal := cli.VerifyProvenanceJSON(realVC.VCDocument, cli.VerifyOptions{TrustedIssuers: []string{cpDID}})
 	require.True(t, pinnedReal.Valid, "%+v", pinnedReal.Comprehensive)
@@ -1239,11 +1251,14 @@ func TestExecutionReceipt_VerifyAuditAndOfflineTrust(t *testing.T) {
 		},
 	})
 
-	// Offline: untrusted unless pinned to agentDID.
+	// Offline: valid signature/integrity without --issuer, untrusted unless pinned to agentDID.
 	oldOfflineUnpinned := cli.VerifyProvenanceJSON(oldDocBytes, cli.VerifyOptions{})
-	require.False(t, oldOfflineUnpinned.Valid)
+	require.True(t, oldOfflineUnpinned.Valid)
 	require.True(t, oldOfflineUnpinned.SignatureValid)
 	require.False(t, oldOfflineUnpinned.IssuerTrusted)
+	require.Empty(t, oldOfflineUnpinned.Error)
+	require.NotEmpty(t, oldOfflineUnpinned.Warnings)
+	require.Contains(t, oldOfflineUnpinned.Warnings[0], "issuer not pinned:")
 
 	oldOfflinePinned := cli.VerifyProvenanceJSON(oldDocBytes, cli.VerifyOptions{TrustedIssuers: []string{agentDID}})
 	require.True(t, oldOfflinePinned.Valid, "%+v", oldOfflinePinned.Comprehensive)
@@ -2244,11 +2259,15 @@ func TestExecutionReceipt_ExportIncludesInformationalControlPlaneDIDAndDocs(t *t
 	require.Equal(t, cpDID, rawChain.VerificationMetadata.ControlPlaneDID)
 	require.Equal(t, 2, rawChain.VerificationMetadata.TotalSignatures)
 
-	// Informational only: unpinned offline verification still fails until pinned with --issuer.
+	// Informational only: unpinned offline verification passes signature/integrity with a warning,
+	// while issuer_trusted remains false until pinned with --issuer.
 	unpinned := cli.VerifyProvenanceJSON(chainRec.Body.Bytes(), cli.VerifyOptions{})
-	require.False(t, unpinned.Valid)
+	require.True(t, unpinned.Valid)
 	require.True(t, unpinned.SignatureValid)
 	require.False(t, unpinned.IssuerTrusted)
+	require.Empty(t, unpinned.Error)
+	require.NotEmpty(t, unpinned.Warnings)
+	require.Contains(t, unpinned.Warnings[0], "issuer not pinned:")
 
 	pinned := cli.VerifyProvenanceJSON(chainRec.Body.Bytes(), cli.VerifyOptions{TrustedIssuers: []string{pubResp.IssuerDID}})
 	require.True(t, pinned.Valid, "%+v", pinned.Comprehensive)

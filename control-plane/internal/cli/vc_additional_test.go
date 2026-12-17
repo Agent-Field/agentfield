@@ -436,27 +436,34 @@ func TestResolveDID_SelfContainedDIDKeyAndRejectsBundledWeb(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, realCPDID, realVC.IssuerDID)
 
-	// Unpinned offline verification of a real receipt reports valid signature, untrusted issuer.
+	// Unpinned offline verification of a real receipt passes signature/integrity checks with a warning,
+	// while keeping issuer_trusted=false until pinned with --issuer.
 	unpinnedReal := VerifyProvenanceJSON(realVC.VCDocument, VerifyOptions{})
-	require.False(t, unpinnedReal.Valid)
+	require.True(t, unpinnedReal.Valid, "%+v", unpinnedReal.Comprehensive)
 	require.True(t, unpinnedReal.SignatureValid)
 	require.False(t, unpinnedReal.IssuerTrusted)
+	require.Empty(t, unpinnedReal.Error)
 	require.Less(t, unpinnedReal.Comprehensive.OverallScore, 100.0)
-	require.Contains(t, unpinnedReal.Message, "issuer not pinned: pass --issuer")
+	require.Contains(t, unpinnedReal.Message, "issuer not pinned")
+	require.Contains(t, unpinnedReal.Warnings, unpinnedIssuerWarning)
 	require.False(t, unpinnedReal.Comprehensive.SecurityAnalysis.TrustedIssuer)
 	require.Len(t, unpinnedReal.ComponentResults, 1)
+	require.True(t, unpinnedReal.ComponentResults[0].Valid)
 	require.True(t, unpinnedReal.ComponentResults[0].SignatureValid)
 	require.False(t, unpinnedReal.ComponentResults[0].IssuerTrusted)
+	require.Empty(t, unpinnedReal.ComponentResults[0].Error)
 
 	// Pinned to the real control-plane DID: full pass with score 100.
 	pinnedReal := VerifyProvenanceJSON(realVC.VCDocument, VerifyOptions{TrustedIssuers: []string{realCPDID}})
 	require.True(t, pinnedReal.Valid, "%+v", pinnedReal.Comprehensive)
 	require.True(t, pinnedReal.SignatureValid)
 	require.True(t, pinnedReal.IssuerTrusted)
+	require.Empty(t, pinnedReal.Warnings)
 	require.Equal(t, 100.0, pinnedReal.Comprehensive.OverallScore)
 	require.True(t, pinnedReal.ComponentResults[0].IssuerTrusted)
 
-	// Exported chain naming control_plane_did in verification_metadata is still trusted ONLY when pinned.
+	// Exported chain naming control_plane_did in verification_metadata is still trusted ONLY when pinned,
+	// while unpinned verification remains valid with a warning.
 	realChain, err := vcSvc.GetWorkflowVCChain("wf-cli-real-1")
 	require.NoError(t, err)
 	exportedChain := EnhancedVCChain{
@@ -473,14 +480,21 @@ func TestResolveDID_SelfContainedDIDKeyAndRejectsBundledWeb(t *testing.T) {
 	exportedRaw, err := json.Marshal(exportedChain)
 	require.NoError(t, err)
 	unpinnedMeta := VerifyProvenanceJSON(exportedRaw, VerifyOptions{})
-	require.False(t, unpinnedMeta.Valid)
+	require.True(t, unpinnedMeta.Valid, "%+v", unpinnedMeta.Comprehensive)
 	require.True(t, unpinnedMeta.SignatureValid)
 	require.False(t, unpinnedMeta.IssuerTrusted)
-	require.Contains(t, unpinnedMeta.Message, "issuer not pinned: pass --issuer")
+	require.Empty(t, unpinnedMeta.Error)
+	require.Contains(t, unpinnedMeta.Message, "issuer not pinned")
+	require.Contains(t, unpinnedMeta.Warnings, unpinnedIssuerWarning)
+	require.Equal(t, unpinnedMeta.Summary.TotalComponents, unpinnedMeta.Summary.ValidComponents)
+	require.NotNil(t, unpinnedMeta.Comprehensive.WorkflowVerification)
+	require.True(t, unpinnedMeta.Comprehensive.WorkflowVerification.Valid)
+	require.False(t, unpinnedMeta.Comprehensive.WorkflowVerification.IssuerTrusted)
 
 	pinnedMeta := VerifyProvenanceJSON(exportedRaw, VerifyOptions{TrustedIssuers: []string{realCPDID}})
 	require.True(t, pinnedMeta.Valid, "%+v", pinnedMeta.Comprehensive)
 	require.True(t, pinnedMeta.IssuerTrusted)
+	require.Empty(t, pinnedMeta.Warnings)
 	require.Equal(t, 100.0, pinnedMeta.Comprehensive.OverallScore)
 
 	// Matching bundle entry for a real did:key succeeds and returns decoded key.
@@ -577,8 +591,8 @@ func TestResolveDID_SelfContainedDIDKeyAndRejectsBundledWeb(t *testing.T) {
 	require.False(t, forgedRes.SignatureValid)
 	require.False(t, forgedRes.IssuerTrusted)
 
-	// A random self-signed did:key receipt has a valid signature, but is NOT trusted (not a full pass),
-	// both unpinned and when pinned to realCPDID.
+	// A random self-signed did:key receipt has a valid signature: unpinned offline verify checks
+	// integrity with valid=true, issuer_trusted=false, and a warning; pinning to realCPDID rejects it.
 	randomDID := "did:key:z" + base64.RawURLEncoding.EncodeToString(append([]byte{0xed, 0x01}, attackerPub...))
 	randomDoc := forgedDoc
 	randomDoc.ID = "urn:agentfield:vc:random-self-signed-1"
@@ -595,20 +609,22 @@ func TestResolveDID_SelfContainedDIDKeyAndRejectsBundledWeb(t *testing.T) {
 	randomRaw, err := json.Marshal(randomDoc)
 	require.NoError(t, err)
 
-	for _, tc := range []struct {
-		opts    VerifyOptions
-		wantMsg string
-	}{
-		{opts: VerifyOptions{}, wantMsg: "issuer not pinned: pass --issuer"},
-		{opts: VerifyOptions{TrustedIssuers: []string{realCPDID}}, wantMsg: "issuer not trusted: pinned " + realCPDID + ", receipt signed by " + randomDID},
-	} {
-		randomRes := VerifyProvenanceJSON(randomRaw, tc.opts)
-		require.False(t, randomRes.Valid, "random self-signed did:key must not pass as valid")
-		require.True(t, randomRes.SignatureValid, "signature itself is cryptographically valid")
-		require.False(t, randomRes.IssuerTrusted)
-		require.Less(t, randomRes.Comprehensive.OverallScore, 100.0)
-		require.Contains(t, randomRes.Message, tc.wantMsg)
-	}
+	randomUnpinned := VerifyProvenanceJSON(randomRaw, VerifyOptions{})
+	require.True(t, randomUnpinned.Valid, "intact receipt without --issuer must remain valid")
+	require.True(t, randomUnpinned.SignatureValid, "signature itself is cryptographically valid")
+	require.False(t, randomUnpinned.IssuerTrusted)
+	require.Empty(t, randomUnpinned.Error)
+	require.Less(t, randomUnpinned.Comprehensive.OverallScore, 100.0)
+	require.Contains(t, randomUnpinned.Message, "issuer not pinned")
+	require.Contains(t, randomUnpinned.Warnings, unpinnedIssuerWarning)
+
+	randomPinnedWrong := VerifyProvenanceJSON(randomRaw, VerifyOptions{TrustedIssuers: []string{realCPDID}})
+	require.False(t, randomPinnedWrong.Valid, "random self-signed did:key must fail when pinned to another issuer")
+	require.True(t, randomPinnedWrong.SignatureValid, "signature itself is cryptographically valid")
+	require.False(t, randomPinnedWrong.IssuerTrusted)
+	require.Less(t, randomPinnedWrong.Comprehensive.OverallScore, 100.0)
+	require.Contains(t, randomPinnedWrong.Message, "issuer not trusted: pinned "+realCPDID+", receipt signed by "+randomDID)
+	require.Contains(t, randomPinnedWrong.Error, "issuer not trusted: pinned "+realCPDID+", receipt signed by "+randomDID)
 
 	// CLI --issuer flag is repeatable on both `af vc verify` and `af verify`.
 	origExit := vcExitFunc
@@ -708,13 +724,14 @@ func TestCLI_PinMessagesAndStartupValidation(t *testing.T) {
 	require.NoError(t, err)
 	wrongPinDID := "did:key:z" + base64.RawURLEncoding.EncodeToString(append([]byte{0xed, 0x01}, otherPub...))
 
-	// No pin vs wrong pin must produce distinct, specific messages.
+	// No pin reports valid with warning; wrong pin fails with a specific untrusted-issuer error.
 	noPin := VerifyProvenanceJSON(vc.VCDocument, VerifyOptions{})
-	require.False(t, noPin.Valid)
+	require.True(t, noPin.Valid)
 	require.True(t, noPin.SignatureValid)
 	require.False(t, noPin.IssuerTrusted)
-	require.Contains(t, noPin.Message, "issuer not pinned: pass --issuer")
-	require.Contains(t, noPin.Error, "issuer not pinned: pass --issuer")
+	require.Contains(t, noPin.Message, "issuer not pinned")
+	require.Empty(t, noPin.Error)
+	require.Contains(t, noPin.Warnings, unpinnedIssuerWarning)
 
 	wrongPin := VerifyProvenanceJSON(vc.VCDocument, VerifyOptions{TrustedIssuers: []string{wrongPinDID}})
 	require.False(t, wrongPin.Valid)
@@ -1079,4 +1096,168 @@ func TestVerifyProvenance_ReportsFactsSourceAndLowersScoreForRequestFacts(t *tes
 	require.Equal(t, "facts_source=unspecified", formatFactsSourceLabel(ComponentVerification{}))
 	legacyDoc := types.VCDocument{}
 	require.Equal(t, "unspecified", extractFactsSource(legacyDoc))
+
+	// Unpinned caller-reported receipt and mixed chain remain valid with both caller-reported and unpinned warnings.
+	unpinnedReq := VerifyProvenanceJSON(reqVC.VCDocument, VerifyOptions{})
+	require.True(t, unpinnedReq.Valid)
+	require.True(t, unpinnedReq.SignatureValid)
+	require.False(t, unpinnedReq.IssuerTrusted)
+	require.True(t, unpinnedReq.CallerReportedFacts)
+	require.Contains(t, unpinnedReq.Message, "facts reported by the caller")
+	require.Contains(t, unpinnedReq.Message, "issuer not pinned")
+	require.Contains(t, unpinnedReq.Warnings, unpinnedIssuerWarning)
+
+	unpinnedChain := VerifyProvenanceJSON(chainBytes, VerifyOptions{})
+	require.True(t, unpinnedChain.Valid)
+	require.True(t, unpinnedChain.SignatureValid)
+	require.False(t, unpinnedChain.IssuerTrusted)
+	require.True(t, unpinnedChain.CallerReportedFacts)
+	require.Contains(t, unpinnedChain.Message, "includes facts reported by the caller")
+	require.Contains(t, unpinnedChain.Message, "issuer not pinned")
+	require.Contains(t, unpinnedChain.Warnings, unpinnedIssuerWarning)
+}
+
+func TestCLI_OfflineVerifyWorkflowChainExitCodesAndPinning(t *testing.T) {
+	ls, _, vcSvc, realCPDID := setupRealControlPlaneForCLITest(t)
+	ctx := context.Background()
+
+	require.NoError(t, ls.RegisterAgent(ctx, &types.AgentNode{
+		ID:        "cli-exit-agent",
+		BaseURL:   "http://127.0.0.1:9551",
+		Reasoners: []types.ReasonerDefinition{{ID: "attest_event"}},
+	}))
+	now := time.Now().UTC().Truncate(time.Second)
+	require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID:   "exec-cli-exit-1",
+		RunID:         "wf-cli-exit-1",
+		AgentNodeID:   "cli-exit-agent",
+		ReasonerID:    "attest_event",
+		NodeID:        "cli-exit-agent",
+		Status:        types.ExecutionStatusSucceeded,
+		InputPayload:  json.RawMessage(`{"event_type":"vc_cli_test"}`),
+		ResultPayload: json.RawMessage(`{"fingerprint":"vc_cli_test"}`),
+		StartedAt:     now,
+		CompletedAt:   &now,
+	}))
+	_, err := vcSvc.IssueExecutionReceipt(ctx, "exec-cli-exit-1")
+	require.NoError(t, err)
+
+	chain, err := vcSvc.GetWorkflowVCChain("wf-cli-exit-1")
+	require.NoError(t, err)
+	chainBytes, err := json.MarshalIndent(chain, "", "  ")
+	require.NoError(t, err)
+
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	otherDID := "did:key:z" + base64.RawURLEncoding.EncodeToString(append([]byte{0xed, 0x01}, otherPub...))
+
+	tmpDir := t.TempDir()
+	chainPath := filepath.Join(tmpDir, "wf-cli-exit-1-vc-chain.json")
+	require.NoError(t, os.WriteFile(chainPath, chainBytes, 0o600))
+
+	origExit := vcExitFunc
+	defer func() { vcExitFunc = origExit }()
+
+	runCLI := func(args ...string) (int, string) {
+		exitCode := 0
+		vcExitFunc = func(code int) { exitCode = code }
+		cmd := NewVCVerifyCommand()
+		cmd.SetArgs(args)
+		out := captureOutput(t, func() {
+			require.NoError(t, cmd.Execute())
+		})
+		return exitCode, out
+	}
+
+	// 1. Offline verify without --issuer mirrors test_vc_cli_verifies_workflow_chain:
+	// exits 0, valid=true, signature_valid=true, issuer_trusted=false, warning present.
+	code, out := runCLI(chainPath)
+	require.Equal(t, 0, code, "unpinned `af vc verify` must exit 0 for intact chain")
+	var unpinnedPayload VCVerificationResult
+	require.NoError(t, json.Unmarshal([]byte(out), &unpinnedPayload))
+	require.True(t, unpinnedPayload.Valid)
+	require.True(t, unpinnedPayload.SignatureValid)
+	require.False(t, unpinnedPayload.IssuerTrusted)
+	require.Empty(t, unpinnedPayload.Error)
+	require.Equal(t, "wf-cli-exit-1", unpinnedPayload.WorkflowID)
+	require.Equal(t, 1, unpinnedPayload.Summary.TotalComponents)
+	require.Equal(t, unpinnedPayload.Summary.TotalComponents, unpinnedPayload.Summary.ValidComponents)
+	require.Contains(t, unpinnedPayload.Warnings, unpinnedIssuerWarning)
+	require.NotNil(t, unpinnedPayload.Comprehensive)
+	require.NotEmpty(t, unpinnedPayload.Comprehensive.Warnings)
+
+	// Pretty format also exits 0 and surfaces the unpinned-issuer warning.
+	prettyCode, prettyOut := runCLI("--format", "pretty", chainPath)
+	require.Equal(t, 0, prettyCode)
+	require.Contains(t, prettyOut, "VALID")
+	require.Contains(t, prettyOut, "Issuer Trusted: false")
+	require.Contains(t, prettyOut, "Warning: "+unpinnedIssuerWarning)
+
+	// 2. --issuer <right DID>: exits 0, valid=true, issuer_trusted=true, no warnings.
+	rightCode, rightOut := runCLI("--issuer", realCPDID, chainPath)
+	require.Equal(t, 0, rightCode)
+	var rightPayload VCVerificationResult
+	require.NoError(t, json.Unmarshal([]byte(rightOut), &rightPayload))
+	require.True(t, rightPayload.Valid)
+	require.True(t, rightPayload.SignatureValid)
+	require.True(t, rightPayload.IssuerTrusted)
+	require.Empty(t, rightPayload.Warnings)
+	require.Equal(t, 100.0, rightPayload.Comprehensive.OverallScore)
+
+	// 3. --issuer <other DID>: exits 1, valid=false, issuer_trusted=false, specific error.
+	wrongCode, wrongOut := runCLI("--issuer", otherDID, chainPath)
+	require.Equal(t, 1, wrongCode, "`af vc verify --issuer <other>` must exit 1")
+	var wrongPayload VCVerificationResult
+	require.NoError(t, json.Unmarshal([]byte(wrongOut), &wrongPayload))
+	require.False(t, wrongPayload.Valid)
+	require.True(t, wrongPayload.SignatureValid)
+	require.False(t, wrongPayload.IssuerTrusted)
+	require.Contains(t, wrongPayload.Error, "issuer not trusted: pinned "+otherDID+", receipt signed by "+realCPDID)
+
+	// 4. Tampered execution VC verified without --issuer: exits 1, valid=false.
+	var execTampered map[string]any
+	require.NoError(t, json.Unmarshal(chainBytes, &execTampered))
+	compVCs := execTampered["component_vcs"].([]any)
+	comp0 := compVCs[0].(map[string]any)
+	compDoc := comp0["vc_document"].(map[string]any)
+	compDoc["credentialSubject"].(map[string]any)["execution"].(map[string]any)["status"] = "tampered"
+	execTamperedBytes, err := json.Marshal(execTampered)
+	require.NoError(t, err)
+	execTamperedPath := filepath.Join(tmpDir, "exec-tampered.json")
+	require.NoError(t, os.WriteFile(execTamperedPath, execTamperedBytes, 0o600))
+
+	execTamperedCode, execTamperedOut := runCLI(execTamperedPath)
+	require.Equal(t, 1, execTamperedCode, "tampered execution VC must exit 1 even without --issuer")
+	var execTamperedPayload VCVerificationResult
+	require.NoError(t, json.Unmarshal([]byte(execTamperedOut), &execTamperedPayload))
+	require.False(t, execTamperedPayload.Valid)
+
+	// 5. Tampered workflow VC verified without --issuer: exits 1, valid=false.
+	var wfTampered map[string]any
+	require.NoError(t, json.Unmarshal(chainBytes, &wfTampered))
+	wfDoc := wfTampered["workflow_vc"].(map[string]any)["vc_document"].(map[string]any)
+	wfDoc["credentialSubject"].(map[string]any)["status"] = "tampered"
+	wfTamperedBytes, err := json.Marshal(wfTampered)
+	require.NoError(t, err)
+	wfTamperedPath := filepath.Join(tmpDir, "wf-tampered.json")
+	require.NoError(t, os.WriteFile(wfTamperedPath, wfTamperedBytes, 0o600))
+
+	wfTamperedCode, wfTamperedOut := runCLI(wfTamperedPath)
+	require.Equal(t, 1, wfTamperedCode, "tampered workflow VC must exit 1 even without --issuer")
+	var wfTamperedPayload VCVerificationResult
+	require.NoError(t, json.Unmarshal([]byte(wfTamperedOut), &wfTamperedPayload))
+	require.False(t, wfTamperedPayload.Valid)
+
+	// 6. Unpinned workflow VC with valid signature but inconsistent component list fails cleanly
+	// without promoting the issuer_not_pinned warning into CriticalIssues.
+	inconsistentChain := *chain
+	inconsistentChain.WorkflowVC.ComponentVCs = []string{"vc-missing"}
+	inconsistentBytes, err := json.Marshal(inconsistentChain)
+	require.NoError(t, err)
+	inconsistentRes := VerifyProvenanceJSON(inconsistentBytes, VerifyOptions{})
+	require.False(t, inconsistentRes.Valid)
+	require.NotNil(t, inconsistentRes.Comprehensive)
+	for _, issue := range inconsistentRes.Comprehensive.CriticalIssues {
+		require.NotEqual(t, "issuer_not_pinned", issue.Type)
+	}
 }

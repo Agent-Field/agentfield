@@ -228,18 +228,40 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 	result.IssuerTrusted = comprehensiveResult.SecurityAnalysis.TrustedIssuer
 	result.CallerReportedFacts = comprehensiveResult.CallerReportedFacts
 	result.Valid = comprehensiveResult.Valid
+	if len(comprehensiveResult.Warnings) > 0 {
+		seenWarnings := make(map[string]struct{}, len(comprehensiveResult.Warnings))
+		for _, w := range comprehensiveResult.Warnings {
+			if w.Description == "" {
+				continue
+			}
+			if _, ok := seenWarnings[w.Description]; ok {
+				continue
+			}
+			seenWarnings[w.Description] = struct{}{}
+			result.Warnings = append(result.Warnings, w.Description)
+		}
+	}
 
 	if result.Valid {
+		notes := make([]string, 0, 2)
 		if result.CallerReportedFacts {
 			if parseKind == "credential" {
-				result.Message = fmt.Sprintf("Verifiable credential verified (facts reported by the caller; Score: %.1f/100)", comprehensiveResult.OverallScore)
+				notes = append(notes, "facts reported by the caller")
 			} else {
-				result.Message = fmt.Sprintf("Workflow VC chain verified (includes facts reported by the caller; Score: %.1f/100)", comprehensiveResult.OverallScore)
+				notes = append(notes, "includes facts reported by the caller")
 			}
-		} else if parseKind == "credential" {
-			result.Message = fmt.Sprintf("Verifiable credential verified successfully (Score: %.1f/100)", comprehensiveResult.OverallScore)
+		}
+		if !result.IssuerTrusted {
+			notes = append(notes, "issuer not pinned")
+		}
+		subject := "Workflow VC chain"
+		if parseKind == "credential" {
+			subject = "Verifiable credential"
+		}
+		if len(notes) > 0 {
+			result.Message = fmt.Sprintf("%s verified (%s; Score: %.1f/100)", subject, strings.Join(notes, "; "), comprehensiveResult.OverallScore)
 		} else {
-			result.Message = fmt.Sprintf("Workflow VC chain verified successfully (Score: %.1f/100)", comprehensiveResult.OverallScore)
+			result.Message = fmt.Sprintf("%s verified successfully (Score: %.1f/100)", subject, comprehensiveResult.OverallScore)
 		}
 	} else {
 		if hasNoVCsFoundIssue(comprehensiveResult.CriticalIssues) {

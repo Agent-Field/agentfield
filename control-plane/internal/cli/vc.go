@@ -55,7 +55,7 @@ func NewVCVerifyCommand() *cobra.Command {
 		Use:   "verify <vc-file.json>",
 		Short: "Verify a AgentField Verifiable Credential",
 		Long: `Verify the cryptographic signature and integrity of a AgentField Verifiable Credential.
-This command supports offline verification with bundled DIDs and pinned trusted issuers (--issuer).`,
+This command supports offline verification with bundled DIDs and optional pinned trusted issuers (--issuer).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			vcFilePath := args[0]
@@ -136,6 +136,7 @@ type VCVerificationResult struct {
 	CallerReportedFacts bool                             `json:"caller_reported_facts,omitempty"`
 	Message             string                           `json:"message"`
 	Error               string                           `json:"error,omitempty"`
+	Warnings            []string                         `json:"warnings,omitempty"`
 	VerifiedAt          string                           `json:"verified_at"`
 	ComponentResults    []ComponentVerification          `json:"component_results,omitempty"`
 	DIDResolutions      []DIDResolutionResult            `json:"did_resolutions,omitempty"`
@@ -633,6 +634,9 @@ func renderPrettyResult(w io.Writer, result VCVerificationResult, verbose bool) 
 
 	if result.Error != "" {
 		fmt.Fprintf(w, "Error: %s\n", result.Error)
+	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(w, "Warning: %s\n", warning)
 	}
 	if warning := unresolvedDIDsWarning(result); warning != "" {
 		fmt.Fprintln(w, warning)
