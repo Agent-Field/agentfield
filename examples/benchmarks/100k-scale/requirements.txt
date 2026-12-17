@@ -10,7 +10,7 @@ langchain-core>=0.1.0
 crewai>=0.80.0
 
 # AgentField Python SDK dependencies
-fastapi>=0.100
+fastapi>=0.100,!=0.163.*,!=0.164.*,!=0.165.0,!=0.165.1
 uvicorn>=0.20
 requests>=2.28
 pydantic>=2.0
