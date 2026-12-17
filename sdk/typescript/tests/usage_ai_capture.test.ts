@@ -50,6 +50,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   generateTextMock.mockReset();
   generateObjectMock.mockReset();
+  streamTextMock.mockReset();
 });
 
 describe('AIClient usage capture', () => {
@@ -400,4 +401,113 @@ it('bounds endpoint classification and defaults without confusing private URL te
   for (const baseUrl of ['https://fooapi.openai.com/v1', 'https://private.example/openrouter.ai']) {
     expect(new AIClient({ provider: 'openrouter', baseUrl }).resolveModelChoice().routingProvider).toBe('other');
   }
+});
+
+describe('AIClient.stream includeRawChunks scoping and retry isolation', () => {
+  it('enables includeRawChunks only for tracked OpenRouter-bound stream requests', async () => {
+    const consumeAll = async (stream: AsyncIterable<string>) => {
+      for await (const _chunk of stream) {
+        /* consume */
+      }
+    };
+    const makeOkStream = () => ({
+      fullStream: (async function* () {
+        yield { type: 'text-delta', text: 'ok' };
+      })(),
+      totalUsage: Promise.resolve(sdkUsage(2, 1))
+    });
+
+    const openrouterClient = new AIClient({ provider: 'openrouter', apiKey: 'k', model: 'qwen/qwen3-coder' });
+    const openrouterViaOpenAi = new AIClient({
+      provider: 'openai',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: 'k',
+      model: 'openai/gpt-4o'
+    });
+    const anthropicClient = new AIClient({ provider: 'anthropic', apiKey: 'k', model: 'claude-opus-4-8' });
+
+    const ctx = makeContext('stream-raw-gating');
+    await ExecutionContext.run(ctx, async () => {
+      streamTextMock.mockReturnValueOnce(makeOkStream());
+      await consumeAll(await openrouterClient.stream('a'));
+      expect(streamTextMock.mock.calls[0][0].includeRawChunks).toBe(true);
+
+      streamTextMock.mockReturnValueOnce(makeOkStream());
+      await consumeAll(await openrouterViaOpenAi.stream('b'));
+      expect(streamTextMock.mock.calls[1][0].includeRawChunks).toBe(true);
+
+      streamTextMock.mockReturnValueOnce(makeOkStream());
+      await consumeAll(await anthropicClient.stream('c'));
+      expect('includeRawChunks' in streamTextMock.mock.calls[2][0]).toBe(false);
+    });
+
+    streamTextMock.mockReturnValueOnce(makeOkStream());
+    await consumeAll(await openrouterClient.stream('untracked'));
+    expect('includeRawChunks' in streamTextMock.mock.calls[3][0]).toBe(false);
+  });
+
+  it('resets captured raw chunk cost across retry attempts', async () => {
+    streamTextMock
+      .mockReturnValueOnce({
+        fullStream: (async function* () {
+          yield { type: 'raw', rawValue: { usage: { cost: 0.99 } } };
+          yield { type: 'error', error: Object.assign(new Error('rate limit'), { statusCode: 429 }) };
+        })(),
+        totalUsage: Promise.resolve(sdkUsage(1, 1))
+      })
+      .mockReturnValueOnce({
+        fullStream: (async function* () {
+          yield { type: 'text-delta', text: 'ok' };
+        })(),
+        totalUsage: Promise.resolve(sdkUsage(4, 2))
+      });
+
+    const client = new AIClient({
+      provider: 'openrouter',
+      apiKey: 'k',
+      model: 'qwen/qwen3-coder',
+      rateLimitBaseDelay: 0.001,
+      rateLimitMaxDelay: 0.002,
+      rateLimitMaxRetries: 1
+    });
+    const ctx = makeContext('stream-retry-isolation');
+
+    let text = '';
+    await ExecutionContext.run(ctx, async () => {
+      for await (const chunk of await client.stream('hi')) text += chunk;
+    });
+
+    expect(text).toBe('ok');
+    expect(streamTextMock).toHaveBeenCalledTimes(2);
+    const wire = ctx.costTracker.serialize();
+    expect(wire.total_cost_usd).toBeNull();
+    expect(wire.entries[0].cost_usd).toBeNull();
+  });
+
+  it('captures raw chunk cost even when a stream emits zero text deltas', async () => {
+    streamTextMock.mockReturnValueOnce({
+      fullStream: (async function* () {
+        yield { type: 'raw', rawValue: { usage: { cost: 0.0075 } } };
+      })(),
+      totalUsage: Promise.resolve(sdkUsage(5, 0))
+    });
+
+    const client = new AIClient({ provider: 'openrouter', apiKey: 'k', model: 'qwen/qwen3-coder' });
+    const ctx = makeContext('stream-empty-text');
+
+    let text = '';
+    await ExecutionContext.run(ctx, async () => {
+      for await (const chunk of await client.stream('hi')) text += chunk;
+    });
+
+    expect(text).toBe('');
+    const wire = ctx.costTracker.serialize();
+    expect(wire.total_cost_usd).toBe(0.0075);
+    expect(wire.entries[0]).toMatchObject({
+      input_tokens: 5,
+      output_tokens: 0,
+      cost_usd: 0.0075,
+      cost_source: 'provider'
+    });
+  });
 });

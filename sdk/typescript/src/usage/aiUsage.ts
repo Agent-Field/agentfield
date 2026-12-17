@@ -7,7 +7,9 @@
  * usage payload — for OpenRouter (which is OpenAI-wire-compatible) that is
  * where the native `cost` figure appears when usage accounting is requested.
  * Note `totalUsage` (summed across steps) drops `raw`, so cost is looked up
- * per step.
+ * per step — falling back to `response.body.usage.cost` (and raw stream
+ * usage chunks passed via `response.body`) when an adapter schema such as
+ * `@ai-sdk/openai` strips `usage.cost` from `usage.raw`.
  */
 
 import { ExecutionContext } from '../context/ExecutionContext.js';
@@ -25,7 +27,8 @@ interface TokenCounts {
 export interface AiSdkUsageSource {
   usage?: unknown;
   totalUsage?: unknown;
-  steps?: Array<{ usage?: unknown }>;
+  steps?: Array<{ usage?: unknown; response?: unknown }>;
+  response?: unknown;
   providerMetadata?: unknown;
 }
 
@@ -54,11 +57,24 @@ export function extractTokenUsage(usage: unknown): TokenCounts {
   };
 }
 
+function validCost(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /** Read a provider-native cost figure from a usage object's raw payload. */
 function costFromUsageRaw(usage: unknown): number | null {
   if (!isRecord(usage) || !isRecord(usage.raw)) return null;
-  const cost = usage.raw.cost;
-  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null;
+  return validCost(usage.raw.cost);
+}
+
+/** Read a provider-native `usage.cost` from an unstripped JSON response body or raw SSE chunk. */
+export function extractCostFromRawBody(body: unknown): number | null {
+  if (!isRecord(body) || !isRecord(body.usage)) return null;
+  return validCost(body.usage.cost);
+}
+
+function costFromResponseBody(response: unknown): number | null {
+  return isRecord(response) ? extractCostFromRawBody(response.body) : null;
 }
 
 /** Defensive: a dedicated OpenRouter provider surfaces cost in providerMetadata. */
@@ -66,22 +82,24 @@ function costFromProviderMetadata(providerMetadata: unknown): number | null {
   if (!isRecord(providerMetadata)) return null;
   const openrouter = providerMetadata.openrouter;
   if (!isRecord(openrouter) || !isRecord(openrouter.usage)) return null;
-  const cost = openrouter.usage.cost;
-  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null;
+  return validCost(openrouter.usage.cost);
 }
 
 /**
  * Best-effort provider-native cost for a whole generate result.
  *
  * Multi-step results (tool loops) sum per-step raw costs; single-step results
- * read the final usage's raw payload. Null when the provider reported nothing.
+ * read the final usage's raw payload, falling back to `response.body.usage.cost`.
+ * Null when the provider reported nothing.
  */
 export function extractProviderCostUsd(source: AiSdkUsageSource): number | null {
   if (Array.isArray(source.steps) && source.steps.length > 0) {
     let sum = 0;
     let any = false;
     for (const step of source.steps) {
-      const cost = costFromUsageRaw(isRecord(step) ? step.usage : undefined);
+      const cost = isRecord(step)
+        ? costFromUsageRaw(step.usage) ?? costFromResponseBody(step.response)
+        : null;
       if (cost !== null) {
         sum += cost;
         any = true;
@@ -92,6 +110,7 @@ export function extractProviderCostUsd(source: AiSdkUsageSource): number | null 
   return (
     costFromUsageRaw(source.totalUsage) ??
     costFromUsageRaw(source.usage) ??
+    costFromResponseBody(source.response) ??
     costFromProviderMetadata(source.providerMetadata)
   );
 }
