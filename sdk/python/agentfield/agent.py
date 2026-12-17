@@ -748,7 +748,7 @@ class Agent(FastAPI):
         dev_mode: bool = False,
         async_config: Optional[AsyncConfig] = None,
         callback_url: Optional[str] = None,
-        auto_register: bool = True,
+        auto_register: bool = True,  # kept for compatibility (see self.auto_register)
         vc_enabled: Optional[bool] = True,
         api_key: Optional[str] = None,
         enable_did: bool = True,
@@ -895,9 +895,10 @@ class Agent(FastAPI):
         self._heartbeat_stop_event = threading.Event()
         self.dev_mode = dev_mode
         self.agentfield_connected = False
-        self.auto_register = (
-            auto_register  # Auto-register on first invocation (serverless mode)
-        )
+        # Serverless agents are registered by the control plane through the
+        # discovery request (/discover), not from the SDK. ``auto_register`` is kept
+        # for compatibility; the SDK no longer reads it on the serverless path.
+        self.auto_register = auto_register
 
         # 🔥 FIX: Resolve callback URL immediately if provided
         # This ensures base_url is available before serve() is called
@@ -1406,6 +1407,8 @@ class Agent(FastAPI):
             # AWS Lambda handler with API Gateway
             from agentfield import Agent
 
+            # The control plane registers the agent through /discover; the SDK
+            # cannot register itself from a serverless execution.
             app = Agent("my_agent", auto_register=False)
 
             @app.reasoner()
@@ -1435,16 +1438,6 @@ class Agent(FastAPI):
         if path == "/discover" or path.endswith("/discover") or action == "discover":
             # Return agent metadata for AgentField server registration
             return self._handle_discovery()
-
-        # Auto-register with AgentField if needed (for execution requests)
-        if self.auto_register and not self.agentfield_connected:
-            try:
-                # Attempt registration (non-blocking)
-                self.agentfield_handler._register_agent()
-                self.agentfield_connected = True
-            except Exception as e:
-                if self.dev_mode:
-                    log_warn(f"Auto-registration failed: {e}")
 
         # Serverless invocations arrive via the control plane; mark as connected so
         # cross-agent calls can route through the gateway without a lease loop.

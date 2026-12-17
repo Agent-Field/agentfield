@@ -1,7 +1,6 @@
 from typing import Optional, Callable
 import time
 from agentfield.execution_context import ExecutionContext
-from agentfield.logger import log_warn
 from agentfield.run_async import run_coroutine
 
 class _AgentServerlessMixin:
@@ -35,6 +34,8 @@ class _AgentServerlessMixin:
             # AWS Lambda handler with API Gateway
             from agentfield import Agent
 
+            # The control plane registers the agent through /discover; the SDK
+            # cannot register itself from a serverless execution.
             app = Agent("my_agent", auto_register=False)
 
             @app.reasoner()
@@ -64,16 +65,6 @@ class _AgentServerlessMixin:
         if path == "/discover" or path.endswith("/discover") or action == "discover":
             # Return agent metadata for AgentField server registration
             return self._handle_discovery()
-
-        # Auto-register with AgentField if needed (for execution requests)
-        if self.auto_register and not self.agentfield_connected:
-            try:
-                # Attempt registration (non-blocking)
-                self.agentfield_handler._register_agent()
-                self.agentfield_connected = True
-            except Exception as e:
-                if self.dev_mode:
-                    log_warn(f"Auto-registration failed: {e}")
 
         # Serverless invocations arrive via the control plane; mark as connected so
         # cross-agent calls can route through the gateway without a lease loop.
