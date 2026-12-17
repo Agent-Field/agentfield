@@ -484,6 +484,12 @@ class AIConfig(BaseModel):
             "set https://api.minimaxi.com/v1 for the China endpoint."
         ),
     )
+    yir_api_key: Optional[str] = Field(
+        default=None,
+        repr=False,
+        exclude=True,
+        description="Yir gateway key (defaults to YIR_API_KEY).",
+    )
     wavespeed_api_key: Optional[str] = Field(
         default=None,
         description=(
