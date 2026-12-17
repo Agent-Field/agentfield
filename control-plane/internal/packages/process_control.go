@@ -297,14 +297,6 @@ func agentShutdownBudgetWith(entry InstalledPackage, environment func(int) []str
 	return defaultAgentShutdownBudget
 }
 
-func processEnvironment(pid int) []string {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-	if err != nil {
-		return nil
-	}
-	return strings.Split(string(data), "\x00")
-}
-
 func stopProcessWith(
 	pid int,
 	graceful func(int) error,

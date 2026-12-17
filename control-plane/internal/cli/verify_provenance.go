@@ -126,7 +126,11 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 				Description: "Exporting control plane explicitly marked this chain verifiable:false",
 			})
 			comprehensiveResult.Valid = false
-			comprehensiveResult.OverallScore = enhancedVerifier.calculateOverallScore(comprehensiveResult)
+			if hasNoVCsFoundIssue(comprehensiveResult.CriticalIssues) {
+				comprehensiveResult.OverallScore = 0
+			} else {
+				comprehensiveResult.OverallScore = enhancedVerifier.calculateOverallScore(comprehensiveResult)
+			}
 		}
 		if unresolved := declaredUnresolvedDIDs(vcData); len(unresolved) > 0 {
 			// The exporting control plane could not bundle keys for these DIDs,
@@ -140,7 +144,11 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 					len(unresolved), strings.Join(unresolved, ", ")),
 			})
 			comprehensiveResult.Valid = false
-			comprehensiveResult.OverallScore = enhancedVerifier.calculateOverallScore(comprehensiveResult)
+			if hasNoVCsFoundIssue(comprehensiveResult.CriticalIssues) {
+				comprehensiveResult.OverallScore = 0
+			} else {
+				comprehensiveResult.OverallScore = enhancedVerifier.calculateOverallScore(comprehensiveResult)
+			}
 		}
 	}
 	result.Comprehensive = comprehensiveResult
@@ -177,7 +185,11 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 	step5.Success = comprehensiveResult.Valid
 	step5.Details = fmt.Sprintf("Comprehensive verification completed - Score: %.1f/100", comprehensiveResult.OverallScore)
 	if !comprehensiveResult.Valid {
-		step5.Error = fmt.Sprintf("Found %d critical issues", len(comprehensiveResult.CriticalIssues))
+		if hasNoVCsFoundIssue(comprehensiveResult.CriticalIssues) && len(comprehensiveResult.CriticalIssues) == 1 {
+			step5.Error = "No verifiable credentials found for this workflow"
+		} else {
+			step5.Error = fmt.Sprintf("Found %d critical issues", len(comprehensiveResult.CriticalIssues))
+		}
 	}
 	result.VerificationSteps = append(result.VerificationSteps, step5)
 
@@ -202,13 +214,22 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 			result.Message = fmt.Sprintf("Workflow VC chain verified successfully (Score: %.1f/100)", comprehensiveResult.OverallScore)
 		}
 	} else {
-		if parseKind == "credential" {
-			result.Message = fmt.Sprintf("Verifiable credential verification failed (Score: %.1f/100)", comprehensiveResult.OverallScore)
+		if hasNoVCsFoundIssue(comprehensiveResult.CriticalIssues) {
+			result.Message = "No verifiable credentials found for this workflow"
+			if len(comprehensiveResult.CriticalIssues) == 1 {
+				result.Error = "no verifiable credentials found"
+			} else {
+				result.Error = fmt.Sprintf("%d critical issues detected", len(comprehensiveResult.CriticalIssues))
+			}
 		} else {
-			result.Message = fmt.Sprintf("Workflow VC chain verification failed (Score: %.1f/100)", comprehensiveResult.OverallScore)
-		}
-		if len(comprehensiveResult.CriticalIssues) > 0 {
-			result.Error = fmt.Sprintf("%d critical issues detected", len(comprehensiveResult.CriticalIssues))
+			if parseKind == "credential" {
+				result.Message = fmt.Sprintf("Verifiable credential verification failed (Score: %.1f/100)", comprehensiveResult.OverallScore)
+			} else {
+				result.Message = fmt.Sprintf("Workflow VC chain verification failed (Score: %.1f/100)", comprehensiveResult.OverallScore)
+			}
+			if len(comprehensiveResult.CriticalIssues) > 0 {
+				result.Error = fmt.Sprintf("%d critical issues detected", len(comprehensiveResult.CriticalIssues))
+			}
 		}
 	}
 
@@ -222,6 +243,15 @@ func VerifyProvenanceJSON(vcData []byte, options VerifyOptions) VCVerificationRe
 	}
 
 	return result
+}
+
+func hasNoVCsFoundIssue(issues []VerificationIssue) bool {
+	for _, issue := range issues {
+		if issue.Type == "no_vcs_found" {
+			return true
+		}
+	}
+	return false
 }
 
 // declaredUnresolvedDIDs returns the DIDs an exported workflow chain reports

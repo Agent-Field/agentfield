@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -449,86 +450,90 @@ func unresolvedDIDsWarning(result VCVerificationResult) string {
 }
 
 func outputPretty(result VCVerificationResult, verbose bool) error {
-	// Status indicator
-	status := "❌ INVALID"
-	if result.Valid {
-		status = "✅ VALID"
-	}
-
-	fmt.Printf("AgentField VC Verification: %s\n", status)
-	fmt.Printf("Type: %s\n", result.Type)
-
-	if result.WorkflowID != "" {
-		fmt.Printf("Workflow ID: %s\n", result.WorkflowID)
-	}
-
-	fmt.Printf("Format Valid: %t\n", result.FormatValid)
-	fmt.Printf("Signature Valid: %t\n", result.SignatureValid)
-	fmt.Printf("Message: %s\n", result.Message)
-
-	if result.Error != "" {
-		fmt.Printf("Error: %s\n", result.Error)
-	}
-	if warning := unresolvedDIDsWarning(result); warning != "" {
-		fmt.Println(warning)
-	}
-
-	// Summary
-	fmt.Printf("\nSummary:\n")
-	fmt.Printf("  Components: %d/%d valid\n", result.Summary.ValidComponents, result.Summary.TotalComponents)
-	fmt.Printf("  DIDs: %d/%d resolved\n", result.Summary.ResolvedDIDs, result.Summary.TotalDIDs)
-	fmt.Printf("  Signatures: %d/%d valid\n", result.Summary.ValidSignatures, result.Summary.TotalSignatures)
-
-	if verbose {
-		fmt.Printf("\nVerification Steps:\n")
-		for _, step := range result.VerificationSteps {
-			status := "✅"
-			if !step.Success {
-				status = "❌"
-			}
-			fmt.Printf("  %s Step %d: %s\n", status, step.Step, step.Description)
-			if step.Details != "" {
-				fmt.Printf("    Details: %s\n", step.Details)
-			}
-			if step.Error != "" {
-				fmt.Printf("    Error: %s\n", step.Error)
-			}
-		}
-
-		if len(result.DIDResolutions) > 0 {
-			fmt.Printf("\nDID Resolutions:\n")
-			for _, resolution := range result.DIDResolutions {
-				status := "✅"
-				if !resolution.Success {
-					status = "❌"
-				}
-				fmt.Printf("  %s %s (%s) - %s\n", status, resolution.DID, resolution.Method, resolution.ResolvedFrom)
-				if resolution.Error != "" {
-					fmt.Printf("    Error: %s\n", resolution.Error)
-				}
-			}
-		}
-
-		if len(result.ComponentResults) > 0 {
-			fmt.Printf("\nComponent Verification:\n")
-			for _, comp := range result.ComponentResults {
-				status := "✅"
-				if !comp.Valid {
-					status = "❌"
-				}
-				fmt.Printf("  %s %s (%s) - %s\n", status, comp.VCID, comp.ExecutionID, comp.Status)
-				if comp.Error != "" {
-					fmt.Printf("    Error: %s\n", comp.Error)
-				}
-			}
-		}
-	}
-
-	fmt.Printf("\nVerified At: %s\n", result.VerifiedAt)
+	renderPrettyResult(os.Stdout, result, verbose)
 
 	// Exit with appropriate code
 	if !result.Valid {
 		os.Exit(1)
 	}
 	return nil
+}
+
+func renderPrettyResult(w io.Writer, result VCVerificationResult, verbose bool) {
+	// Status indicator
+	status := "❌ INVALID"
+	if result.Valid {
+		status = "✅ VALID"
+	}
+
+	fmt.Fprintf(w, "AgentField VC Verification: %s\n", status)
+	fmt.Fprintf(w, "Type: %s\n", result.Type)
+
+	if result.WorkflowID != "" {
+		fmt.Fprintf(w, "Workflow ID: %s\n", result.WorkflowID)
+	}
+
+	fmt.Fprintf(w, "Format Valid: %t\n", result.FormatValid)
+	fmt.Fprintf(w, "Signature Valid: %t\n", result.SignatureValid)
+	fmt.Fprintf(w, "Message: %s\n", result.Message)
+
+	if result.Error != "" {
+		fmt.Fprintf(w, "Error: %s\n", result.Error)
+	}
+	if warning := unresolvedDIDsWarning(result); warning != "" {
+		fmt.Fprintln(w, warning)
+	}
+
+	// Summary
+	fmt.Fprintf(w, "\nSummary:\n")
+	fmt.Fprintf(w, "  Components: %d/%d valid\n", result.Summary.ValidComponents, result.Summary.TotalComponents)
+	fmt.Fprintf(w, "  DIDs: %d/%d resolved\n", result.Summary.ResolvedDIDs, result.Summary.TotalDIDs)
+	fmt.Fprintf(w, "  Signatures: %d/%d valid\n", result.Summary.ValidSignatures, result.Summary.TotalSignatures)
+
+	if verbose {
+		fmt.Fprintf(w, "\nVerification Steps:\n")
+		for _, step := range result.VerificationSteps {
+			status := "✅"
+			if !step.Success {
+				status = "❌"
+			}
+			fmt.Fprintf(w, "  %s Step %d: %s\n", status, step.Step, step.Description)
+			if step.Details != "" {
+				fmt.Fprintf(w, "    Details: %s\n", step.Details)
+			}
+			if step.Error != "" {
+				fmt.Fprintf(w, "    Error: %s\n", step.Error)
+			}
+		}
+
+		if len(result.DIDResolutions) > 0 {
+			fmt.Fprintf(w, "\nDID Resolutions:\n")
+			for _, resolution := range result.DIDResolutions {
+				status := "✅"
+				if !resolution.Success {
+					status = "❌"
+				}
+				fmt.Fprintf(w, "  %s %s (%s) - %s\n", status, resolution.DID, resolution.Method, resolution.ResolvedFrom)
+				if resolution.Error != "" {
+					fmt.Fprintf(w, "    Error: %s\n", resolution.Error)
+				}
+			}
+		}
+
+		if len(result.ComponentResults) > 0 {
+			fmt.Fprintf(w, "\nComponent Verification:\n")
+			for _, comp := range result.ComponentResults {
+				status := "✅"
+				if !comp.Valid {
+					status = "❌"
+				}
+				fmt.Fprintf(w, "  %s %s (%s) - %s\n", status, comp.VCID, comp.ExecutionID, comp.Status)
+				if comp.Error != "" {
+					fmt.Fprintf(w, "    Error: %s\n", comp.Error)
+				}
+			}
+		}
+	}
+
+	fmt.Fprintf(w, "\nVerified At: %s\n", result.VerifiedAt)
 }

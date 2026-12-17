@@ -63,7 +63,9 @@ func TestResolvePackageRoot_UrlSelector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolvePackageRoot: %v", err)
 	}
-	if want := filepath.Join(clone, "go"); got != want {
+	// resolvePackageRoot returns the symlink-resolved package root (see
+	// samePath in install_path_test.go), so compare after EvalSymlinks.
+	if want := filepath.Join(clone, "go"); !samePath(t, got, want) {
 		t.Fatalf("resolvePackageRoot = %q, want %q", got, want)
 	}
 

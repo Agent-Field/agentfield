@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -142,7 +143,6 @@ func isPrivateIP(ip net.IP) bool {
 // Hosts matching the configured allowlist (see SetWebhookAllowedHosts) bypass
 // the private-IP check.
 func NewSSRFSafeClient(timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{Timeout: timeout}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
@@ -169,11 +169,103 @@ func NewSSRFSafeClient(timeout time.Duration) *http.Client {
 				}
 			}
 
-			// Connect to the first resolved IP to avoid TOCTOU with DNS rebinding.
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0], port))
+			// Connect to the validated IPs (never the hostname) to avoid TOCTOU
+			// with DNS rebinding. A name can resolve to an address family the
+			// target is not listening on (for example "localhost" resolving to
+			// ::1 before 127.0.0.1 on macOS), so fall through to the next
+			// validated address instead of failing on the first one.
+			return dialValidatedAddresses(ctx, network, ips, port, timeout)
 		},
 	}
 	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+// dialValidatedAddresses dials the validated IP literals in order (never the
+// hostname) and returns the first connection that succeeds.
+//
+// Every attempt runs under ONE overall deadline: the caller's context
+// deadline, further shortened to timeout when timeout != 0 (a negative timeout
+// expires at once). Each remaining address gets a fair share of the time left
+// (remaining / addresses left), so a blackholed address cannot starve the ones
+// after it. When every attempt fails the errors are joined, so
+// context.Canceled and DeadlineExceeded stay visible through errors.Is
+// instead of being masked by an earlier attempt's error.
+func dialValidatedAddresses(ctx context.Context, network string, ips []string, port string, timeout time.Duration) (net.Conn, error) {
+	return dialValidatedAddressesWith(ctx, network, ips, port, timeout, (&net.Dialer{}).DialContext)
+}
+
+// dialValidatedAddressesWith is dialValidatedAddresses with an injectable dial
+// function for deterministic unit tests.
+func dialValidatedAddressesWith(
+	ctx context.Context,
+	network string,
+	ips []string,
+	port string,
+	timeout time.Duration,
+	dial func(ctx context.Context, network, addr string) (net.Conn, error),
+) (net.Conn, error) {
+	if len(ips) == 0 {
+		return nil, errors.New("no validated addresses to dial")
+	}
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+
+	dialCtx := ctx
+	if timeout != 0 {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	errs := make([]error, 0, len(ips))
+	deadlineExpired := false
+	for i, ipStr := range ips {
+		// Time left under the overall deadline; unlimited when there is none.
+		remaining := time.Duration(0)
+		deadline, hasDeadline := dialCtx.Deadline()
+		if hasDeadline {
+			remaining = time.Until(deadline)
+		}
+		if dialCtx.Err() != nil {
+			break
+		}
+		if hasDeadline && remaining <= 0 {
+			deadlineExpired = true
+			break
+		}
+
+		attemptCtx, attemptCancel := dialCtx, context.CancelFunc(func() {})
+		if hasDeadline {
+			// Fair share: this address gets remaining / addresses left.
+			attemptCtx, attemptCancel = context.WithTimeout(dialCtx, remaining/time.Duration(len(ips)-i))
+		}
+		conn, err := dial(attemptCtx, network, net.JoinHostPort(ipStr, port))
+		attemptCancel()
+		if err == nil {
+			return conn, nil
+		}
+		errs = append(errs, err)
+		if dialCtx.Err() != nil {
+			break
+		}
+	}
+	if ctxErr := dialCtx.Err(); ctxErr != nil {
+		// net maps a context deadline to "i/o timeout" (net.mapErr), which
+		// errors.Is cannot match against context.DeadlineExceeded; add the
+		// own error of the context so cancellation and the overall deadline
+		// stay visible whichever timer fired first.
+		errs = append(errs, ctxErr)
+	} else if deadlineExpired {
+		// time.Until(deadline) can reach <= 0 before context's timer goroutine
+		// updates dialCtx.Err(); keep DeadlineExceeded visible.
+		errs = append(errs, context.DeadlineExceeded)
+	} else if deadline, hasDeadline := dialCtx.Deadline(); hasDeadline && time.Until(deadline) <= 0 {
+		// Same timer-goroutine race when the final attempt finishes right as
+		// the overall deadline elapses.
+		errs = append(errs, context.DeadlineExceeded)
+	}
+	return nil, errors.Join(errs...)
 }
 
 // ValidateWebhookURL checks that a webhook URL does not point to a
