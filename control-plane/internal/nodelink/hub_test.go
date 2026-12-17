@@ -329,3 +329,55 @@ func TestLegacyUpgradeNeverForwardsNodeIDAsInstance(t *testing.T) {
 	}
 	require.Equal(t, []string{"", "", ""}, []string{<-headers, <-headers, <-headers})
 }
+
+type closeRaceStore struct {
+	closed bool
+}
+
+func (s *closeRaceStore) GetAgent(_ context.Context, id string) (*types.AgentNode, error) {
+	return &types.AgentNode{ID: id}, nil
+}
+
+func (s *closeRaceStore) LoadNodeInstancePools(context.Context) (map[string]string, error) {
+	return nil, nil
+}
+
+func (s *closeRaceStore) SaveNodeInstancePool(context.Context, string, string) error {
+	_ = s.closed
+	return nil
+}
+
+func TestHubCloseWaitsForDropSavePoolBeforeStorageCloses(t *testing.T) {
+	store := &closeRaceStore{}
+	h, base := testHub(t, &Hub{Agents: store})
+	c, _, err := dial(t, base, "n1", http.Header{"X-Agent-Instance-ID": {"inst-1"}}, "inst-1")
+	require.NoError(t, err)
+	require.True(t, h.Live("n1"))
+
+	// Mirror server shutdown: close hub, then tear down storage.
+	h.Close()
+	store.closed = true
+	_ = c.conn.Close()
+}
+
+func TestHubCloseStopsWaitingAfterCloseWait(t *testing.T) {
+	old := closeWait
+	closeWait = 50 * time.Millisecond
+	t.Cleanup(func() { closeWait = old })
+
+	h := &Hub{Sweep: time.Hour}
+	h.init()
+	h.wg.Add(1) // a link handler that never returns
+	defer h.wg.Done()
+
+	returned := make(chan struct{})
+	go func() {
+		h.Close()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close kept waiting for a stuck handler past closeWait")
+	}
+}

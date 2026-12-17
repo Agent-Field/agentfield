@@ -692,8 +692,9 @@ func TestNodeHelpers_AdditionalCoverage(t *testing.T) {
 		}
 		processHeartbeatAsync(store, nil, "node-1", "v1", &CachedNodeData{LastDBUpdate: time.Now().UTC()})
 
-		// Assert that the async goroutine does not record a heartbeat when version lookup fails.
-		require.Never(t, func() bool { return len(store.heartbeats) > 0 }, 200*time.Millisecond, 10*time.Millisecond)
+		// Wait for the async goroutine to finish and assert it did not record a heartbeat when version lookup fails.
+		heartbeatAsyncWG.Wait()
+		require.Zero(t, store.heartbeatCount())
 	})
 
 	t.Run("status handlers exercise error branches", func(t *testing.T) {

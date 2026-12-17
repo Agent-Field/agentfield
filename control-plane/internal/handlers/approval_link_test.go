@@ -36,13 +36,18 @@ func withApprovalCallbackBackoff(t *testing.T, b []time.Duration) {
 	t.Cleanup(func() { approvalCallbackBackoff = old })
 }
 
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 type linkRig struct {
-	t     *testing.T
-	store *storage.LocalStorage
-	hub   *nodelink.Hub
-	pipe  *nodelink.Pipe
-	srv   *httptest.Server
-	ws    string
+	t         *testing.T
+	store     *storage.LocalStorage
+	hub       *nodelink.Hub
+	pipe      *nodelink.Pipe
+	srv       *httptest.Server
+	ws        string
+	delivered chan int
 }
 
 func newLinkRig(t *testing.T) *linkRig {
@@ -56,7 +61,27 @@ func newLinkRig(t *testing.T) *linkRig {
 		t.Skip("sqlite3 compiled without FTS5")
 	}
 	require.NoError(t, err)
-	r := &linkRig{t: t, store: ls}
+	r := &linkRig{t: t, store: ls, delivered: make(chan int, 16)}
+	oldCallbackClient := approvalCallbackClient
+	approvalCallbackClient = func(callbackURL string) *http.Client {
+		base := oldCallbackClient(callbackURL)
+		baseTransport := base.Transport
+		if baseTransport == nil {
+			baseTransport = http.DefaultTransport
+		}
+		wrapped := *base
+		wrapped.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			resp, err := baseTransport.RoundTrip(req)
+			if err == nil && resp != nil && resp.StatusCode < 400 {
+				select {
+				case r.delivered <- resp.StatusCode:
+				default:
+				}
+			}
+			return resp, err
+		})
+		return &wrapped
+	}
 	r.hub = &nodelink.Hub{Agents: ls, Sweep: 10 * time.Millisecond,
 		Router: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })}
 	r.pipe = &nodelink.Pipe{Store: ls, Hub: r.hub, Retention: func() time.Duration { return time.Hour }}
@@ -75,6 +100,7 @@ func newLinkRig(t *testing.T) *linkRig {
 	}
 	r.pipe.Start()
 	t.Cleanup(func() {
+		approvalCallbackClient = oldCallbackClient
 		r.pipe.Stop()
 		r.hub.Close()
 		r.srv.Close()
@@ -82,6 +108,16 @@ func newLinkRig(t *testing.T) *linkRig {
 		agenturl.SetLinkCarrier(nil)
 	})
 	return r
+}
+
+func (r *linkRig) waitCallbackDelivered() {
+	r.t.Helper()
+	select {
+	case code := <-r.delivered:
+		require.Less(r.t, code, 400)
+	case <-time.After(5 * time.Second):
+		r.t.Fatal("timed out waiting for approval callback ack to reach control plane")
+	}
 }
 
 // running makes exec a running root execution of run, owned by owner.
@@ -120,12 +156,14 @@ func (r *linkRig) do(method, path, owner string, body any) (int, map[string]any)
 }
 
 type linkPeer struct {
-	t      *testing.T
-	conn   *websocket.Conn
-	wmu    sync.Mutex
-	frames chan nodelink.Frame
-	seq    atomic.Int64
-	serve  func(nodelink.DeliverBody) *nodelink.Ack
+	t       *testing.T
+	conn    *websocket.Conn
+	wmu     sync.Mutex
+	frames  chan nodelink.Frame
+	done    chan struct{}
+	closing atomic.Bool
+	seq     atomic.Int64
+	serve   func(nodelink.DeliverBody) *nodelink.Ack
 }
 
 func (r *linkRig) dial(node string, accepts []string, serve func(nodelink.DeliverBody) *nodelink.Ack, instances ...string) *linkPeer {
@@ -136,8 +174,12 @@ func (r *linkRig) dial(node string, accepts []string, serve func(nodelink.Delive
 	}
 	conn, _, err := websocket.DefaultDialer.Dial(r.ws+node+"/link", headers)
 	require.NoError(r.t, err)
-	p := &linkPeer{t: r.t, conn: conn, frames: make(chan nodelink.Frame, 256), serve: serve}
-	r.t.Cleanup(func() { _ = conn.Close() })
+	p := &linkPeer{t: r.t, conn: conn, frames: make(chan nodelink.Frame, 256), done: make(chan struct{}), serve: serve}
+	r.t.Cleanup(func() {
+		p.closing.Store(true)
+		_ = conn.Close()
+		<-p.done
+	})
 	go p.read()
 	p.next(nodelink.TWelcome, nil)
 	instance := node
@@ -150,6 +192,7 @@ func (r *linkRig) dial(node string, accepts []string, serve func(nodelink.Delive
 }
 
 func (p *linkPeer) read() {
+	defer close(p.done)
 	defer close(p.frames)
 	for {
 		_, raw, err := p.conn.ReadMessage()
@@ -164,7 +207,12 @@ func (p *linkPeer) read() {
 			var d nodelink.DeliverBody
 			_ = json.Unmarshal(f.Body, &d)
 			if ack := p.serve(d); ack != nil {
-				p.send(nodelink.Frame{T: nodelink.TAck, ID: f.ID, Exec: f.Exec}, ack)
+				if err := p.write(nodelink.Frame{T: nodelink.TAck, ID: f.ID, Exec: f.Exec}, ack); err != nil {
+					if !p.closing.Load() {
+						p.t.Errorf("send ack frame: %v", err)
+					}
+					return
+				}
 			}
 			continue
 		}
@@ -172,12 +220,18 @@ func (p *linkPeer) read() {
 	}
 }
 
-func (p *linkPeer) send(f nodelink.Frame, body any) {
+func (p *linkPeer) write(f nodelink.Frame, body any) error {
 	raw, err := nodelink.Encode(f, body)
-	require.NoError(p.t, err)
+	if err != nil {
+		return err
+	}
 	p.wmu.Lock()
 	defer p.wmu.Unlock()
-	require.NoError(p.t, p.conn.WriteMessage(websocket.TextMessage, raw))
+	return p.conn.WriteMessage(websocket.TextMessage, raw)
+}
+
+func (p *linkPeer) send(f nodelink.Frame, body any) {
+	require.NoError(p.t, p.write(f, body))
 }
 
 // next is the next frame of type t that match accepts (nil: any).
@@ -283,6 +337,7 @@ func TestPauseOnALinkOnlyNodeIsAskedPushedAndResumedOverTheLink(t *testing.T) {
 	})
 	require.Equal(t, 200, code, out)
 	cb := <-callbacks
+	r.waitCallbackDelivered()
 	require.Equal(t, callbackBody{ExecutionID: "exec_1", Decision: "request_changes", Feedback: "backfill in batches of 1000",
 		ApprovalRequestID: id1, NewStatus: types.ExecutionStatusRunning}, cb)
 	st = workaf.execState("exec_1", types.ExecutionStatusRunning)
@@ -309,6 +364,7 @@ func TestPauseOnALinkOnlyNodeIsAskedPushedAndResumedOverTheLink(t *testing.T) {
 	code, _ = r.do(http.MethodPost, "/api/v1/executions/exec_1/approval-response", "workaf", map[string]any{"decision": "approved"})
 	require.Equal(t, 200, code)
 	cb = <-callbacks
+	r.waitCallbackDelivered()
 	require.Equal(t, "approved", cb.Decision)
 	require.Equal(t, "swe-plan-exec_1-r2", cb.ApprovalRequestID)
 
@@ -353,6 +409,7 @@ func TestApprovalCallbackRetriesUntilTheNodeTakesIt(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the callback was never retried into the node")
 	}
+	r.waitCallbackDelivered()
 	require.EqualValues(t, 3, hits.Load())
 }
 

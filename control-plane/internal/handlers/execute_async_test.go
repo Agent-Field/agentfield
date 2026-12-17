@@ -29,6 +29,11 @@ func useAsyncPoolForTest(t *testing.T, pool *asyncWorkerPool) {
 	asyncPoolOnce = sync.Once{}
 	asyncPoolOnce.Do(func() {})
 	t.Cleanup(func() {
+		if pool != nil && pool.workerCount > 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			pool.Stop(ctx)
+		}
 		asyncPool = oldPool
 		asyncPoolOnce = sync.Once{}
 		if oldPool != nil {
@@ -1133,6 +1138,7 @@ func TestAsyncWorkerPoolStopDoesNotStartQueuedJobsAfterReturn(t *testing.T) {
 
 func TestExecuteAsyncHandler_WithWebhook(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	withTestAsyncPool(t)
 
 	var requestCount int32
 	agentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
