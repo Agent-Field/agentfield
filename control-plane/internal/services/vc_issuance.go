@@ -39,10 +39,28 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 		processedErrorMessage = &msg
 	}
 
+	execCtx := *ctx
+	if execCtx.AgentNodeDID == "" && execCtx.ExecutionID != "" && s.didService != nil && s.vcStorage != nil && s.vcStorage.storageProvider != nil {
+		bgCtx := context.Background()
+		if execRec, recErr := s.vcStorage.storageProvider.GetExecutionRecord(bgCtx, execCtx.ExecutionID); recErr == nil && execRec != nil && execRec.AgentNodeID != "" {
+			if node, nodeErr := s.vcStorage.storageProvider.GetAgent(bgCtx, execRec.AgentNodeID); nodeErr == nil && node != nil {
+				if ensured, ensureErr := s.didService.EnsureAgentDID(bgCtx, node.ID, node.Reasoners, node.Skills); ensureErr == nil && ensured != nil && ensured.DID != "" {
+					execCtx.AgentNodeDID = ensured.DID
+				} else if ensureErr != nil {
+					logger.Logger.Warn().
+						Err(ensureErr).
+						Str("execution_id", execCtx.ExecutionID).
+						Str("agent_node_id", node.ID).
+						Msg("Failed to ensure missing agent DID before execution VC issuance")
+				}
+			}
+		}
+	}
+
 	// Resolve caller DID — fall back to agent's own DID for anonymous/external callers
-	callerDID := ctx.CallerDID
+	callerDID := execCtx.CallerDID
 	if callerDID == "" {
-		callerDID = ctx.AgentNodeDID
+		callerDID = execCtx.AgentNodeDID
 	}
 	if callerDID == "" {
 		// No DID available at all — skip VC generation gracefully
@@ -56,8 +74,8 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 
 	// Handle optional target DID
 	var targetIdentity *types.DIDIdentity
-	if ctx.TargetDID != "" && ctx.TargetDID != "did:key:" {
-		targetIdentity, err = s.didService.ResolveDID(ctx.TargetDID)
+	if execCtx.TargetDID != "" && execCtx.TargetDID != "did:key:" {
+		targetIdentity, err = s.didService.ResolveDID(execCtx.TargetDID)
 		if err != nil {
 			// Target DID resolution failure is not critical - continue without target identity
 			targetIdentity = nil
@@ -69,7 +87,7 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 	outputHash := s.hashData(processedOutputData)
 
 	// Create VC document with processed data
-	vcDoc := s.createVCDocument(ctx, callerIdentity, targetIdentity, inputHash, outputHash, status, processedErrorMessage, durationMS)
+	vcDoc := s.createVCDocument(&execCtx, callerIdentity, targetIdentity, inputHash, outputHash, status, processedErrorMessage, durationMS)
 
 	// Sign the VC
 	signature, err := s.signVC(vcDoc, callerIdentity)

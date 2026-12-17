@@ -291,6 +291,7 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 	var didService *services.DIDService
 	var vcService *services.VCService
 	var didRegistry *services.DIDRegistry
+	var didWebService *services.DIDWebService
 
 	if cfg.Features.DID.Enabled {
 		fmt.Println("🔐 Initializing DID and VC services...")
@@ -302,7 +303,7 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 		}
 
 		// Update keystore path to use universal paths
-		if cfg.Features.DID.Keystore.Path == "./data/keys" {
+		if cfg.Features.DID.Keystore.Path == "" || cfg.Features.DID.Keystore.Path == "./data/keys" {
 			cfg.Features.DID.Keystore.Path = dirs.KeysDir
 		}
 
@@ -362,31 +363,15 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 
 		fmt.Printf("✅ AgentField server DID created successfully: %s\n", registry.RootDID)
 
-		// Backfill existing nodes with DIDs
-		fmt.Println("🔄 Starting DID backfill for existing nodes...")
-		ctx := context.Background()
-		if err := didService.BackfillExistingNodes(ctx, storageProvider); err != nil {
-			fmt.Printf("⚠️ DID backfill failed: %v\n", err)
-		}
-
-		fmt.Println("✅ DID and VC services initialized successfully!")
-	} else {
-		fmt.Println("⚠️ DID and VC services are DISABLED in configuration")
-	}
-
-	// Initialize DIDWebService if DID is enabled
-	var didWebService *services.DIDWebService
-
-	if cfg.Features.DID.Enabled && didService != nil {
-		// Determine domain for did:web identifiers
+		// Initialize DIDWebService BEFORE backfilling existing nodes so pre-existing
+		// nodes also receive did:web documents on startup.
 		domain := cfg.Features.DID.Authorization.Domain
 		if domain == "" {
 			domain = fmt.Sprintf("localhost:%d", cfg.AgentField.Port)
 		}
-
-		// Create DIDWebService
 		fmt.Printf("🌐 Creating DID Web service with domain: %s\n", domain)
 		didWebService = services.NewDIDWebService(domain, didService, storageProvider)
+		didService.SetDIDWebService(didWebService)
 
 		if cfg.Features.DID.Authorization.Enabled {
 			if cfg.Features.DID.Authorization.AdminToken == "" {
@@ -396,6 +381,19 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 				logger.Logger.Warn().Msg("⚠️  Tag approval default_mode is 'auto' — all agent tags will be auto-approved. Set tag_approval_rules.default_mode to 'manual' for production.")
 			}
 		}
+
+		// Backfill existing nodes with DIDs and did:web documents
+		fmt.Println("🔄 Starting DID backfill for existing nodes...")
+		ctx := context.Background()
+		// BackfillExistingNodes logs every failure itself exactly once: each
+		// failed node, a summary with the error count, and an early failure
+		// before any node is processed. The error is discarded here so it is
+		// not logged a second time; startup continues either way.
+		_ = didService.BackfillExistingNodes(ctx, storageProvider)
+
+		fmt.Println("✅ DID and VC services initialized successfully!")
+	} else {
+		fmt.Println("⚠️ DID and VC services are DISABLED in configuration")
 	}
 
 	// Initialize tag approval service (uses config-based rules)

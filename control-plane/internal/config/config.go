@@ -564,6 +564,7 @@ type ConnectorCapability struct {
 // DIDConfig holds configuration for DID identity system.
 type DIDConfig struct {
 	Enabled          bool   `yaml:"enabled" mapstructure:"enabled" default:"true"`
+	enabledSet       bool   `yaml:"-" mapstructure:"-"`
 	Method           string `yaml:"method" mapstructure:"method" default:"did:key"`
 	KeyAlgorithm     string `yaml:"key_algorithm" mapstructure:"key_algorithm" default:"Ed25519"`
 	DerivationMethod string `yaml:"derivation_method" mapstructure:"derivation_method" default:"BIP32"`
@@ -584,6 +585,24 @@ const (
 	DefaultMaxPendingApprovalCallsTotal    = 1000
 	DefaultPostApprovalReadyGrace          = 15 * time.Second
 )
+
+// UnmarshalYAML records whether enabled was explicitly configured, including
+// the otherwise indistinguishable enabled: false value.
+func (c *DIDConfig) UnmarshalYAML(node *yaml.Node) error {
+	type plain DIDConfig
+	var decoded plain
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*c = DIDConfig(decoded)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == "enabled" {
+			c.enabledSet = true
+			break
+		}
+	}
+	return nil
+}
 
 // AuthorizationConfig holds configuration for VC-based authorization.
 type AuthorizationConfig struct {
@@ -715,13 +734,44 @@ type ConstraintConfig struct {
 
 // VCRequirements holds VC generation requirements.
 type VCRequirements struct {
-	RequireVCForRegistration bool   `yaml:"require_vc_registration" mapstructure:"require_vc_registration" default:"true"`
-	RequireVCForExecution    bool   `yaml:"require_vc_execution" mapstructure:"require_vc_execution" default:"true"`
-	RequireVCForCrossAgent   bool   `yaml:"require_vc_cross_agent" mapstructure:"require_vc_cross_agent" default:"true"`
-	StoreInputOutput         bool   `yaml:"store_input_output" mapstructure:"store_input_output" default:"false"`
-	HashSensitiveData        bool   `yaml:"hash_sensitive_data" mapstructure:"hash_sensitive_data" default:"true"`
-	PersistExecutionVC       bool   `yaml:"persist_execution_vc" mapstructure:"persist_execution_vc" default:"true"`
-	StorageMode              string `yaml:"storage_mode" mapstructure:"storage_mode" default:"inline"`
+	RequireVCForRegistration    bool   `yaml:"require_vc_registration" mapstructure:"require_vc_registration" default:"true"`
+	requireVCForRegistrationSet bool   `yaml:"-" mapstructure:"-"`
+	RequireVCForExecution       bool   `yaml:"require_vc_execution" mapstructure:"require_vc_execution" default:"true"`
+	requireVCForExecutionSet    bool   `yaml:"-" mapstructure:"-"`
+	RequireVCForCrossAgent      bool   `yaml:"require_vc_cross_agent" mapstructure:"require_vc_cross_agent" default:"true"`
+	requireVCForCrossAgentSet   bool   `yaml:"-" mapstructure:"-"`
+	StoreInputOutput            bool   `yaml:"store_input_output" mapstructure:"store_input_output" default:"false"`
+	HashSensitiveData           bool   `yaml:"hash_sensitive_data" mapstructure:"hash_sensitive_data" default:"true"`
+	hashSensitiveDataSet        bool   `yaml:"-" mapstructure:"-"`
+	PersistExecutionVC          bool   `yaml:"persist_execution_vc" mapstructure:"persist_execution_vc" default:"true"`
+	persistExecutionVCSet       bool   `yaml:"-" mapstructure:"-"`
+	StorageMode                 string `yaml:"storage_mode" mapstructure:"storage_mode" default:"inline"`
+}
+
+// UnmarshalYAML records which default-true VC requirement booleans were
+// explicitly configured so ApplyDefaults preserves an explicit false.
+func (c *VCRequirements) UnmarshalYAML(node *yaml.Node) error {
+	type plain VCRequirements
+	var decoded plain
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*c = VCRequirements(decoded)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		switch node.Content[i].Value {
+		case "require_vc_registration":
+			c.requireVCForRegistrationSet = true
+		case "require_vc_execution":
+			c.requireVCForExecutionSet = true
+		case "require_vc_cross_agent":
+			c.requireVCForCrossAgentSet = true
+		case "hash_sensitive_data":
+			c.hashSensitiveDataSet = true
+		case "persist_execution_vc":
+			c.persistExecutionVCSet = true
+		}
+	}
+	return nil
 }
 
 // KeystoreConfig holds keystore configuration.
@@ -731,7 +781,88 @@ type KeystoreConfig struct {
 	Encryption           string `yaml:"encryption" mapstructure:"encryption" default:"AES-256-GCM"`
 	EncryptionPassphrase string `yaml:"encryption_passphrase" mapstructure:"encryption_passphrase"`
 	BackupEnabled        bool   `yaml:"backup_enabled" mapstructure:"backup_enabled" default:"true"`
+	backupEnabledSet     bool   `yaml:"-" mapstructure:"-"`
 	BackupInterval       string `yaml:"backup_interval" mapstructure:"backup_interval" default:"24h"`
+}
+
+// UnmarshalYAML records whether backup_enabled was explicitly configured so
+// ApplyDefaults preserves an explicit false.
+func (c *KeystoreConfig) UnmarshalYAML(node *yaml.Node) error {
+	type plain KeystoreConfig
+	var decoded plain
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*c = KeystoreConfig(decoded)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == "backup_enabled" {
+			c.backupEnabledSet = true
+			break
+		}
+	}
+	return nil
+}
+
+// BindDIDEnvVars binds AGENTFIELD_FEATURES_DID_* environment variables on v.
+// Viper's AutomaticEnv causes IsSet to report true for unset-in-YAML env vars
+// while Unmarshal leaves unbound keys at their zero value; binding them ensures
+// both server entry points unmarshal and detect DID env overrides identically.
+func BindDIDEnvVars(v *viper.Viper) {
+	if v == nil {
+		return
+	}
+	bindings := [][2]string{
+		{"features.did.enabled", "AGENTFIELD_FEATURES_DID_ENABLED"},
+		{"features.did.method", "AGENTFIELD_FEATURES_DID_METHOD"},
+		{"features.did.key_algorithm", "AGENTFIELD_FEATURES_DID_KEY_ALGORITHM"},
+		{"features.did.derivation_method", "AGENTFIELD_FEATURES_DID_DERIVATION_METHOD"},
+		{"features.did.key_rotation_days", "AGENTFIELD_FEATURES_DID_KEY_ROTATION_DAYS"},
+		{"features.did.vc_requirements.require_vc_registration", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_REGISTRATION"},
+		{"features.did.vc_requirements.require_vc_execution", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_EXECUTION"},
+		{"features.did.vc_requirements.require_vc_cross_agent", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_CROSS_AGENT"},
+		{"features.did.vc_requirements.store_input_output", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_STORE_INPUT_OUTPUT"},
+		{"features.did.vc_requirements.hash_sensitive_data", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_HASH_SENSITIVE_DATA"},
+		{"features.did.vc_requirements.persist_execution_vc", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_PERSIST_EXECUTION_VC"},
+		{"features.did.vc_requirements.storage_mode", "AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_STORAGE_MODE"},
+		{"features.did.keystore.type", "AGENTFIELD_FEATURES_DID_KEYSTORE_TYPE"},
+		{"features.did.keystore.path", "AGENTFIELD_FEATURES_DID_KEYSTORE_PATH"},
+		{"features.did.keystore.encryption", "AGENTFIELD_FEATURES_DID_KEYSTORE_ENCRYPTION"},
+		{"features.did.keystore.encryption_passphrase", "AGENTFIELD_FEATURES_DID_KEYSTORE_ENCRYPTION_PASSPHRASE"},
+		{"features.did.keystore.backup_enabled", "AGENTFIELD_FEATURES_DID_KEYSTORE_BACKUP_ENABLED"},
+		{"features.did.keystore.backup_interval", "AGENTFIELD_FEATURES_DID_KEYSTORE_BACKUP_INTERVAL"},
+	}
+	for _, b := range bindings {
+		_ = v.BindEnv(b[0], b[1])
+	}
+}
+
+// MarkDIDConfigIfSet preserves Viper's key-presence information for default-true
+// DID, VC-requirement, and keystore booleans so ApplyDefaults honors explicit false.
+func MarkDIDConfigIfSet(v *viper.Viper, cfg *Config) {
+	if v == nil || cfg == nil {
+		return
+	}
+	if v.IsSet("features.did.enabled") {
+		cfg.Features.DID.enabledSet = true
+	}
+	if v.IsSet("features.did.vc_requirements.require_vc_registration") {
+		cfg.Features.DID.VCRequirements.requireVCForRegistrationSet = true
+	}
+	if v.IsSet("features.did.vc_requirements.require_vc_execution") {
+		cfg.Features.DID.VCRequirements.requireVCForExecutionSet = true
+	}
+	if v.IsSet("features.did.vc_requirements.require_vc_cross_agent") {
+		cfg.Features.DID.VCRequirements.requireVCForCrossAgentSet = true
+	}
+	if v.IsSet("features.did.vc_requirements.hash_sensitive_data") {
+		cfg.Features.DID.VCRequirements.hashSensitiveDataSet = true
+	}
+	if v.IsSet("features.did.vc_requirements.persist_execution_vc") {
+		cfg.Features.DID.VCRequirements.persistExecutionVCSet = true
+	}
+	if v.IsSet("features.did.keystore.backup_enabled") {
+		cfg.Features.DID.Keystore.backupEnabledSet = true
+	}
 }
 
 // APIConfig holds configuration for API settings
@@ -881,6 +1012,77 @@ func ApplyDefaults(cfg *Config) {
 	authCfg.MaxPendingApprovalCallsPerAgent = authCfg.EffectiveMaxPendingApprovalCallsPerAgent()
 	authCfg.MaxPendingApprovalCallsTotal = authCfg.EffectiveMaxPendingApprovalCallsTotal()
 	authCfg.PostApprovalReadyGrace = authCfg.EffectivePostApprovalReadyGrace()
+	applyDIDDefaults(&cfg.Features.DID)
+}
+
+// ApplyDIDDefaults fills only the DID / VC-requirement / keystore defaults,
+// leaving every other field of cfg untouched. Callers that have already
+// settled the rest of their configuration (the --vc-execution flag branches
+// of the server entry points) use it instead of ApplyDefaults so that an
+// explicit zero or false elsewhere in the config is not reset. It is nil-safe.
+func ApplyDIDDefaults(cfg *Config) {
+	if cfg == nil {
+		return
+	}
+	applyDIDDefaults(&cfg.Features.DID)
+}
+
+func applyDIDDefaults(did *DIDConfig) {
+	if !did.enabledSet && !did.Enabled {
+		did.Enabled = true
+	}
+	if !did.Enabled {
+		return
+	}
+	applyDIDSubDefaults(did)
+}
+
+func applyDIDSubDefaults(did *DIDConfig) {
+	if did.Method == "" {
+		did.Method = "did:key"
+	}
+	if did.KeyAlgorithm == "" {
+		did.KeyAlgorithm = "Ed25519"
+	}
+	if did.DerivationMethod == "" {
+		did.DerivationMethod = "BIP32"
+	}
+	if did.KeyRotationDays == 0 {
+		did.KeyRotationDays = 90
+	}
+	if did.Keystore.Type == "" {
+		did.Keystore.Type = "local"
+	}
+	if did.Keystore.Path == "" {
+		did.Keystore.Path = "./data/keys"
+	}
+	if did.Keystore.Encryption == "" {
+		did.Keystore.Encryption = "AES-256-GCM"
+	}
+	if !did.Keystore.backupEnabledSet && !did.Keystore.BackupEnabled {
+		did.Keystore.BackupEnabled = true
+	}
+	if did.Keystore.BackupInterval == "" {
+		did.Keystore.BackupInterval = "24h"
+	}
+	if !did.VCRequirements.requireVCForRegistrationSet && !did.VCRequirements.RequireVCForRegistration {
+		did.VCRequirements.RequireVCForRegistration = true
+	}
+	if !did.VCRequirements.requireVCForExecutionSet && !did.VCRequirements.RequireVCForExecution {
+		did.VCRequirements.RequireVCForExecution = true
+	}
+	if !did.VCRequirements.requireVCForCrossAgentSet && !did.VCRequirements.RequireVCForCrossAgent {
+		did.VCRequirements.RequireVCForCrossAgent = true
+	}
+	if !did.VCRequirements.hashSensitiveDataSet && !did.VCRequirements.HashSensitiveData {
+		did.VCRequirements.HashSensitiveData = true
+	}
+	if !did.VCRequirements.persistExecutionVCSet && !did.VCRequirements.PersistExecutionVC {
+		did.VCRequirements.PersistExecutionVC = true
+	}
+	if did.VCRequirements.StorageMode == "" {
+		did.VCRequirements.StorageMode = "inline"
+	}
 }
 
 // ApplyEnvOverrides applies environment variable overrides to the config.
@@ -1164,6 +1366,61 @@ func ApplyEnvOverrides(cfg *Config) {
 		if d, err := time.ParseDuration(val); err == nil {
 			cfg.AgentField.ExecutionCleanup.RetryBackoff = d
 		}
+	}
+
+	// DID identity, VC requirement, and keystore overrides
+	if applyBoolEnv("AGENTFIELD_FEATURES_DID_ENABLED", &cfg.Features.DID.Enabled) {
+		cfg.Features.DID.enabledSet = true
+		if cfg.Features.DID.Enabled {
+			applyDIDSubDefaults(&cfg.Features.DID)
+		}
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_METHOD"); val != "" {
+		cfg.Features.DID.Method = val
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_KEY_ALGORITHM"); val != "" {
+		cfg.Features.DID.KeyAlgorithm = val
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_DERIVATION_METHOD"); val != "" {
+		cfg.Features.DID.DerivationMethod = val
+	}
+	applyIntEnv("AGENTFIELD_FEATURES_DID_KEY_ROTATION_DAYS", &cfg.Features.DID.KeyRotationDays)
+	if applyBoolEnv("AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_REGISTRATION", &cfg.Features.DID.VCRequirements.RequireVCForRegistration) {
+		cfg.Features.DID.VCRequirements.requireVCForRegistrationSet = true
+	}
+	if applyBoolEnv("AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_EXECUTION", &cfg.Features.DID.VCRequirements.RequireVCForExecution) {
+		cfg.Features.DID.VCRequirements.requireVCForExecutionSet = true
+	}
+	if applyBoolEnv("AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_REQUIRE_VC_CROSS_AGENT", &cfg.Features.DID.VCRequirements.RequireVCForCrossAgent) {
+		cfg.Features.DID.VCRequirements.requireVCForCrossAgentSet = true
+	}
+	applyBoolEnv("AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_STORE_INPUT_OUTPUT", &cfg.Features.DID.VCRequirements.StoreInputOutput)
+	if applyBoolEnv("AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_HASH_SENSITIVE_DATA", &cfg.Features.DID.VCRequirements.HashSensitiveData) {
+		cfg.Features.DID.VCRequirements.hashSensitiveDataSet = true
+	}
+	if applyBoolEnv("AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_PERSIST_EXECUTION_VC", &cfg.Features.DID.VCRequirements.PersistExecutionVC) {
+		cfg.Features.DID.VCRequirements.persistExecutionVCSet = true
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_VC_REQUIREMENTS_STORAGE_MODE"); val != "" {
+		cfg.Features.DID.VCRequirements.StorageMode = val
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_KEYSTORE_TYPE"); val != "" {
+		cfg.Features.DID.Keystore.Type = val
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_KEYSTORE_PATH"); val != "" {
+		cfg.Features.DID.Keystore.Path = val
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_KEYSTORE_ENCRYPTION"); val != "" {
+		cfg.Features.DID.Keystore.Encryption = val
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_KEYSTORE_ENCRYPTION_PASSPHRASE"); val != "" {
+		cfg.Features.DID.Keystore.EncryptionPassphrase = val
+	}
+	if applyBoolEnv("AGENTFIELD_FEATURES_DID_KEYSTORE_BACKUP_ENABLED", &cfg.Features.DID.Keystore.BackupEnabled) {
+		cfg.Features.DID.Keystore.backupEnabledSet = true
+	}
+	if val := os.Getenv("AGENTFIELD_FEATURES_DID_KEYSTORE_BACKUP_INTERVAL"); val != "" {
+		cfg.Features.DID.Keystore.BackupInterval = val
 	}
 
 	// Authorization overrides
