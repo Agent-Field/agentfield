@@ -2293,7 +2293,16 @@ func (a *Agent) awaitExecutionResult(
 		notFoundStreakStart  time.Time
 		failCount            int
 		failBackoff          = callRetryBackoffMin
+		childWaiting         bool
+		lastStatusReason     string
 	)
+
+	wrapCtxErr := func(err error) error {
+		if lastStatusReason != "" {
+			return fmt.Errorf("%w (%s)", err, lastStatusReason)
+		}
+		return err
+	}
 
 	// resetFailureStreak clears the consecutive-failure bookkeeping — called
 	// after any successful poll, honoring "a successful poll resets the window".
@@ -2386,6 +2395,7 @@ func (a *Agent) awaitExecutionResult(
 
 	for {
 		if err := ctx.Err(); err != nil {
+			err = wrapCtxErr(err)
 			a.logExecutionError(ctx, "call.outbound.failed", "cross-node call wait cancelled", map[string]any{
 				"target":       target,
 				"execution_id": executionID,
@@ -2408,6 +2418,7 @@ func (a *Agent) awaitExecutionResult(
 			// Distinguish caller cancellation from transport failures so the
 			// ctx-cancel contract surfaces context.Canceled/DeadlineExceeded.
 			if ctxErr := ctx.Err(); ctxErr != nil {
+				ctxErr = wrapCtxErr(ctxErr)
 				a.logExecutionError(ctx, "call.outbound.failed", "cross-node call wait cancelled", map[string]any{
 					"target":       target,
 					"execution_id": executionID,
@@ -2424,7 +2435,7 @@ func (a *Agent) awaitExecutionResult(
 				return nil, failErr
 			}
 			if !backoffAfterFailure() {
-				return nil, ctx.Err()
+				return nil, wrapCtxErr(ctx.Err())
 			}
 			continue
 		}
@@ -2443,7 +2454,7 @@ func (a *Agent) awaitExecutionResult(
 				return nil, failErr
 			}
 			if !backoffAfterFailure() {
-				return nil, ctx.Err()
+				return nil, wrapCtxErr(ctx.Err())
 			}
 			continue
 		}
@@ -2457,7 +2468,7 @@ func (a *Agent) awaitExecutionResult(
 				return nil, failErr
 			}
 			if !backoffAfterFailure() {
-				return nil, ctx.Err()
+				return nil, wrapCtxErr(ctx.Err())
 			}
 			continue
 		}
@@ -2483,6 +2494,7 @@ func (a *Agent) awaitExecutionResult(
 			ExecutionID  string          `json:"execution_id"`
 			RunID        string          `json:"run_id"`
 			Status       string          `json:"status"`
+			StatusReason *string         `json:"status_reason"`
 			Result       json.RawMessage `json:"result"`
 			Error        *string         `json:"error"`
 			ErrorMessage *string         `json:"error_message"`
@@ -2498,6 +2510,35 @@ func (a *Agent) awaitExecutionResult(
 		}
 
 		status := types.NormalizeStatus(statusResp.Status)
+		statusReason := ""
+		if statusResp.StatusReason != nil {
+			statusReason = strings.TrimSpace(*statusResp.StatusReason)
+		}
+		if statusReason != "" {
+			lastStatusReason = statusReason
+		} else if status == types.ExecutionStatusRunning || status == types.ExecutionStatusQueued {
+			lastStatusReason = ""
+		}
+
+		if status == types.ExecutionStatusWaiting {
+			if !childWaiting {
+				childWaiting = true
+				waitAttrs := map[string]any{
+					"target":       target,
+					"execution_id": executionID,
+				}
+				waitMsg := "cross-node call waiting"
+				if statusReason != "" {
+					waitAttrs["status_reason"] = statusReason
+					waitMsg = fmt.Sprintf("cross-node call waiting (%s)", statusReason)
+				}
+				a.logExecutionInfo(ctx, "call.outbound.waiting", waitMsg, waitAttrs)
+				a.notifyAwaiterStatus(ctx, base, execCtx.ExecutionID, executionID, types.ExecutionStatusWaiting)
+			}
+		} else if childWaiting {
+			childWaiting = false
+			a.notifyAwaiterStatus(ctx, base, execCtx.ExecutionID, executionID, types.ExecutionStatusRunning)
+		}
 
 		if status == types.ExecutionStatusSucceeded {
 			var result map[string]any
@@ -2531,6 +2572,9 @@ func (a *Agent) awaitExecutionResult(
 			if message == "" {
 				message = fmt.Sprintf("execute status %s", status)
 			}
+			if lastStatusReason != "" && !strings.Contains(message, lastStatusReason) {
+				message = fmt.Sprintf("%s (%s)", message, lastStatusReason)
+			}
 			a.logExecutionError(ctx, "call.outbound.failed", "cross-node call did not succeed", map[string]any{
 				"target":       target,
 				"execution_id": executionID,
@@ -2550,18 +2594,80 @@ func (a *Agent) awaitExecutionResult(
 		// Non-terminal: sleep with jittered exponential backoff, honoring ctx.
 		select {
 		case <-ctx.Done():
+			ctxErr := wrapCtxErr(ctx.Err())
 			a.logExecutionError(ctx, "call.outbound.failed", "cross-node call wait cancelled", map[string]any{
 				"target":       target,
 				"execution_id": executionID,
-				"error":        ctx.Err().Error(),
+				"error":        ctxErr.Error(),
 			})
-			return nil, ctx.Err()
+			return nil, ctxErr
 		case <-time.After(nextCallPollInterval(interval)):
 		}
 		interval *= 2
 		if interval > callMaxPollInterval {
 			interval = callMaxPollInterval
 		}
+	}
+}
+
+// notifyAwaiterStatus informs the control plane that this execution has entered
+// or left WAITING because of an awaited child call. Failures are logged and
+// ignored so a transient control-plane error never fails the call.
+func (a *Agent) notifyAwaiterStatus(
+	ctx context.Context,
+	base, parentExecutionID, childExecutionID, status string,
+) {
+	if parentExecutionID == "" {
+		return
+	}
+	logFailure := func(errMsg string) {
+		a.logExecutionWarn(ctx, "call.outbound.awaiter_status_failed", "failed to notify awaiter status", map[string]any{
+			"execution_id":        childExecutionID,
+			"parent_execution_id": parentExecutionID,
+			"status":              status,
+			"error":               errMsg,
+		})
+	}
+
+	notifyURL := fmt.Sprintf(
+		"%s/api/v1/agents/%s/executions/%s/awaiter-status",
+		base,
+		url.PathEscape(a.cfg.NodeID),
+		url.PathEscape(parentExecutionID),
+	)
+	payload, _ := json.Marshal(struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	}{
+		Status: status,
+		Reason: fmt.Sprintf("awaiting child %s", childExecutionID),
+	})
+
+	notifyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(notifyCtx, http.MethodPost, notifyURL, bytes.NewReader(payload))
+	if err != nil {
+		logFailure(err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Caller-Agent-ID", a.cfg.NodeID)
+	a.applyControlPlaneAuth(req)
+	if a.client != nil {
+		a.client.SignHTTPRequest(req, payload)
+	}
+
+	resp, err := a.callPollClient.Do(req)
+	if err != nil {
+		logFailure(err.Error())
+		return
+	}
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		logFailure(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes))))
 	}
 }
 
