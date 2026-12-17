@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.32] - 2026-12-17
+
+
+### Other
+
+- Clear the waiting-on-child reason when a run ends; a rejected Python agent prints the admin's reason and exits cleanly (#1328)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (1111add)
+
 ## [0.1.148-rc.31] - 2026-12-17
 
 
