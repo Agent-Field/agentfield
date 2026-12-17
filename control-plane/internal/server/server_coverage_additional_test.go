@@ -36,6 +36,22 @@ func (f *forwarderStub) Redrive(context.Context) types.ObservabilityRedriveRespo
 	return types.ObservabilityRedriveResponse{}
 }
 
+// TestMain keeps this package's server tests independent of the developer's
+// shell. storage.StorageFactory.CreateStorage lets AGENTFIELD_STORAGE_MODE
+// override the configured storage mode, and the tests here configure only the
+// local SQLite/Bolt backend, so a shell that exports the postgres mode (for
+// example one running a Postgres-backed control plane) made every
+// NewAgentFieldServer call fail with "failed to initialize postgres storage".
+func TestMain(m *testing.M) {
+	// The tests in this package configure the local SQLite/Bolt backend only,
+	// so the storage mode must come from each test's config, exactly as on
+	// CI where the variable is unset: pinning it here would let a test that
+	// deliberately passes another or an invalid mode silently fall back to
+	// local storage.
+	_ = os.Unsetenv("AGENTFIELD_STORAGE_MODE")
+	os.Exit(m.Run())
+}
+
 func TestNewAgentFieldServerCoversFallbacksAndOptionalServices(t *testing.T) {
 	cfg := baseConfigForDBTests()
 	cfg.UI.Enabled = false
@@ -130,6 +146,12 @@ func TestStartAndStopCoverAdditionalBranches(t *testing.T) {
 	cfg.Storage.Local.DatabasePath = filepath.Join(home, "server.db")
 	cfg.Storage.Local.KVStorePath = filepath.Join(home, "server.bolt")
 
+	// The admin gRPC port defaults to the HTTP port + 100 (8180), which another
+	// process on a developer machine may already hold. Port 0 lets the kernel
+	// pick a free one inside startAdminGRPCServer, so no other process can take
+	// the port between probing it and binding it; the Start error below comes
+	// from the HTTP listener, as on CI.
+	t.Setenv("AGENTFIELD_ADMIN_GRPC_PORT", "0")
 	t.Setenv("AGENTFIELD_HOME", home)
 	t.Setenv("AGENTFIELD_CONFIG_SOURCE", "")
 

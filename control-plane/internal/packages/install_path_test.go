@@ -7,6 +7,25 @@ import (
 	"testing"
 )
 
+// samePath reports whether two paths name the same location. ResolvePackageSubdir
+// returns the symlink-resolved (physical) package root — the path whose
+// containment was actually verified — so tests compare both sides after
+// EvalSymlinks. On macOS the temp dir itself (/var/folders -> /private/var/...)
+// is a symlink, so a raw string compare would fail there; on Linux EvalSymlinks
+// is a no-op on these paths and the check is identical.
+func samePath(t *testing.T, got, want string) bool {
+	t.Helper()
+	g, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", got, err)
+	}
+	w, err := filepath.EvalSymlinks(want)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", want, err)
+	}
+	return g == w
+}
+
 // Validation contract for the `--path` subdirectory selector (one repo, multiple
 // installable nodes):
 //   1. --path <subdir> selects the node whose manifest lives at
@@ -68,7 +87,7 @@ func TestResolvePackageSubdir(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != goSub {
+		if !samePath(t, got, goSub) {
 			t.Fatalf("got %q; want %q", got, goSub)
 		}
 	})
@@ -76,7 +95,7 @@ func TestResolvePackageSubdir(t *testing.T) {
 	t.Run("in-tree traversal that stays inside is allowed", func(t *testing.T) {
 		// "go/../go" cleans to "go" and stays within root.
 		got, err := ResolvePackageSubdir(root, "go/../go")
-		if err != nil || got != goSub {
+		if err != nil || !samePath(t, got, goSub) {
 			t.Fatalf("ResolvePackageSubdir(root, \"go/../go\") = %q,%v; want %q,nil", got, err, goSub)
 		}
 	})
@@ -133,7 +152,7 @@ func TestGitInstallerResolvePackageRoot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolvePackageRoot: %v", err)
 		}
-		if root != goSub {
+		if !samePath(t, root, goSub) {
 			t.Fatalf("resolved root %q; want %q", root, goSub)
 		}
 		md, err := ParsePackageMetadata(root)
@@ -199,7 +218,7 @@ func TestInstallPathComposesWithRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolvePackageRoot: %v", err)
 	}
-	if root != goSub {
+	if !samePath(t, root, goSub) {
 		t.Fatalf("subdir resolution %q; want %q — ref and path must compose", root, goSub)
 	}
 }

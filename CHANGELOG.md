@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.18] - 2026-12-17
+
+
+### Other
+
+- Seven control-plane tests pass on macOS: symlinked temp dirs, process environment via sysctl, dialer tries every validated address (#1315)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (7865819)
+
+## [0.1.148-rc.17] - 2026-12-17
+
+
+### Other
+
+- Verifying a workflow with no credentials reports it as not verifiable, not valid with score 100 (#1313)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (d66ac72)
+
 ## [0.1.148-rc.16] - 2026-12-16
 
 

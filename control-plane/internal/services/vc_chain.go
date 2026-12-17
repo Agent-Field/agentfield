@@ -30,6 +30,22 @@ func (s *VCService) GetWorkflowVCChain(workflowID string) (*types.WorkflowVCChai
 	}
 	logger.Logger.Debug().Msgf("🔍 Found %d execution VCs for workflow %s", len(executionVCs), workflowID)
 
+	if len(executionVCs) == 0 {
+		status := s.determineWorkflowStatus(executionVCs)
+		return &types.WorkflowVCChainResponse{
+			WorkflowID:   workflowID,
+			ComponentVCs: executionVCs,
+			WorkflowVC: types.WorkflowVC{
+				WorkflowID:   workflowID,
+				ComponentVCs: []string{},
+				Status:       status,
+			},
+			TotalSteps: 0,
+			Status:     status,
+			Verifiable: true,
+		}, nil
+	}
+
 	// Generate WorkflowVC on-demand with current state
 	logger.Logger.Debug().Msgf("🔍 Generating WorkflowVC on-demand for workflow: %s", workflowID)
 	workflowVC, err := s.generateWorkflowVCDocument(workflowID, executionVCs)

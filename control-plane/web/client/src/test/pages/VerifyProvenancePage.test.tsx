@@ -147,4 +147,40 @@ describe("VerifyProvenancePage", () => {
     expect(screen.getByText("…12345678")).toBeInTheDocument();
     expect(screen.getByText("did:web:test")).toBeInTheDocument();
   });
+
+  it("shows a non-tampering message when no credentials were issued for the run", async () => {
+    state.verifyProvenanceAudit.mockResolvedValueOnce({
+      valid: false,
+      type: "workflow",
+      message: "No verifiable credentials found for this workflow",
+      workflow_id: "wf-empty",
+      component_results: [],
+      did_resolutions: [],
+      comprehensive: {
+        overall_score: 0,
+        security_analysis: { tamper_evidence: [] },
+        critical_issues: [
+          {
+            type: "no_vcs_found",
+            severity: "critical",
+            component: "",
+            description: "No verifiable credentials found for this workflow",
+          },
+        ],
+      },
+    });
+
+    renderPage();
+
+    fireEvent.change(screen.getByLabelText("JSON"), {
+      target: { value: '{"workflow_id":"wf-empty","component_vcs":[]}' },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /run audit/i }));
+
+    expect(
+      await screen.findByText("No credentials were issued for this run")
+    ).toBeInTheDocument();
+    expect(screen.getByText("0.0 / 100")).toBeInTheDocument();
+    expect(screen.queryByText("Audit failed")).not.toBeInTheDocument();
+  });
 });
