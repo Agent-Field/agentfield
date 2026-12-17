@@ -4,12 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
+
+// ErrAgentTagVCNotFound indicates that no tag VC record exists for the agent.
+var ErrAgentTagVCNotFound = errors.New("agent tag VC not found")
+
+// ErrNoActiveAgentTagVC indicates that no non-revoked tag VC exists for the agent.
+var ErrNoActiveAgentTagVC = errors.New("no active agent tag VC found")
 
 // TransactionalStorage methods (not fully implemented for local storage yet)
 func (ls *LocalStorage) BeginTransaction() (Transaction, error) {
@@ -1314,7 +1321,7 @@ func (ls *LocalStorage) GetAgentTagVC(ctx context.Context, agentID string) (*typ
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("agent tag VC not found for agent %s", agentID)
+			return nil, fmt.Errorf("%w for agent %s", ErrAgentTagVCNotFound, agentID)
 		}
 		return nil, fmt.Errorf("failed to get agent tag VC: %w", err)
 	}
@@ -1395,7 +1402,7 @@ func (ls *LocalStorage) RevokeAgentTagVC(ctx context.Context, agentID string) er
 		return fmt.Errorf("failed to get rows affected: %w", err)
 	}
 	if rows == 0 {
-		return fmt.Errorf("no active agent tag VC found for agent %s", agentID)
+		return fmt.Errorf("%w for agent %s", ErrNoActiveAgentTagVC, agentID)
 	}
 
 	return nil

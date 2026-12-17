@@ -246,6 +246,25 @@ func (s *nodeRESTStorageStub) RegisterAgent(ctx context.Context, agent *types.Ag
 	return nil
 }
 
+func (s *nodeRESTStorageStub) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var existing *types.AgentNode
+	if version != "" {
+		existing, _ = s.GetAgentVersion(ctx, id, version)
+	} else {
+		existing, _ = s.GetAgent(ctx, id)
+	}
+	updated, err := fn(existing)
+	if err != nil {
+		return err
+	}
+	if updated == nil {
+		return nil
+	}
+	return s.RegisterAgent(ctx, updated)
+}
+
 // Trigger stubs override the embedded nil StorageProvider interface so the
 // registration path's call to upsertCodeManagedTriggers + MarkOrphanedTriggers
 // doesn't deref nil. Tests in this file don't exercise trigger persistence
@@ -260,6 +279,9 @@ func (s *nodeRESTStorageStub) SetTriggerOverride(context.Context, string, bool, 
 	return nil
 }
 func (s *nodeRESTStorageStub) ConvertTriggerToUIManaged(context.Context, string) error {
+	return nil
+}
+func (s *nodeRESTStorageStub) RevokeAgentTagVC(context.Context, string) error {
 	return nil
 }
 

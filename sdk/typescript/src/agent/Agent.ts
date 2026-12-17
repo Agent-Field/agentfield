@@ -2221,22 +2221,31 @@ export class Agent {
   }
 
   private async waitForApproval(): Promise<void> {
-    const pollInterval = 5000; // 5 seconds
     const timeoutMs = 5 * 60 * 1000; // 5 minutes
     const deadline = Date.now() + timeoutMs;
+    let polls = 0;
 
     while (Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, pollInterval));
+      // Back off: 1s, then 2s, then every 5s.
+      await new Promise(resolve => setTimeout(resolve, polls === 0 ? 1_000 : polls === 1 ? 2_000 : 5_000));
+      polls++;
+      let node;
       try {
-        const node = await this.agentFieldClient.getNode(this.config.nodeId);
-        const status = node?.lifecycle_status;
-        if (status && status !== 'pending_approval') {
-          return;
-        }
-        console.log(`[AgentField] Node ${this.config.nodeId} still pending approval...`);
+        node = await this.agentFieldClient.getNode(this.config.nodeId);
       } catch (err) {
         console.warn('[AgentField] Polling for approval status failed:', err);
+        continue;
       }
+
+      // A rejected agent stops here; this is outside the try/catch so it propagates to the caller.
+      const status = node?.lifecycle_status;
+      if (status === 'offline') {
+        throw new Error(`[AgentField] Node ${this.config.nodeId} tag approval was rejected (lifecycle_status is offline)`);
+      }
+      if (status && status !== 'pending_approval') {
+        return;
+      }
+      console.log(`[AgentField] Node ${this.config.nodeId} still pending approval...`);
     }
 
     throw new Error(

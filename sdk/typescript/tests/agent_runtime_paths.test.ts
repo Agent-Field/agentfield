@@ -205,8 +205,86 @@ describe('Agent runtime paths', () => {
     vi.spyOn(AgentFieldClient.prototype, 'getNode').mockResolvedValue({ lifecycle_status: 'pending_approval' });
 
     const pending = expect((agent as unknown as AgentInternals).waitForApproval()).rejects.toThrow('approval timed out');
-    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    // Sleeps land on 1s, 3s, 8s, ... so the last one crosses the 5-minute deadline instead of landing on it:
+    // step past the deadline rather than one 5-minute jump, which would leave the final timer unfired.
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 5_000);
     await pending;
+  });
+
+  it('waitForApproval throws when the node goes offline and does not log approval', async () => {
+    vi.useFakeTimers();
+
+    const agent = createAgent();
+    const getNode = vi.spyOn(AgentFieldClient.prototype, 'getNode')
+      .mockResolvedValueOnce({ lifecycle_status: 'pending_approval' })
+      .mockResolvedValueOnce({ lifecycle_status: 'offline' });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const waiting = expect((agent as unknown as AgentInternals).waitForApproval()).rejects.toThrow(
+      '[AgentField] Node agent-test tag approval was rejected (lifecycle_status is offline)'
+    );
+    await vi.advanceTimersByTimeAsync(3_000);
+    await waiting;
+
+    expect(getNode).toHaveBeenCalledTimes(2);
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('tag approval granted'));
+  });
+
+  it('waitForApproval polls after 1s, then 2s, then every 5s', async () => {
+    vi.useFakeTimers();
+
+    const agent = createAgent();
+    const start = Date.now();
+    const callTimes: number[] = [];
+    const getNode = vi.spyOn(AgentFieldClient.prototype, 'getNode').mockImplementation(async () => {
+      callTimes.push(Date.now() - start);
+      return { lifecycle_status: 'pending_approval' };
+    });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const waiting = (agent as unknown as AgentInternals).waitForApproval();
+    void waiting.catch(() => {});
+
+    // 1st sleep is 1s: nothing polled before that, first poll at 1000ms.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(getNode).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getNode).toHaveBeenCalledTimes(1);
+
+    // 2nd sleep is 2s: still one poll at 2999ms, second poll at 3000ms.
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(getNode).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getNode).toHaveBeenCalledTimes(2);
+
+    // Every later sleep is 5s.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getNode).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getNode).toHaveBeenCalledTimes(4);
+
+    expect(callTimes).toEqual([1000, 3000, 8000, 13000]);
+  });
+
+  it('waitForApproval returns once the node becomes ready', async () => {
+    vi.useFakeTimers();
+
+    const agent = createAgent();
+    const getNode = vi.spyOn(AgentFieldClient.prototype, 'getNode')
+      .mockResolvedValueOnce({ lifecycle_status: 'pending_approval' })
+      .mockResolvedValueOnce({ lifecycle_status: 'ready' });
+
+    const waiting = (agent as unknown as AgentInternals).waitForApproval();
+    let settled = false;
+    void waiting.then(() => { settled = true; });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getNode).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(waiting).resolves.toBeUndefined();
+    expect(getNode).toHaveBeenCalledTimes(2);
   });
 
   it('handler() returns discovery payload for discover actions', async () => {

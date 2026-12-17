@@ -64,6 +64,19 @@ func (s *registerErrorStorageStub) RegisterAgent(ctx context.Context, agent *typ
 	return s.nodeRESTStorageStub.RegisterAgent(ctx, agent)
 }
 
+func (s *registerErrorStorageStub) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	return s.nodeRESTStorageStub.UpdateAgentLocked(ctx, id, version, func(existing *types.AgentNode) (*types.AgentNode, error) {
+		updated, err := fn(existing)
+		if err != nil || updated == nil {
+			return updated, err
+		}
+		if s.registerErr != nil {
+			return nil, s.registerErr
+		}
+		return updated, nil
+	})
+}
+
 type executionLogStoreStub struct {
 	*testExecutionStorage
 	storeErr     error
@@ -289,16 +302,16 @@ func TestUpdateLifecycleStatusHandler_ErrorPaths(t *testing.T) {
 		expectedBody       string
 	}{
 		{
-			name: "invalid json",
-			body: `{`,
+			name:               "invalid json",
+			body:               `{`,
 			expectedStatusCode: http.StatusBadRequest,
-			expectedBody: "Invalid JSON format",
+			expectedBody:       "Invalid JSON format",
 		},
 		{
-			name: "invalid lifecycle status",
-			body: `{"lifecycle_status":"unknown"}`,
+			name:               "invalid lifecycle status",
+			body:               `{"lifecycle_status":"unknown"}`,
 			expectedStatusCode: http.StatusBadRequest,
-			expectedBody: "Invalid lifecycle status",
+			expectedBody:       "Invalid lifecycle status",
 		},
 	}
 
@@ -823,17 +836,17 @@ func TestExecuteSkillHandler_AdditionalBranches(t *testing.T) {
 
 	t.Run("node availability errors", func(t *testing.T) {
 		tests := []struct {
-			name       string
-			agent      *types.AgentNode
+			name        string
+			agent       *types.AgentNode
 			getAgentErr error
-			wantCode   int
-			wantBody   string
+			wantCode    int
+			wantBody    string
 		}{
 			{
-				name:       "node not found",
+				name:        "node not found",
 				getAgentErr: errors.New("missing"),
-				wantCode:   http.StatusNotFound,
-				wantBody:   "node 'node-1' not found",
+				wantCode:    http.StatusNotFound,
+				wantBody:    "node 'node-1' not found",
 			},
 			{
 				name: "inactive node",
@@ -1005,12 +1018,12 @@ func TestExecutionHelpersAndStatusHandlers(t *testing.T) {
 	t.Run("render status with approval and handler branches", func(t *testing.T) {
 		baseStore := newTestExecutionStorage(nil)
 		require.NoError(t, baseStore.CreateExecutionRecord(context.Background(), &types.Execution{
-			ExecutionID: "exec-1",
-			RunID:       "run-1",
-			Status:      types.ExecutionStatusFailed,
+			ExecutionID:   "exec-1",
+			RunID:         "run-1",
+			Status:        types.ExecutionStatusFailed,
 			ResultPayload: json.RawMessage(`{"kind":"denied"}`),
-			ErrorMessage: pointerString("failed"),
-			StartedAt:    time.Now().UTC(),
+			ErrorMessage:  pointerString("failed"),
+			StartedAt:     time.Now().UTC(),
 		}))
 		approvalID := "approval-1"
 		approvalStatus := "pending"
