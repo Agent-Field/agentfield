@@ -13,6 +13,7 @@ import (
 	"io"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +26,11 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
+// DIDWebDocumentEnsurer ensures a did:web document exists for an agent node.
+type DIDWebDocumentEnsurer interface {
+	GetOrCreateDIDDocument(ctx context.Context, agentID string) (*types.DIDWebDocument, string, error)
+}
+
 // DIDService handles DID generation, management, and resolution.
 type DIDService struct {
 	// mu serializes allocation within this service instance. Other replicas
@@ -33,7 +39,17 @@ type DIDService struct {
 	config             *config.DIDConfig
 	keystore           *KeystoreService
 	registry           *DIDRegistry
+	didWebService      DIDWebDocumentEnsurer
 	agentfieldServerID string
+}
+
+// SetDIDWebService attaches a did:web service so startup backfill can also
+// ensure did:web documents exist for pre-existing nodes.
+func (s *DIDService) SetDIDWebService(svc DIDWebDocumentEnsurer) {
+	if s == nil {
+		return
+	}
+	s.didWebService = svc
 }
 
 // NewDIDService creates a new DID service instance.
@@ -1117,19 +1133,100 @@ func (s *DIDService) ListAllAgentDIDs() ([]string, error) {
 	return agentDIDs, nil
 }
 
-// BackfillExistingNodes registers existing nodes that don't have DIDs
+// EnsureAgentDID ensures that nodeID has a derived and stored DID.
+// It is idempotent: if the agent already has a DID in the registry, it returns
+// the existing identity without mutating storage. Otherwise it derives and
+// stores a DID using the supplied reasoners and skills.
+//
+// The common case (the identity already exists) is served by a lock-free
+// read, so callers that merely need an existing DID never queue behind an
+// allocation in progress. A quarantined identity is refused exactly as
+// RegisterAgent refuses it, never returned as healthy.
+func (s *DIDService) EnsureAgentDID(ctx context.Context, nodeID string, reasoners []types.ReasonerDefinition, skills []types.SkillDefinition) (*types.AgentDIDInfo, error) {
+	if s == nil || !s.config.Enabled {
+		return nil, fmt.Errorf("DID system is disabled")
+	}
+	if strings.TrimSpace(nodeID) == "" {
+		return nil, fmt.Errorf("agent node ID is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Lock-free fast path: an existing usable identity needs no allocation.
+	if existing, err := s.getExistingAgentDID(ctx, nodeID); err == nil && existing != nil && existing.DID != "" {
+		if reason := s.quarantinedIdentityReason(existing); reason != "" {
+			return nil, errors.New(quarantinedAgentError(nodeID, reason))
+		}
+		return existing, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Re-read under the lock: another caller may have issued the identity
+	// between the lock-free read and acquiring the lock.
+	existing, err := s.getExistingAgentDID(ctx, nodeID)
+	if err == nil && existing != nil && existing.DID != "" {
+		if reason := s.quarantinedIdentityReason(existing); reason != "" {
+			return nil, errors.New(quarantinedAgentError(nodeID, reason))
+		}
+		return existing, nil
+	}
+	if err != nil && err.Error() != fmt.Sprintf("agent not found: %s", nodeID) {
+		return nil, err
+	}
+
+	regCtx, cancel := context.WithTimeout(ctx, didRegistrationTimeout)
+	defer cancel()
+
+	req := &types.DIDRegistrationRequest{
+		AgentNodeID: nodeID,
+		Reasoners:   reasoners,
+		Skills:      skills,
+	}
+	resp, err := retryDIDAllocation(regCtx, func() (*types.DIDRegistrationResponse, error) {
+		return s.registerAgentOnce(regCtx, req)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || !resp.Success {
+		errMsg := "unknown error"
+		if resp != nil && resp.Error != "" {
+			errMsg = resp.Error
+		}
+		return nil, fmt.Errorf("failed to ensure DID for node %s: %s", nodeID, errMsg)
+	}
+
+	return s.getExistingAgentDID(ctx, nodeID)
+}
+
+// BackfillExistingNodes registers existing nodes that don't have DIDs and
+// ensures did:web documents exist when a DIDWebService is attached.
 func (s *DIDService) BackfillExistingNodes(ctx context.Context, storageProvider storage.StorageProvider) error {
 	if !s.config.Enabled {
 		logger.Logger.Debug().Msg("🔍 DID system disabled, skipping backfill")
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	logger.Logger.Debug().Msg("🔍 Starting DID backfill for existing nodes...")
+
+	// Every failure before a node is processed is logged here exactly once:
+	// the caller (server startup) discards the returned error so that it is
+	// not logged a second time.
+	fail := func(err error) error {
+		logger.Logger.Warn().Err(err).Msg("DID backfill did not run")
+		return err
+	}
 
 	// Get all registered nodes
 	nodes, err := storageProvider.ListAgents(ctx, types.AgentFilters{})
 	if err != nil {
-		return fmt.Errorf("failed to list agents: %w", err)
+		return fail(fmt.Errorf("failed to list agents: %w", err))
 	}
 
 	if len(nodes) == 0 {
@@ -1139,50 +1236,82 @@ func (s *DIDService) BackfillExistingNodes(ctx context.Context, storageProvider 
 
 	// Validate af server registry exists
 	if err := s.validateAgentFieldServerRegistry(); err != nil {
-		return fmt.Errorf("af server registry validation failed: %w", err)
+		return fail(fmt.Errorf("af server registry validation failed: %w", err))
 	}
 
 	// Get af server ID dynamically
 	agentfieldServerID, err := s.getAgentFieldServerID()
 	if err != nil {
-		return fmt.Errorf("failed to get af server ID: %w", err)
+		return fail(fmt.Errorf("failed to get af server ID: %w", err))
 	}
 
 	// Get current DID registry using dynamic ID
 	registry, err := s.GetRegistry(agentfieldServerID)
 	if err != nil {
-		return fmt.Errorf("failed to get DID registry: %w", err)
+		return fail(fmt.Errorf("failed to get DID registry: %w", err))
 	}
 
 	backfillCount := 0
 	skippedCount := 0
+	errorCount := 0
 
 	for _, node := range nodes {
-		// Check if node already has DID
+		hadDID := false
 		if registry != nil {
 			if _, exists := registry.AgentNodes[node.ID]; exists {
-				logger.Logger.Debug().Msgf("🔍 Node %s already has DID, skipping", node.ID)
-				skippedCount++
-				continue // Already has DID
+				hadDID = true
 			}
 		}
 
-		// Register node with DID system
-		didReq := &types.DIDRegistrationRequest{
-			AgentNodeID: node.ID,
-			Reasoners:   node.Reasoners,
-			Skills:      node.Skills,
+		// A node that already has a DID needs nothing from EnsureAgentDID unless
+		// a did:web service is attached, in which case the identity is still
+		// read so its document can be ensured below.
+		if hadDID && s.didWebService == nil {
+			skippedCount++
+			continue
 		}
 
-		didResponse, err := s.RegisterAgent(didReq)
+		agentDIDInfo, err := s.EnsureAgentDID(ctx, node.ID, node.Reasoners, node.Skills)
 		if err != nil {
-			logger.Logger.Warn().Err(err).Msgf("⚠️ Failed to backfill DID for node %s", node.ID)
-		} else if !didResponse.Success {
-			logger.Logger.Warn().Msgf("⚠️ DID backfill unsuccessful for node %s: %s", node.ID, didResponse.Error)
-		} else {
-			logger.Logger.Debug().Msgf("✅ Backfilled DID for node %s: %s", node.ID, didResponse.IdentityPackage.AgentDID.DID)
-			backfillCount++
+			errorCount++
+			// The only place a per-node backfill failure is logged; the
+			// summary below is the only other, so each failure is logged once.
+			logger.Logger.Warn().
+				Err(err).
+				Str("node_id", node.ID).
+				Msg("Failed to backfill DID for existing node")
+			continue
 		}
+
+		if hadDID {
+			skippedCount++
+		} else {
+			backfillCount++
+			logger.Logger.Debug().
+				Str("node_id", node.ID).
+				Str("agent_did", agentDIDInfo.DID).
+				Msg("Backfilled DID for existing node")
+		}
+
+		if s.didWebService != nil {
+			if _, _, webErr := s.didWebService.GetOrCreateDIDDocument(ctx, node.ID); webErr != nil {
+				errorCount++
+				logger.Logger.Warn().
+					Err(webErr).
+					Str("node_id", node.ID).
+					Msg("Failed to backfill did:web document for existing node")
+			}
+		}
+	}
+
+	if errorCount > 0 {
+		logger.Logger.Warn().
+			Int("total_nodes", len(nodes)).
+			Int("backfilled", backfillCount).
+			Int("skipped", skippedCount).
+			Int("errors", errorCount).
+			Msg("DID backfill completed with errors")
+		return fmt.Errorf("DID backfill completed with %d error(s) out of %d node(s)", errorCount, len(nodes))
 	}
 
 	logger.Logger.Debug().Msgf("🎉 DID backfill completed: %d nodes processed, %d new DIDs created, %d nodes already had DIDs",

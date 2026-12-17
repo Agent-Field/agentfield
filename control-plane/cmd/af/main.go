@@ -71,6 +71,19 @@ func loadServerConfig(cmd *cobra.Command) (*config.Config, error) {
 	// config has been read.
 	cli.ApplyConfiguredLogLevel(cmd, cfg.Logging.Level)
 	cli.ApplyServerHostFlag(cmd, cfg)
+	// Disable execution VC generation if flag is set
+	if noVC, err := cmd.Flags().GetBool("no-vc-execution"); err == nil && noVC {
+		cfg.Features.DID.VCRequirements.RequireVCForExecution = false
+		cfg.Features.DID.VCRequirements.PersistExecutionVC = false
+		logger.Logger.Warn().Msg("Execution VC generation disabled via --no-vc-execution flag")
+	} else if flag := cmd.Flags().Lookup("vc-execution"); flag != nil && flag.Changed {
+		if vcOn, err := cmd.Flags().GetBool("vc-execution"); err == nil && vcOn {
+			cfg.Features.DID.Enabled = true
+			cfg.Features.DID.VCRequirements.RequireVCForExecution = true
+			cfg.Features.DID.VCRequirements.PersistExecutionVC = true
+			config.ApplyDIDDefaults(cfg)
+		}
+	}
 	return cfg, nil
 }
 
@@ -167,13 +180,6 @@ func runServer(cmd *cobra.Command, args []string) {
 	if uiDev {
 		cfg.UI.Mode = "dev"
 		cfg.UI.Enabled = true
-	}
-
-	// Disable execution VC generation if flag is set
-	if noVC, err := cmd.Flags().GetBool("no-vc-execution"); err == nil && noVC {
-		cfg.Features.DID.VCRequirements.RequireVCForExecution = false
-		cfg.Features.DID.VCRequirements.PersistExecutionVC = false
-		logger.Logger.Warn().Msg("Execution VC generation disabled via --no-vc-execution flag")
 	}
 
 	// Build UI if in embedded mode and not in ui-dev mode and UI is not already embedded
@@ -294,6 +300,7 @@ func loadConfig(configFile string) (*config.Config, error) {
 	// This is needed because Viper's AutomaticEnv only works for keys that exist in config
 	_ = viper.BindEnv("api.auth.api_key", "AGENTFIELD_API_KEY")
 	_ = viper.BindEnv("api.auth.api_key", "AGENTFIELD_API_AUTH_API_KEY")
+	config.BindDIDEnvVars(viper.GetViper())
 	_ = viper.BindEnv("observability.webhook.url", "AGENTFIELD_OBSERVABILITY_WEBHOOK_URL")
 	_ = viper.BindEnv("observability.webhook.secret", "AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET")
 	_ = viper.BindEnv("observability.webhook.enabled", "AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED")
@@ -346,6 +353,7 @@ func loadConfig(configFile string) (*config.Config, error) {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 	config.MarkExecutionCleanupEnabledIfSet(viper.GetViper(), &cfg)
+	config.MarkDIDConfigIfSet(viper.GetViper(), &cfg)
 
 	config.ApplyDefaults(&cfg)
 	config.ApplyEnvOverrides(&cfg)
@@ -401,31 +409,6 @@ func loadConfig(configFile string) (*config.Config, error) {
 		}
 		if cfg.UI.DistPath == "" {
 			cfg.UI.DistPath = filepath.Join("web", "client", "dist")
-		}
-	}
-
-	// Ensure VC generation/persistence defaults remain enabled unless explicitly disabled
-	if cfg.Features.DID.Enabled {
-		if !viper.IsSet("features.did.vc_requirements.require_vc_registration") {
-			cfg.Features.DID.VCRequirements.RequireVCForRegistration = true
-		}
-		if !viper.IsSet("features.did.vc_requirements.require_vc_execution") {
-			cfg.Features.DID.VCRequirements.RequireVCForExecution = true
-		}
-		if !viper.IsSet("features.did.vc_requirements.require_vc_cross_agent") {
-			cfg.Features.DID.VCRequirements.RequireVCForCrossAgent = true
-		}
-		if !viper.IsSet("features.did.vc_requirements.store_input_output") {
-			cfg.Features.DID.VCRequirements.StoreInputOutput = false
-		}
-		if !viper.IsSet("features.did.vc_requirements.hash_sensitive_data") {
-			cfg.Features.DID.VCRequirements.HashSensitiveData = true
-		}
-		if !viper.IsSet("features.did.vc_requirements.persist_execution_vc") {
-			cfg.Features.DID.VCRequirements.PersistExecutionVC = true
-		}
-		if cfg.Features.DID.VCRequirements.StorageMode == "" {
-			cfg.Features.DID.VCRequirements.StorageMode = "inline"
 		}
 	}
 

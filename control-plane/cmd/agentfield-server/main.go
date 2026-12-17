@@ -186,6 +186,7 @@ func runServer(cmd *cobra.Command, args []string) {
 				cfg.Features.DID.Enabled = true
 				cfg.Features.DID.VCRequirements.RequireVCForExecution = true
 				cfg.Features.DID.VCRequirements.PersistExecutionVC = true
+				config.ApplyDIDDefaults(cfg)
 				fmt.Println("✅ Execution VC generation enabled via --vc-execution flag")
 			}
 		}
@@ -302,13 +303,7 @@ func loadConfig(configFile string) (*config.Config, error) {
 	// This is needed because Viper's AutomaticEnv only works for keys that exist in config
 	_ = viper.BindEnv("api.auth.api_key", "AGENTFIELD_API_KEY")
 	_ = viper.BindEnv("api.auth.api_key", "AGENTFIELD_API_AUTH_API_KEY")
-	// AutomaticEnv makes viper.IsSet("features.did.enabled") return true once
-	// AGENTFIELD_FEATURES_DID_ENABLED is set, but Unmarshal won't actually
-	// populate the struct field unless the key is bound. Without this, setting
-	// the env var quietly leaves DID at its zero value (false) and skips the
-	// "default to true" branch below — i.e. the env var would silently turn DID
-	// off instead of on.
-	_ = viper.BindEnv("features.did.enabled", "AGENTFIELD_FEATURES_DID_ENABLED")
+	config.BindDIDEnvVars(viper.GetViper())
 	_ = viper.BindEnv("observability.webhook.url", "AGENTFIELD_OBSERVABILITY_WEBHOOK_URL")
 	_ = viper.BindEnv("observability.webhook.secret", "AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET")
 	_ = viper.BindEnv("observability.webhook.enabled", "AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED")
@@ -350,6 +345,7 @@ func loadConfig(configFile string) (*config.Config, error) {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 	config.MarkExecutionCleanupEnabledIfSet(viper.GetViper(), &cfg)
+	config.MarkDIDConfigIfSet(viper.GetViper(), &cfg)
 
 	config.ApplyDefaults(&cfg)
 
@@ -376,62 +372,6 @@ func loadConfig(configFile string) (*config.Config, error) {
 	}
 	if cfg.UI.Mode == "" {
 		cfg.UI.Mode = "embedded" // Default UI mode
-	}
-	// Enable DID by default - only disable if explicitly configured
-	if !viper.IsSet("features.did.enabled") {
-		cfg.Features.DID.Enabled = true // DEFAULT TO TRUE
-	}
-	// Apply DID sub-config defaults if DID is enabled
-	if cfg.Features.DID.Enabled {
-		if cfg.Features.DID.Method == "" {
-			cfg.Features.DID.Method = "did:key"
-		}
-		if cfg.Features.DID.KeyAlgorithm == "" {
-			cfg.Features.DID.KeyAlgorithm = "Ed25519"
-		}
-		if cfg.Features.DID.DerivationMethod == "" {
-			cfg.Features.DID.DerivationMethod = "BIP32"
-		}
-		if cfg.Features.DID.KeyRotationDays == 0 {
-			cfg.Features.DID.KeyRotationDays = 90
-		}
-		if cfg.Features.DID.Keystore.Type == "" {
-			cfg.Features.DID.Keystore.Type = "local"
-		}
-		if cfg.Features.DID.Keystore.Path == "" {
-			cfg.Features.DID.Keystore.Path = "./data/keys"
-		}
-		if cfg.Features.DID.Keystore.Encryption == "" {
-			cfg.Features.DID.Keystore.Encryption = "AES-256-GCM"
-		}
-		if !viper.IsSet("features.did.keystore.backup_enabled") {
-			cfg.Features.DID.Keystore.BackupEnabled = true
-		}
-		if cfg.Features.DID.Keystore.BackupInterval == "" {
-			cfg.Features.DID.Keystore.BackupInterval = "24h"
-		}
-		// Apply VC requirements defaults
-		if !viper.IsSet("features.did.vc_requirements.require_vc_registration") {
-			cfg.Features.DID.VCRequirements.RequireVCForRegistration = true
-		}
-		if !viper.IsSet("features.did.vc_requirements.require_vc_execution") {
-			cfg.Features.DID.VCRequirements.RequireVCForExecution = true
-		}
-		if !viper.IsSet("features.did.vc_requirements.require_vc_cross_agent") {
-			cfg.Features.DID.VCRequirements.RequireVCForCrossAgent = true
-		}
-		if !viper.IsSet("features.did.vc_requirements.store_input_output") {
-			cfg.Features.DID.VCRequirements.StoreInputOutput = false
-		}
-		if !viper.IsSet("features.did.vc_requirements.hash_sensitive_data") {
-			cfg.Features.DID.VCRequirements.HashSensitiveData = true
-		}
-		if !viper.IsSet("features.did.vc_requirements.persist_execution_vc") {
-			cfg.Features.DID.VCRequirements.PersistExecutionVC = true
-		}
-		if cfg.Features.DID.VCRequirements.StorageMode == "" {
-			cfg.Features.DID.VCRequirements.StorageMode = "inline"
-		}
 	}
 	if cfg.UI.Enabled && cfg.UI.DevPort == 0 {
 		cfg.UI.DevPort = 5173 // Default Vite dev port

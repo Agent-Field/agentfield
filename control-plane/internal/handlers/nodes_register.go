@@ -711,18 +711,16 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 
 		// Enhanced DID registration integration
 		// The enhanced DID service handles all scenarios automatically (new, re-registration, partial updates)
+		var agentDID string
 		if didService != nil {
-			// Create DID registration request from node data
 			didReq := &types.DIDRegistrationRequest{
 				AgentNodeID: newNode.ID,
 				Reasoners:   newNode.Reasoners,
 				Skills:      newNode.Skills,
 			}
 
-			// Enhanced DID service handles differential analysis and routing automatically
 			didResponse, err := didService.RegisterAgent(didReq)
 			if err != nil {
-				// DID registration failure is now a critical error
 				logger.Logger.Error().Err(err).Msgf("❌ DID registration failed for node %s", newNode.ID)
 				c.JSON(http.StatusInternalServerError, gin.H{
 					"success": false,
@@ -732,22 +730,25 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 				return
 			}
 
-			if !didResponse.Success {
-				// DID registration unsuccessful is now a critical error
-				logger.Logger.Error().Msgf("❌ DID registration unsuccessful for node %s: %s", newNode.ID, didResponse.Error)
+			if didResponse == nil || !didResponse.Success {
+				errMsg := "unknown error"
+				if didResponse != nil && didResponse.Error != "" {
+					errMsg = didResponse.Error
+				}
+				logger.Logger.Error().Msgf("❌ DID registration unsuccessful for node %s: %s", newNode.ID, errMsg)
 				c.JSON(http.StatusInternalServerError, gin.H{
 					"success": false,
 					"error":   "DID registration unsuccessful",
-					"details": fmt.Sprintf("DID registration failed for node %s: %s", newNode.ID, didResponse.Error),
+					"details": fmt.Sprintf("DID registration failed for node %s: %s", newNode.ID, errMsg),
 				})
 				return
 			}
 
-			// Log appropriate message based on registration type
+			agentDID = didResponse.IdentityPackage.AgentDID.DID
 			if isReRegistration {
 				logger.Logger.Debug().Msgf("✅ Node %s re-registered with DID service: %s", newNode.ID, didResponse.Message)
 			} else {
-				logger.Logger.Debug().Msgf("✅ Node %s registered with DID: %s", newNode.ID, didResponse.IdentityPackage.AgentDID.DID)
+				logger.Logger.Debug().Msgf("✅ Node %s registered with DID: %s", newNode.ID, agentDID)
 			}
 		}
 
@@ -785,6 +786,10 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			"success": true,
 			"message": "Node registered successfully",
 			"node_id": newNode.ID,
+		}
+
+		if agentDID != "" {
+			responsePayload["agent_did"] = agentDID
 		}
 
 		if newNode.BaseURL != "" {
@@ -1060,6 +1065,45 @@ func RegisterServerlessAgentHandler(storageProvider storage.StorageProvider, uiS
 			}
 		}
 
+		// Register with DID service BEFORE persisting the node row, so a DID
+		// failure returns an error and never leaves a DID-less serverless node.
+		var agentDID string
+		if didService != nil {
+			didReq := &types.DIDRegistrationRequest{
+				AgentNodeID: newNode.ID,
+				Reasoners:   newNode.Reasoners,
+				Skills:      newNode.Skills,
+			}
+
+			didResponse, err := didService.RegisterAgent(didReq)
+			if err != nil {
+				logger.Logger.Error().Err(err).Msgf("❌ DID registration failed for serverless agent %s", newNode.ID)
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"success": false,
+					"error":   "DID registration failed",
+					"details": fmt.Sprintf("Failed to register serverless agent %s with DID system: %v", newNode.ID, err),
+				})
+				return
+			}
+
+			if didResponse == nil || !didResponse.Success {
+				errMsg := "unknown error"
+				if didResponse != nil && didResponse.Error != "" {
+					errMsg = didResponse.Error
+				}
+				logger.Logger.Error().Msgf("❌ DID registration unsuccessful for serverless agent %s: %s", newNode.ID, errMsg)
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"success": false,
+					"error":   "DID registration unsuccessful",
+					"details": fmt.Sprintf("DID registration failed for serverless agent %s: %s", newNode.ID, errMsg),
+				})
+				return
+			}
+
+			agentDID = didResponse.IdentityPackage.AgentDID.DID
+			logger.Logger.Info().Msgf("✅ Serverless agent %s registered with DID: %s", newNode.ID, agentDID)
+		}
+
 		// Register the node
 		if err := storageProvider.RegisterAgent(ctx, &newNode); err != nil {
 			logger.Logger.Error().Err(err).Msg("❌ Failed to register serverless agent")
@@ -1073,23 +1117,6 @@ func RegisterServerlessAgentHandler(storageProvider storage.StorageProvider, uiS
 		InvalidateDiscoveryCache()
 
 		logger.Logger.Info().Msgf("✅ Successfully registered serverless agent: %s", newNode.ID)
-
-		// Register with DID service if available
-		if didService != nil {
-			didReq := &types.DIDRegistrationRequest{
-				AgentNodeID: newNode.ID,
-				Reasoners:   newNode.Reasoners,
-				Skills:      newNode.Skills,
-			}
-
-			didResponse, err := didService.RegisterAgent(didReq)
-			if err != nil {
-				logger.Logger.Error().Err(err).Msgf("❌ DID registration failed for serverless agent %s", newNode.ID)
-				// Don't fail the registration, just log the error
-			} else if didResponse.Success {
-				logger.Logger.Info().Msgf("✅ Serverless agent %s registered with DID service", newNode.ID)
-			}
-		}
 
 		// Create DID:web document so the DID auth middleware can verify this agent.
 		// This is non-fatal — DID:key registration above is the critical path.
@@ -1106,17 +1133,23 @@ func RegisterServerlessAgentHandler(storageProvider storage.StorageProvider, uiS
 			presenceManager.Touch(newNode.ID, newNode.Version, time.Now().UTC())
 		}
 
-		c.JSON(http.StatusCreated, gin.H{
+		nodePayload := gin.H{
+			"id":              newNode.ID,
+			"version":         newNode.Version,
+			"deployment_type": newNode.DeploymentType,
+			"invocation_url":  newNode.InvocationURL,
+			"reasoners_count": len(newNode.Reasoners),
+			"skills_count":    len(newNode.Skills),
+		}
+		responsePayload := gin.H{
 			"success": true,
 			"message": "Serverless agent registered successfully",
-			"node": gin.H{
-				"id":              newNode.ID,
-				"version":         newNode.Version,
-				"deployment_type": newNode.DeploymentType,
-				"invocation_url":  newNode.InvocationURL,
-				"reasoners_count": len(newNode.Reasoners),
-				"skills_count":    len(newNode.Skills),
-			},
-		})
+			"node":    nodePayload,
+		}
+		if agentDID != "" {
+			nodePayload["agent_did"] = agentDID
+			responsePayload["agent_did"] = agentDID
+		}
+		c.JSON(http.StatusCreated, responsePayload)
 	}
 }
