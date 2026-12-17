@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -178,6 +179,122 @@ func TestWaitForApproval_CompletesAfterPollAndLogsPollingErrors(t *testing.T) {
 
 	require.NoError(t, a.waitForApproval(context.Background()))
 	assert.GreaterOrEqual(t, polls, 2)
+}
+
+func TestWaitForApproval_DetectsOfflineRejection(t *testing.T) {
+	origDelays := approvalPollDelays
+	approvalPollDelays = []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond}
+	t.Cleanup(func() { approvalPollDelays = origDelays })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/nodes/node-1":
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":               "node-1",
+				"lifecycle_status": "offline",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	a, err := New(Config{
+		NodeID:        "node-1",
+		Version:       "1.0.0",
+		AgentFieldURL: server.URL,
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	require.NoError(t, err)
+
+	var waitErr error
+	stdout, _, _ := captureOutput(t, func() error {
+		waitErr = a.waitForApproval(context.Background())
+		return nil
+	})
+	require.Error(t, waitErr)
+	assert.Equal(t, "tag approval was rejected (lifecycle_status is offline)", waitErr.Error())
+	assert.NotContains(t, stdout, "node.approval.wait.complete")
+	assert.NotContains(t, stdout, "tag approval granted")
+}
+
+func TestWaitForApproval_PendingThenReadyUsesBackoffAndHonorsCancel(t *testing.T) {
+	assert.Equal(t, []time.Duration{
+		1 * time.Second,
+		2 * time.Second,
+		5 * time.Second,
+	}, approvalPollDelays)
+
+	origDelays := approvalPollDelays
+	approvalPollDelays = []time.Duration{
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		100 * time.Millisecond,
+	}
+	t.Cleanup(func() { approvalPollDelays = origDelays })
+
+	var (
+		mu        sync.Mutex
+		pollTimes []time.Time
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/nodes/node-1" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		pollTimes = append(pollTimes, time.Now())
+		n := len(pollTimes)
+		mu.Unlock()
+
+		status := "pending_approval"
+		if n >= 4 {
+			status = "ready"
+		}
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":               "node-1",
+			"lifecycle_status": status,
+		})
+	}))
+	defer server.Close()
+
+	a, err := New(Config{
+		NodeID:        "node-1",
+		Version:       "1.0.0",
+		AgentFieldURL: server.URL,
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	require.NoError(t, err)
+
+	start := time.Now()
+	require.NoError(t, a.waitForApproval(context.Background()))
+
+	mu.Lock()
+	times := append([]time.Time(nil), pollTimes...)
+	mu.Unlock()
+
+	require.Len(t, times, 4, "expected 3 pending_approval polls followed by 1 ready poll")
+	gap0 := times[0].Sub(start)
+	gap1 := times[1].Sub(times[0])
+	gap2 := times[2].Sub(times[1])
+	gap3 := times[3].Sub(times[2])
+	assert.GreaterOrEqual(t, gap0, 15*time.Millisecond)
+	assert.GreaterOrEqual(t, gap1, 30*time.Millisecond)
+	assert.GreaterOrEqual(t, gap2, 80*time.Millisecond)
+	assert.GreaterOrEqual(t, gap3, 80*time.Millisecond)
+	assert.Greater(t, gap2, gap1, "third poll delay (5x) must exceed second poll delay (2x)")
+
+	// Cancellation mid-wait returns the context error promptly.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		cancel()
+	}()
+	cancelErr := a.waitForApproval(ctx)
+	require.Error(t, cancelErr)
+	assert.ErrorIs(t, cancelErr, context.Canceled)
 }
 
 func TestShutdown_HandlesNilClientAndNilServer(t *testing.T) {

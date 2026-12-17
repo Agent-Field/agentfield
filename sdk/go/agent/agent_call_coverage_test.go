@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -706,4 +707,339 @@ func TestSubmit_ConnectionRefusedBeyondWindow(t *testing.T) {
 	assert.Contains(t, err.Error(), "control plane unreachable")
 	assert.Greater(t, attempts.Load(), int32(1), "connection-refused submit must be retried within the window")
 	assert.Less(t, time.Since(start), 20*time.Second, "must fail promptly once the window is exceeded")
+}
+
+// --- Waiting child cascade & status_reason ----------------------------------
+
+type recordedAwaiterNotify struct {
+	Path          string
+	Authorization string
+	APIKey        string
+	Status        string
+	Reason        string
+}
+
+func TestCall_AwaitsWaitingChildAndCascadesAwaiterStatus(t *testing.T) {
+	var (
+		polls    atomic.Int32
+		mu       sync.Mutex
+		notifies []recordedAwaiterNotify
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/execute/async/"):
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"execution_id": "exec-child", "run_id": "run-1", "status": "queued",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/executions/exec-child":
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "queued"})
+			case 2, 3:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":        "waiting",
+					"status_reason": "waiting_for_agent_approval",
+				})
+			case 4:
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "running"})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "succeeded",
+					"result": map[string]any{"answer": 42},
+				})
+			}
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/awaiter-status"):
+			var body struct {
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			notifies = append(notifies, recordedAwaiterNotify{
+				Path:          r.URL.Path,
+				Authorization: r.Header.Get("Authorization"),
+				APIKey:        r.Header.Get("X-API-Key"),
+				Status:        body.Status,
+				Reason:        body.Reason,
+			})
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": body.Status, "applied": true})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/logs"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	a, err := New(Config{
+		NodeID:        "node-1",
+		Version:       "1.0.0",
+		AgentFieldURL: server.URL,
+		Token:         "tok-123",
+		APIKey:        "key-456",
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	require.NoError(t, err)
+
+	parentCtx := contextWithExecution(context.Background(), ExecutionContext{
+		ExecutionID: "exec-parent",
+		RunID:       "run-1",
+	})
+
+	var result map[string]any
+	stdout, _, err := captureOutput(t, func() error {
+		var callErr error
+		result, callErr = a.Call(parentCtx, "target.worker", map[string]any{"x": 1})
+		return callErr
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, float64(42), result["answer"])
+
+	mu.Lock()
+	got := append([]recordedAwaiterNotify(nil), notifies...)
+	mu.Unlock()
+
+	require.Len(t, got, 2, "expected exactly one waiting and one running notify")
+	assert.Equal(t, "/api/v1/agents/node-1/executions/exec-parent/awaiter-status", got[0].Path)
+	assert.Equal(t, "waiting", got[0].Status)
+	assert.Equal(t, "awaiting child exec-child", got[0].Reason)
+	assert.Equal(t, "Bearer tok-123", got[0].Authorization)
+	assert.Equal(t, "key-456", got[0].APIKey)
+
+	assert.Equal(t, "/api/v1/agents/node-1/executions/exec-parent/awaiter-status", got[1].Path)
+	assert.Equal(t, "running", got[1].Status)
+	assert.Equal(t, "awaiting child exec-child", got[1].Reason)
+	assert.Equal(t, "Bearer tok-123", got[1].Authorization)
+	assert.Equal(t, "key-456", got[1].APIKey)
+
+	var waitingLogs int
+	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry ExecutionLogEntry
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue
+		}
+		if entry.EventType == "call.outbound.waiting" {
+			waitingLogs++
+			assert.Equal(t, "waiting_for_agent_approval", entry.Attributes["status_reason"])
+		}
+	}
+	assert.Equal(t, 1, waitingLogs, "entering waiting must be logged once with the reason")
+}
+
+func TestCall_WaitingChildTransitionsDirectlyToTerminalNotifiesRunning(t *testing.T) {
+	var (
+		polls    atomic.Int32
+		mu       sync.Mutex
+		statuses []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/execute/async/"):
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"execution_id": "exec-child", "run_id": "run-1", "status": "queued",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/executions/exec-child":
+			if polls.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":        "waiting",
+					"status_reason": "waiting_for_agent_approval",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "succeeded",
+				"result": map[string]any{"done": true},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/awaiter-status"):
+			var body struct {
+				Status string `json:"status"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			statuses = append(statuses, body.Status)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/logs"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	a := newCallTestAgent(t, server.URL)
+	parentCtx := contextWithExecution(context.Background(), ExecutionContext{
+		ExecutionID: "exec-parent",
+		RunID:       "run-1",
+	})
+	res, err := a.Call(parentCtx, "target.worker", map[string]any{})
+	require.NoError(t, err)
+	assert.Equal(t, true, res["done"])
+
+	mu.Lock()
+	got := append([]string(nil), statuses...)
+	mu.Unlock()
+	assert.Equal(t, []string{"waiting", "running"}, got)
+}
+
+func TestCall_WaitingChildNoParentNoNotify(t *testing.T) {
+	var (
+		polls    atomic.Int32
+		notifies atomic.Int32
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/execute/async/"):
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"execution_id": "exec-child", "run_id": "run-1", "status": "queued",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/executions/exec-child":
+			if polls.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":        "waiting",
+					"status_reason": "waiting_for_agent_approval",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "succeeded",
+				"result": map[string]any{"ok": true},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/awaiter-status"):
+			notifies.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	a := newCallTestAgent(t, server.URL)
+	res, err := a.Call(context.Background(), "target.worker", map[string]any{})
+	require.NoError(t, err)
+	assert.Equal(t, true, res["ok"])
+	assert.Equal(t, int32(0), notifies.Load(), "must not notify awaiter-status without a parent execution")
+}
+
+func TestCall_WaitingChildNotifyErrorIgnored(t *testing.T) {
+	var (
+		polls    atomic.Int32
+		notifies atomic.Int32
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/execute/async/"):
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"execution_id": "exec-child", "run_id": "run-1", "status": "queued",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/executions/exec-child":
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":        "waiting",
+					"status_reason": "waiting_for_agent_approval",
+				})
+			case 2:
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "running"})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "succeeded",
+					"result": map[string]any{"ok": true},
+				})
+			}
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/awaiter-status"):
+			notifies.Add(1)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/logs"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	a := newCallTestAgent(t, server.URL)
+	parentCtx := contextWithExecution(context.Background(), ExecutionContext{
+		ExecutionID: "exec-parent",
+		RunID:       "run-1",
+	})
+	res, err := a.Call(parentCtx, "target.worker", map[string]any{})
+	require.NoError(t, err, "a 500 from awaiter-status must never fail the call")
+	assert.Equal(t, true, res["ok"])
+	assert.Equal(t, int32(2), notifies.Load(), "both waiting and running notifies must be attempted")
+}
+
+func TestCall_TimeoutWhileWaitingIncludesReason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/execute/async/"):
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"execution_id": "exec-child", "run_id": "run-1", "status": "queued",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/executions/exec-child":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":        "waiting",
+				"status_reason": "waiting_for_agent_approval",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	a := newCallTestAgent(t, server.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 450*time.Millisecond)
+	defer cancel()
+
+	res, err := a.Call(ctx, "target.worker", map[string]any{})
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, err.Error(), "waiting_for_agent_approval")
+}
+
+func TestCall_FailureIncludesLastStatusReason(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/execute/async/"):
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"execution_id": "exec-child", "run_id": "run-1", "status": "queued",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/executions/exec-child":
+			if polls.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":        "waiting",
+					"status_reason": "waiting_for_agent_approval",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "failed",
+				"error":  "target agent was rejected",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	a := newCallTestAgent(t, server.URL)
+	res, err := a.Call(context.Background(), "target.worker", map[string]any{})
+	require.Error(t, err)
+	assert.Nil(t, res)
+	assert.Contains(t, err.Error(), "target agent was rejected")
+	assert.Contains(t, err.Error(), "(waiting_for_agent_approval)")
 }

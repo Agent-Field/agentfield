@@ -20,6 +20,14 @@ import (
 
 var postCancelSettlementTimeout = 5 * time.Second
 
+// approvalPollDelays defines the wait before each tag-approval status poll;
+// the final entry repeats for all subsequent polls.
+var approvalPollDelays = []time.Duration{
+	1 * time.Second,
+	2 * time.Second,
+	5 * time.Second,
+}
+
 // Initialize registers the agent with the AgentField control plane without starting a listener.
 func (a *Agent) Initialize(ctx context.Context) error {
 	a.initMu.Lock()
@@ -232,47 +240,71 @@ func (a *Agent) waitForApproval(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, approvalTimeout)
 	defer cancel()
 
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	delays := approvalPollDelays
+	delayFor := func(attempt int) time.Duration {
+		if attempt < len(delays) {
+			return delays[attempt]
+		}
+		return delays[len(delays)-1]
+	}
 
 	a.logExecutionInfo(ctx, "node.approval.wait.start", "waiting for tag approval", map[string]any{
 		"node_id": a.cfg.NodeID,
 	})
 
-	for {
+	timer := time.NewTimer(delayFor(0))
+	defer timer.Stop()
+
+	for attempt := 0; ; {
+		if ctx.Err() != nil {
+			return a.handleApprovalWaitDone(ctx, approvalTimeout)
+		}
 		select {
 		case <-ctx.Done():
-			if ctx.Err() == context.DeadlineExceeded {
-				a.logExecutionWarn(ctx, "node.approval.wait.timeout", "tag approval timed out", map[string]any{
-					"node_id": a.cfg.NodeID,
-				})
-				return fmt.Errorf("tag approval timed out after %s", approvalTimeout)
-			}
-			a.logExecutionWarn(ctx, "node.approval.wait.cancelled", "tag approval wait cancelled", map[string]any{
-				"node_id": a.cfg.NodeID,
-				"error":   ctx.Err().Error(),
-			})
-			return ctx.Err()
-		case <-ticker.C:
+			return a.handleApprovalWaitDone(ctx, approvalTimeout)
+		case <-timer.C:
 			node, err := a.client.GetNode(ctx, a.cfg.NodeID)
 			if err != nil {
 				a.logger.Printf("polling for approval status failed: %v", err)
-				continue
-			}
-			status, _ := node["lifecycle_status"].(string)
-			if status != "" && status != "pending_approval" {
-				a.logExecutionInfo(ctx, "node.approval.wait.complete", "tag approval granted", map[string]any{
+			} else {
+				status, _ := node["lifecycle_status"].(string)
+				if status == "offline" {
+					a.logExecutionWarn(ctx, "node.approval.wait.rejected", "tag approval was rejected", map[string]any{
+						"node_id": a.cfg.NodeID,
+						"status":  status,
+					})
+					return errors.New("tag approval was rejected (lifecycle_status is offline)")
+				}
+				if status != "" && status != "pending_approval" {
+					a.logExecutionInfo(ctx, "node.approval.wait.complete", "tag approval granted", map[string]any{
+						"node_id": a.cfg.NodeID,
+						"status":  status,
+					})
+					return nil
+				}
+				a.logger.Printf("node %s still pending approval...", a.cfg.NodeID)
+				a.logExecutionInfo(ctx, "node.approval.wait.pending", "tag approval still pending", map[string]any{
 					"node_id": a.cfg.NodeID,
-					"status":  status,
 				})
-				return nil
 			}
-			a.logger.Printf("node %s still pending approval...", a.cfg.NodeID)
-			a.logExecutionInfo(ctx, "node.approval.wait.pending", "tag approval still pending", map[string]any{
-				"node_id": a.cfg.NodeID,
-			})
+			attempt++
+			timer.Reset(delayFor(attempt))
 		}
 	}
+}
+
+func (a *Agent) handleApprovalWaitDone(ctx context.Context, approvalTimeout time.Duration) error {
+	if ctx.Err() == context.DeadlineExceeded {
+		a.logExecutionWarn(ctx, "node.approval.wait.timeout", "tag approval timed out", map[string]any{
+			"node_id": a.cfg.NodeID,
+		})
+		return fmt.Errorf("tag approval timed out after %s", approvalTimeout)
+	}
+	a.logExecutionWarn(ctx, "node.approval.wait.cancelled", "tag approval wait cancelled", map[string]any{
+		"node_id": a.cfg.NodeID,
+		"error":   ctx.Err().Error(),
+	})
+	return ctx.Err()
 }
 
 func (a *Agent) markReady(ctx context.Context) error {
