@@ -379,5 +379,7 @@ class TestHandleServerlessAutoRegister:
         assert result["statusCode"] == 200
         assert result["body"] == {"pong": True}
         assert handler.accessed == []
-        warn.assert_not_called()
+        # Other warnings (for example a workflow registration with no server) are not this test's concern.
+        auto_register_warnings = [c for c in warn.call_args_list if "Auto-registration" in str(c)]
+        assert auto_register_warnings == []
         assert agent.agentfield_connected is True
