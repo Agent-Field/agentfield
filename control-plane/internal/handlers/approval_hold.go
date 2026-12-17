@@ -435,18 +435,36 @@ func (m *ApprovalHoldManager) SweepExpired(ctx context.Context) {
 			_, state = m.inspectAgentState(ctx, call.AgentNodeID)
 			stateCache[call.AgentNodeID] = state
 		}
-		// Never fail a call in the timeout sweep when its agent is already approved
-		// (or when agent state cannot be determined due to a transient store error).
-		if state == holdAgentStateApproved || state == holdAgentStateUnknown {
+		// Never fail a call in the timeout sweep when agent state cannot be
+		// determined due to a transient store error. For an already-approved
+		// agent, only fail still-held calls targeting a pooled agent when no
+		// instance became ready before the call's deadline.
+		if state == holdAgentStateUnknown {
 			continue
+		}
+		approvedNotReady := false
+		if state == holdAgentStateApproved {
+			if !agenturl.HasInstances(call.AgentNodeID) ||
+				agenturl.HasReadyInstance(call.AgentNodeID) {
+				continue
+			}
+			approvedNotReady = true
 		}
 		mu := m.nodeLock(call.AgentNodeID)
 		if !mu.TryLock() {
 			continue
 		}
+		if approvedNotReady && (!agenturl.HasInstances(call.AgentNodeID) || agenturl.HasReadyInstance(call.AgentNodeID)) {
+			mu.Unlock()
+			continue
+		}
 		claimed, claimErr := hs.ClaimPendingApprovalCall(ctx, call.ExecutionID, m.instanceID, time.Now().UTC().Add(m.claimLeaseTTL))
 		if claimErr == nil && claimed {
-			m.expireClaimedCall(ctx, hs, call)
+			if approvedNotReady {
+				m.failApprovedAgentNotReady(ctx, hs, call)
+			} else {
+				m.expireClaimedCall(ctx, hs, call)
+			}
 		}
 		mu.Unlock()
 	}
@@ -685,6 +703,20 @@ func (m *ApprovalHoldManager) expireDueForAgentLocked(ctx context.Context, hs st
 }
 
 func (m *ApprovalHoldManager) expireClaimedCall(ctx context.Context, hs storage.PendingApprovalCallStore, call *types.PendingApprovalCall) {
+	waitDur := call.ExpiresAt.Sub(call.HeldAt)
+	if waitDur <= 0 {
+		waitDur = m.authConfig.EffectivePendingApprovalWaitTimeout()
+	}
+	msg := fmt.Sprintf("timed out after %s waiting for tag approval of agent '%s'", waitDur.Round(time.Second), call.AgentNodeID)
+	m.terminateClaimedCall(ctx, hs, call, types.ExecutionStatusTimeout, types.ExecutionReasonAgentApprovalTimeout, msg, types.PendingApprovalCallStateTimedOut, true)
+}
+
+func (m *ApprovalHoldManager) failApprovedAgentNotReady(ctx context.Context, hs storage.PendingApprovalCallStore, call *types.PendingApprovalCall) {
+	msg := fmt.Sprintf("agent '%s' was approved but no instance became ready before the call's deadline", call.AgentNodeID)
+	m.terminateClaimedCall(ctx, hs, call, types.ExecutionStatusFailed, types.ExecutionReasonAgentNotReady, msg, types.PendingApprovalCallStateFailed, false)
+}
+
+func (m *ApprovalHoldManager) terminateClaimedCall(ctx context.Context, hs storage.PendingApprovalCallStore, call *types.PendingApprovalCall, status types.ExecutionStatus, reason, msg, holdFinalState string, emitAccessDeny bool) {
 	exec, err := m.store.GetExecutionRecord(ctx, call.ExecutionID)
 	if err != nil {
 		m.releaseClaim(ctx, hs, call.ExecutionID)
@@ -692,17 +724,11 @@ func (m *ApprovalHoldManager) expireClaimedCall(ctx context.Context, hs storage.
 	}
 	now := time.Now().UTC()
 	if exec == nil || exec.Status != types.ExecutionStatusWaiting {
-		finalState := settleStateForNonWaitingExecution(exec, types.PendingApprovalCallStateTimedOut)
+		finalState := settleStateForNonWaitingExecution(exec, holdFinalState)
 		m.settleClaimed(ctx, hs, call.ExecutionID, finalState, now)
 		return
 	}
-
-	waitDur := call.ExpiresAt.Sub(call.HeldAt)
-	if waitDur <= 0 {
-		waitDur = m.authConfig.EffectivePendingApprovalWaitTimeout()
-	}
-	msg := fmt.Sprintf("timed out after %s waiting for tag approval of agent '%s'", waitDur.Round(time.Second), call.AgentNodeID)
-	m.terminateHeldExecution(ctx, hs, call, exec, types.ExecutionStatusTimeout, types.ExecutionReasonAgentApprovalTimeout, msg, types.PendingApprovalCallStateTimedOut, true)
+	m.terminateHeldExecution(ctx, hs, call, exec, status, reason, msg, holdFinalState, emitAccessDeny)
 }
 
 func (m *ApprovalHoldManager) failAllHeldLocked(ctx context.Context, hs storage.PendingApprovalCallStore, agentID, reason, message string) {
@@ -796,6 +822,20 @@ func (m *ApprovalHoldManager) drainApprovedLocked(ctx context.Context, hs storag
 				return false
 			case holdAgentStateApproved:
 				agent = freshAgent
+			}
+
+			// For pooled agents, keep held calls queued until at least one healthy
+			// instance reports ready; fail expired held calls with agent_not_ready.
+			if agenturl.HasInstances(agentID) && !agenturl.HasReadyInstance(agentID) {
+				if !time.Now().UTC().Before(call.ExpiresAt) {
+					claimed, claimErr := hs.ClaimPendingApprovalCall(ctx, call.ExecutionID, m.instanceID, time.Now().UTC().Add(m.claimLeaseTTL))
+					if claimErr == nil && claimed {
+						m.failApprovedAgentNotReady(ctx, hs, call)
+						progressed++
+					}
+					continue
+				}
+				return true
 			}
 
 			if call.Kind == types.PendingApprovalCallKindTrigger {

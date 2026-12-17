@@ -5,6 +5,7 @@ Provides resilient connection handling for AgentField server connectivity.
 Handles automatic reconnection, graceful degradation, and connection health monitoring.
 """
 
+from agentfield.exceptions import RegistrationError
 from agentfield.types import AgentStatus
 import asyncio
 import time
@@ -180,6 +181,11 @@ class ConnectionManager:
                 self.state = ConnectionState.DISCONNECTED
                 return False
 
+        except RegistrationError:
+            self.state = ConnectionState.DISCONNECTED
+            self.agent.agentfield_connected = False
+            self.agent.agentfield_handler.registration_stopped = True
+            raise
         except Exception as e:
             # Only log at debug level to avoid spam
             log_debug(f"Connection attempt failed: {type(e).__name__}")
@@ -257,6 +263,12 @@ class ConnectionManager:
                     log_debug("Reconnection attempt failed, will retry")
 
             except asyncio.CancelledError:
+                break
+            except RegistrationError as e:
+                log_error(f"Registration rejected; stopping reconnection attempts: {e}")
+                self.state = ConnectionState.DISCONNECTED
+                self.agent.agentfield_connected = False
+                self.agent.agentfield_handler.registration_stopped = True
                 break
             except Exception as e:
                 log_error(f"Reconnection error: {e}")

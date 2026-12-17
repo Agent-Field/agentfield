@@ -752,6 +752,8 @@ func httpStatusForFailedExecution(exec *types.Execution) int {
 			return http.StatusNotFound
 		case types.ExecutionReasonAgentApprovalTimeout:
 			return http.StatusGatewayTimeout
+		case types.ExecutionReasonAgentNotReady:
+			return http.StatusServiceUnavailable
 		}
 		// Map known server-side categories.
 		switch ErrorCategory(reason) {

@@ -715,7 +715,7 @@ Response 200:
 }
 ```
 
-Rejection moves the agent to `offline` status.
+Rejection moves the agent to `offline` status; waiting SDK agents detect this transition and abort startup with a registration error rather than retrying.
 
 ### Admin Endpoints — Access Policies
 

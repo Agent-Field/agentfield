@@ -391,4 +391,51 @@ describe('Agent lifecycle', () => {
     expect(agent.shutdown()).toBe(first);
     return first;
   });
+
+  it('serve() sends starting heartbeats during approval wait and sends ready immediately after approval', async () => {
+    vi.spyOn(AgentFieldClient.prototype, 'register').mockResolvedValue({
+      status: 'pending_approval',
+      pending_tags: ['payments']
+    });
+    let polls = 0;
+    let approved = false;
+    vi.spyOn(AgentFieldClient.prototype, 'getNode').mockImplementation(async () => {
+      polls++;
+      if (polls >= 6) {
+        approved = true;
+        return { lifecycle_status: 'starting' };
+      }
+      return { lifecycle_status: 'pending_approval' };
+    });
+    const phases: Array<{ phase: string; afterApproval: boolean }> = [];
+    vi.spyOn(AgentFieldClient.prototype, 'heartbeat').mockImplementation(async (status = 'ready') => {
+      phases.push({ phase: status, afterApproval: approved });
+      return { status: 'running', node_id: 'agent-1' };
+    });
+    vi.spyOn(MemoryEventClient.prototype, 'start').mockImplementation(() => {});
+    vi.spyOn(MemoryEventClient.prototype, 'stop').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const agent = new Agent({
+      nodeId: 'agent-1',
+      agentFieldUrl: 'http://control-plane.local',
+      didEnabled: false,
+      port: 4123,
+      host: '0.0.0.0',
+      heartbeatIntervalMs: 0
+    });
+    attachFakeListener(agent, createFakeServer());
+
+    const serving = agent.serve({ handleSignals: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await serving;
+
+    const beforeApproval = phases.filter(p => !p.afterApproval);
+    const readyAfter = phases.filter(p => p.afterApproval && p.phase === 'ready');
+    expect(beforeApproval.length).toBeGreaterThanOrEqual(2);
+    expect(beforeApproval.every(p => p.phase === 'starting')).toBe(true);
+    expect(readyAfter).toHaveLength(1);
+
+    await agent.shutdown();
+  });
 });

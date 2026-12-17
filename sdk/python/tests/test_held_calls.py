@@ -48,6 +48,7 @@ class _StubHttpxResponse:
     def __init__(self, status_code: int, payload=None):
         self.status_code = status_code
         self._payload = payload
+        self.content = b"{}" if payload is not None else b""
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -798,3 +799,270 @@ async def test_wait_for_approval_recovers_from_poll_error_and_times_out(monkeypa
         await handler._wait_for_approval(timeout=8)
 
     assert delays == [1, 2, 5]
+
+
+@pytest.mark.asyncio
+async def test_wait_for_approval_sends_starting_heartbeats_with_instance_header(
+    monkeypatch,
+):
+    agent = StubAgent(node_id="pending-pooled", base_url="http://agent:8000")
+    agent.agent_instance_id = "py-boot-123"
+    agent.version = "1.2.3"
+
+    # 8 pending polls (elapsed: 1, 3, 8, 13, 18, 23, 28, 33) then approved ("starting")
+    statuses = iter(["pending_approval"] * 8 + ["starting"])
+    heartbeats = []
+
+    client = AgentFieldClient(base_url="http://control-plane.test")
+
+    async def fake_async_request(method, url, **kwargs):
+        if method == "GET" and url.endswith("/nodes/pending-pooled"):
+            return _StubHttpxResponse(200, {"lifecycle_status": next(statuses)})
+        if method == "POST" and url.endswith("/nodes/pending-pooled/heartbeat"):
+            heartbeats.append(
+                {
+                    "json": kwargs.get("json"),
+                    "headers": kwargs.get("headers"),
+                }
+            )
+            return _StubHttpxResponse(200, {"success": True})
+        raise AssertionError(f"unexpected request: {method} {url}")
+
+    monkeypatch.setattr(client, "_async_request", fake_async_request)
+    agent.client = client
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    handler = AgentFieldHandler(agent)
+    await handler._wait_for_approval(timeout=300)
+
+    assert len(heartbeats) >= 2, (
+        f"expected starting heartbeats during approval wait, got {heartbeats}"
+    )
+    for hb in heartbeats:
+        assert hb["json"]["status"] == "starting"
+        assert hb["json"]["instance_id"] == "py-boot-123"
+        assert hb["headers"]["X-Agent-Instance-ID"] == "py-boot-123"
+
+
+@pytest.mark.asyncio
+async def test_connection_manager_rejection_raises_and_does_not_enter_degraded_mode(
+    monkeypatch,
+):
+    import agentfield.connection_manager as cm_module
+    from agentfield.connection_manager import ConnectionManager, ConnectionState
+
+    agent = StubAgent(
+        node_id="rejected-cm-node", base_url="http://agent:8000", dev_mode=True
+    )
+    agent.agent_instance_id = "py-boot-rej"
+    agent.agent_tags = ["payments"]
+    agent.did_manager = None
+    agent.did_enabled = False
+    agent._build_callback_discovery_payload = lambda: None
+    agent._build_vc_metadata = lambda: None
+    agent._build_agent_metadata = lambda: {}
+    agent._apply_discovery_response = lambda _p: None
+
+    statuses = iter(["pending_approval", "offline"])
+    client = AgentFieldClient(base_url="http://control-plane.test")
+
+    async def fake_async_request(method, url, **kwargs):
+        if method == "POST" and url.endswith("/nodes/register"):
+            return _StubHttpxResponse(
+                201,
+                {"status": "pending_approval", "pending_tags": ["payments"]},
+            )
+        if method == "GET" and url.endswith("/nodes/rejected-cm-node"):
+            return _StubHttpxResponse(200, {"lifecycle_status": next(statuses)})
+        if method == "POST" and url.endswith("/nodes/rejected-cm-node/heartbeat"):
+            return _StubHttpxResponse(200, {"success": True})
+        raise AssertionError(f"unexpected request: {method} {url}")
+
+    monkeypatch.setattr(client, "_async_request", fake_async_request)
+    agent.client = client
+    agent.agentfield_handler = AgentFieldHandler(agent)
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    warn_logs = []
+    monkeypatch.setattr(cm_module, "log_warn", lambda msg: warn_logs.append(str(msg)))
+
+    disconnected_called = False
+
+    def on_disconnected():
+        nonlocal disconnected_called
+        disconnected_called = True
+
+    manager = ConnectionManager(agent)
+    manager.on_disconnected = on_disconnected
+
+    try:
+        with pytest.raises(RegistrationError, match="rejected"):
+            await manager.start()
+    finally:
+        await manager.stop()
+
+    assert not manager.is_degraded()
+    assert manager.state != ConnectionState.DEGRADED
+    assert manager._reconnection_task is None
+    assert not disconnected_called
+    assert not any("degraded mode" in m.lower() for m in warn_logs)
+    assert agent.agentfield_handler.registration_stopped is True
+
+
+def test_agent_server_serve_surfaces_registration_error_on_rejection(monkeypatch):
+    import uvicorn
+
+    from agentfield.agent_server import AgentServer
+    from agentfield.connection_manager import ConnectionManager
+
+    agent = Agent(
+        node_id="rejected-serve-node",
+        agentfield_server="http://control-plane.test",
+        dev_mode=True,
+        auto_register=False,
+    )
+
+    async def rejected_start(self):
+        raise RegistrationError(
+            "Agent 'rejected-serve-node' tag approval was rejected "
+            "(node lifecycle_status is 'offline')"
+        )
+
+    monkeypatch.setattr(ConnectionManager, "start", rejected_start)
+
+    class FakeUvicornExitServer:
+        """Simulates real uvicorn exiting via SystemExit(3) on lifespan startup failure."""
+
+        def __init__(self, config):
+            self.config = config
+            self.should_exit = False
+
+        def run(self):
+            async def run_lifespan():
+                try:
+                    async with self.config.app.router.lifespan_context(
+                        self.config.app
+                    ):
+                        pass
+                except Exception:
+                    self.should_exit = True
+                    raise SystemExit(3)
+
+            asyncio.run(run_lifespan())
+
+    class FakeUvicornReturnServer:
+        """Simulates uvicorn returning normally after catching lifespan startup failure."""
+
+        def __init__(self, config):
+            self.config = config
+            self.should_exit = False
+
+        def run(self):
+            async def run_lifespan():
+                try:
+                    async with self.config.app.router.lifespan_context(
+                        self.config.app
+                    ):
+                        pass
+                except Exception:
+                    self.should_exit = True
+
+            asyncio.run(run_lifespan())
+
+    for fake_cls in (FakeUvicornExitServer, FakeUvicornReturnServer):
+        monkeypatch.setattr(uvicorn, "Server", fake_cls)
+        server = AgentServer(agent)
+        with pytest.raises(RegistrationError, match="tag approval was rejected"):
+            server.serve(port=18999, host="127.0.0.1")
+
+
+@pytest.mark.asyncio
+async def test_wait_for_approval_stops_on_terminal_heartbeat_conflict_and_reconnect_rejection(
+    monkeypatch,
+):
+    from agentfield.connection_manager import (
+        ConnectionConfig,
+        ConnectionManager,
+        ConnectionState,
+    )
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    # 1. Heartbeat exception is swallowed; terminal 409 conflict stops approval wait.
+    agent = StubAgent(node_id="conflict-node", base_url="http://agent:8000")
+    agent.agent_instance_id = "py-boot-conflict"
+    client = AgentFieldClient(base_url="http://control-plane.test")
+
+    hb_attempts = 0
+    orig_send_hb = client.send_enhanced_heartbeat
+
+    async def flaky_send_hb(node_id, hb_data, *, on_conflict=None):
+        nonlocal hb_attempts
+        hb_attempts += 1
+        if hb_attempts == 1:
+            raise RuntimeError("transient hb error")
+        return await orig_send_hb(node_id, hb_data, on_conflict=on_conflict)
+
+    async def fake_async_request(method, url, **kwargs):
+        if method == "GET" and url.endswith("/nodes/conflict-node"):
+            return _StubHttpxResponse(200, {"lifecycle_status": "pending_approval"})
+        if method == "POST" and url.endswith("/nodes/conflict-node/heartbeat"):
+            return _StubHttpxResponse(409, {"error": "node instance lost"})
+        raise AssertionError(f"unexpected request: {method} {url}")
+
+    monkeypatch.setattr(client, "_async_request", fake_async_request)
+    monkeypatch.setattr(client, "send_enhanced_heartbeat", flaky_send_hb)
+    agent.client = client
+    handler = AgentFieldHandler(agent)
+
+    with pytest.raises(RegistrationError, match="instance registration stopped"):
+        await handler._wait_for_approval(timeout=60, heartbeat_interval=5.0)
+    assert handler.registration_stopped is True
+
+    # 2. _reregister_instance stops cleanly when re-registration is rejected.
+    agent_rr = StubAgent(node_id="rereg-rej", base_url="http://agent:8000")
+    agent_rr._apply_discovery_response = lambda _p: None
+    handler_rr = AgentFieldHandler(agent_rr)
+    monkeypatch.setattr(
+        handler_module,
+        "register_current_agent",
+        AsyncMock(return_value=(True, {"status": "pending_approval"})),
+    )
+    monkeypatch.setattr(
+        handler_rr,
+        "_wait_for_approval",
+        AsyncMock(side_effect=RegistrationError("tag approval was rejected")),
+    )
+    recovered = await handler_rr._reregister_instance("node instance is not registered")
+    assert recovered is False
+    assert handler_rr.registration_stopped is True
+
+    # 3. _reconnection_loop stops cleanly without retrying on RegistrationError.
+    agent2 = StubAgent(node_id="reconnect-rej", base_url="http://agent:8000")
+    agent2.agentfield_handler = AgentFieldHandler(agent2)
+    manager = ConnectionManager(
+        agent2, ConnectionConfig(retry_interval=0.01, health_check_interval=1.0)
+    )
+    attempts = 0
+
+    async def failing_connect():
+        nonlocal attempts
+        attempts += 1
+        raise RegistrationError("tag approval was rejected")
+
+    monkeypatch.setattr(manager, "_attempt_connection", failing_connect)
+    await manager._reconnection_loop()
+    assert attempts == 1
+    assert manager.state == ConnectionState.DISCONNECTED
+    assert agent2.agentfield_handler.registration_stopped is True

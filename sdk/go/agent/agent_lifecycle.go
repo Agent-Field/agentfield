@@ -28,6 +28,11 @@ var approvalPollDelays = []time.Duration{
 	5 * time.Second,
 }
 
+// approvalHeartbeatInterval caps how often "starting" lease heartbeats are sent
+// while waiting for tag approval so the 45s join lease never expires even when
+// LeaseRefreshInterval uses its 2-minute default.
+var approvalHeartbeatInterval = 15 * time.Second
+
 // Initialize registers the agent with the AgentField control plane without starting a listener.
 func (a *Agent) Initialize(ctx context.Context) error {
 	a.initMu.Lock()
@@ -255,6 +260,13 @@ func (a *Agent) waitForApproval(ctx context.Context) error {
 	timer := time.NewTimer(delayFor(0))
 	defer timer.Stop()
 
+	var hbCh <-chan time.Time
+	if hbInterval := a.approvalHeartbeatInterval(); hbInterval > 0 {
+		hbTicker := time.NewTicker(hbInterval)
+		defer hbTicker.Stop()
+		hbCh = hbTicker.C
+	}
+
 	for attempt := 0; ; {
 		if ctx.Err() != nil {
 			return a.handleApprovalWaitDone(ctx, approvalTimeout)
@@ -262,6 +274,12 @@ func (a *Agent) waitForApproval(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return a.handleApprovalWaitDone(ctx, approvalTimeout)
+		case <-hbCh:
+			hbCtx, hbCancel := context.WithTimeout(ctx, 5*time.Second)
+			if err := a.sendStartingHeartbeat(hbCtx); err != nil {
+				a.logger.Printf("approval-wait heartbeat failed: %v", err)
+			}
+			hbCancel()
 		case <-timer.C:
 			node, err := a.client.GetNode(ctx, a.cfg.NodeID)
 			if err != nil {
@@ -305,6 +323,27 @@ func (a *Agent) handleApprovalWaitDone(ctx context.Context, approvalTimeout time
 		"error":   ctx.Err().Error(),
 	})
 	return ctx.Err()
+}
+
+func (a *Agent) approvalHeartbeatInterval() time.Duration {
+	if a.cfg.DisableLeaseLoop {
+		return 0
+	}
+	interval := approvalHeartbeatInterval
+	if a.cfg.LeaseRefreshInterval > 0 && a.cfg.LeaseRefreshInterval < interval {
+		interval = a.cfg.LeaseRefreshInterval
+	}
+	return interval
+}
+
+func (a *Agent) sendStartingHeartbeat(ctx context.Context) error {
+	_, err := a.client.UpdateStatus(ctx, a.cfg.NodeID, types.NodeStatusUpdate{
+		Phase:      "starting",
+		InstanceID: processInstanceID,
+		Inflight:   a.inflightIDs(),
+		Version:    a.cfg.Version,
+	})
+	return err
 }
 
 func (a *Agent) markReady(ctx context.Context) error {

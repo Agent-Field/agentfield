@@ -51,8 +51,9 @@ func (c *instanceTestCarrier) CheckInstance(node, id string) error {
 func (c *instanceTestCarrier) InstanceEndpoint(node, id string) string {
 	return "http://" + id + "." + node + ".test"
 }
-func (c *instanceTestCarrier) HasInstances(node string) bool { return node == "pooled" }
-func (c *instanceTestCarrier) Live(node string) bool         { return node == "live" }
+func (c *instanceTestCarrier) HasInstances(node string) bool     { return node == "pooled" }
+func (c *instanceTestCarrier) HasReadyInstance(node string) bool { return node == "pooled" }
+func (c *instanceTestCarrier) Live(node string) bool             { return node == "live" }
 
 func TestInstanceHelpersAreNoOpsWithoutACarrier(t *testing.T) {
 	SetLinkCarrier(nil)
@@ -70,6 +71,7 @@ func TestInstanceHelpersAreNoOpsWithoutACarrier(t *testing.T) {
 	require.NoError(t, CheckInstance("n", "bad"))
 	require.Empty(t, InstanceEndpoint("n", "b"))
 	require.False(t, HasInstances("pooled"))
+	require.False(t, HasReadyInstance("pooled"))
 }
 
 func TestInstanceHelpersWithACarrierThatKnowsNoInstances(t *testing.T) {
@@ -89,6 +91,7 @@ func TestInstanceHelpersWithACarrierThatKnowsNoInstances(t *testing.T) {
 	require.NoError(t, CheckInstance("n", "bad"))
 	require.Empty(t, InstanceEndpoint("n", "b"))
 	require.False(t, HasInstances("pooled"))
+	require.False(t, HasReadyInstance("pooled"))
 }
 
 func TestInstanceHelpersDelegateToTheCarrierAndSurfaceItsErrors(t *testing.T) {
@@ -115,6 +118,8 @@ func TestInstanceHelpersDelegateToTheCarrierAndSurfaceItsErrors(t *testing.T) {
 	require.Equal(t, "http://b1.n.test", InstanceEndpoint("n", "b1"))
 	require.True(t, HasInstances("pooled"))
 	require.False(t, HasInstances("solo"))
+	require.True(t, HasReadyInstance("pooled"))
+	require.False(t, HasReadyInstance("solo"))
 
 	c.err = errors.New("pool closed")
 	require.EqualError(t, RegisterInstance(ctx, &types.AgentNode{}), "pool closed")
