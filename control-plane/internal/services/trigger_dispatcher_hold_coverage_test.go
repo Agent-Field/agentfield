@@ -693,9 +693,11 @@ func TestTriggerDispatcher_DispatchHeldEvent_OverLiveLink(t *testing.T) {
 				return sErr == nil && stored.Status == tc.wantEventStat
 			}, 3*time.Second, 10*time.Millisecond)
 
-			exec, err := provider.GetExecutionRecord(ctx, hold.ExecutionID)
-			require.NoError(t, err)
-			require.Equal(t, tc.wantExecStatus, exec.Status)
+			// The event and the execution are updated one after the other; wait for both.
+			require.Eventually(t, func() bool {
+				exec, eErr := provider.GetExecutionRecord(ctx, hold.ExecutionID)
+				return eErr == nil && exec != nil && exec.Status == tc.wantExecStatus
+			}, 3*time.Second, 10*time.Millisecond, "execution status should become %s", tc.wantExecStatus)
 		})
 	}
 }
