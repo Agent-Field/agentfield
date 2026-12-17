@@ -45,6 +45,9 @@ func (s *AgentFieldServer) registerDIDRoutes(agentAPI *gin.RouterGroup) {
 		if s.didWebService != nil {
 			didHandlers.SetDIDWebService(s.didWebService)
 		}
+		if s.storage != nil {
+			didHandlers.SetExecutionStore(s.storage)
+		}
 
 		didHandlers.RegisterRoutes(agentAPI)
 

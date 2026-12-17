@@ -96,6 +96,50 @@ func (ls *LocalStorage) StoreExecutionVCRecord(ctx context.Context, vc *types.Ex
 	return nil
 }
 
+// StoreExecutionVCRecordIfAbsent inserts an ExecutionVC only when no row already
+// exists for the same (execution_id, kind) or vc_id. Returns true if this call
+// inserted the row and false if a concurrent or prior writer already persisted one.
+func (ls *LocalStorage) StoreExecutionVCRecordIfAbsent(ctx context.Context, vc *types.ExecutionVC) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("context cancelled during store execution VC: %w", err)
+	}
+	if vc == nil {
+		return false, fmt.Errorf("execution VC is nil")
+	}
+	kind := vc.Kind
+	if kind == "" {
+		kind = types.ExecutionVCKindExecution
+	}
+	created := vc.CreatedAt.UTC()
+	if vc.CreatedAt.IsZero() {
+		created = time.Now().UTC()
+	}
+
+	query := `
+		INSERT INTO execution_vcs (
+			vc_id, execution_id, workflow_id, session_id, issuer_did, target_did,
+			caller_did, vc_document, signature, storage_uri, document_size_bytes,
+			input_hash, output_hash, status, parent_vc_id, kind,
+			trigger_id, source_name, event_type, event_id, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING`
+
+	res, err := ls.db.ExecContext(ctx, query,
+		vc.VCID, vc.ExecutionID, vc.WorkflowID, vc.SessionID, vc.IssuerDID, vc.TargetDID,
+		vc.CallerDID, []byte(vc.VCDocument), vc.Signature, vc.StorageURI, vc.DocumentSize,
+		vc.InputHash, vc.OutputHash, vc.Status, vc.ParentVCID, kind,
+		vc.TriggerID, vc.SourceName, vc.EventType, vc.EventID, created,
+	)
+	if err != nil {
+		return false, fmt.Errorf("failed to store execution VC record if absent: %w", err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to inspect stored execution VC rows affected: %w", err)
+	}
+	return rows > 0, nil
+}
+
 func (ls *LocalStorage) GetExecutionVC(ctx context.Context, vcID string) (*types.ExecutionVCInfo, error) {
 	// Check context cancellation early
 	if err := ctx.Err(); err != nil {

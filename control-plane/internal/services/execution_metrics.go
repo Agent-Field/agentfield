@@ -41,6 +41,11 @@ var (
 		Name: "agentfield_gateway_backpressure_total",
 		Help: "Count of backpressure events emitted by the execution gateway grouped by reason.",
 	}, []string{"reason"})
+
+	receiptIssuerQueueDepthGauge = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "agentfield_execution_receipt_queue_depth",
+		Help: "Number of executions currently queued for asynchronous receipt issuance.",
+	})
 )
 
 func recordQueueDepth(depth int64) {
@@ -48,6 +53,13 @@ func recordQueueDepth(depth int64) {
 		depth = 0
 	}
 	queueDepthGauge.Set(float64(depth))
+}
+
+func recordExecutionReceiptQueueDepth(depth int) {
+	if depth < 0 {
+		depth = 0
+	}
+	receiptIssuerQueueDepthGauge.Set(float64(depth))
 }
 
 func recordWaiterCount(count int) {

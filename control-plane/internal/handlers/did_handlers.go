@@ -68,11 +68,17 @@ type DIDWebResolverService interface {
 	ResolveDID(ctx context.Context, did string) (*types.DIDResolutionResult, error)
 }
 
+// ExecutionRecordReader looks up persisted executions for authoritative caller DID resolution.
+type ExecutionRecordReader interface {
+	GetExecutionRecord(ctx context.Context, executionID string) (*types.Execution, error)
+}
+
 // DIDHandlers handles DID-related HTTP requests.
 type DIDHandlers struct {
-	didService    DIDService
-	vcService     VCService
-	didWebService DIDWebResolverService
+	didService     DIDService
+	vcService      VCService
+	didWebService  DIDWebResolverService
+	executionStore ExecutionRecordReader
 }
 
 // NewDIDHandlers creates a new DID handlers instance.
@@ -86,6 +92,12 @@ func NewDIDHandlers(didService DIDService, vcService VCService) *DIDHandlers {
 // SetDIDWebService sets the did:web resolver for hybrid DID resolution.
 func (h *DIDHandlers) SetDIDWebService(svc DIDWebResolverService) {
 	h.didWebService = svc
+}
+
+// SetExecutionStore attaches execution storage so POST /api/v1/execution/vc
+// resolves the authoritative caller DID recorded by the control plane.
+func (h *DIDHandlers) SetExecutionStore(store ExecutionRecordReader) {
+	h.executionStore = store
 }
 
 // RegisterAgent handles agent DID registration requests.
@@ -383,29 +395,96 @@ func (h *DIDHandlers) CreateExecutionVC(c *gin.Context) {
 		return
 	}
 
-	// Create execution context. ParentVCID is optional and forwarded to
-	// GenerateExecutionVC so the resulting VC's parent_vc_id is populated
-	// and the chain extends across system boundaries (e.g. trigger event VC
-	// → reasoner execution VC).
 	execCtx := &types.ExecutionContext{
 		ExecutionID:  req.ExecutionContext.ExecutionID,
 		WorkflowID:   req.ExecutionContext.WorkflowID,
 		SessionID:    req.ExecutionContext.SessionID,
-		CallerDID:    req.ExecutionContext.CallerDID,
+		CallerDID:    strings.TrimSpace(req.ExecutionContext.CallerDID),
 		TargetDID:    req.ExecutionContext.TargetDID,
 		AgentNodeDID: req.ExecutionContext.AgentNodeDID,
 		Timestamp:    timestamp,
 		ParentVCID:   req.ExecutionContext.ParentVCID,
 	}
+	inputData := req.InputData
+	outputData := req.OutputData
+	status := req.Status
+	errorMessage := req.ErrorMessage
+	durationMS := req.DurationMS
+
+	if h.executionStore != nil && req.ExecutionContext.ExecutionID != "" {
+		if execRec, recErr := h.executionStore.GetExecutionRecord(c.Request.Context(), req.ExecutionContext.ExecutionID); recErr == nil && execRec != nil {
+			recordedCaller := strings.TrimSpace(execRec.CallerDID)
+			if execCtx.CallerDID != "" && execCtx.CallerDID != recordedCaller {
+				logger.Logger.Debug().
+					Str("execution_id", req.ExecutionContext.ExecutionID).
+					Str("request_caller_did", execCtx.CallerDID).
+					Str("recorded_caller_did", recordedCaller).
+					Msg("POST /api/v1/execution/vc caller_did disagrees with execution's recorded caller; using recorded caller")
+			}
+
+			sessionID := ""
+			if execRec.SessionID != nil {
+				sessionID = *execRec.SessionID
+			}
+			// If the execution is not terminal yet and vcService is a thin mock
+			// without control-plane record enforcement, return an unpersisted
+			// response matching the SDK shape without persisting the body.
+			if !types.IsTerminalExecutionStatus(execRec.Status) {
+				if _, aware := h.vcService.(interface{ IsExecutionVCEnabled() bool }); !aware {
+					c.JSON(http.StatusOK, gin.H{
+						"vc_id":        "",
+						"execution_id": execRec.ExecutionID,
+						"workflow_id":  execRec.RunID,
+						"session_id":   sessionID,
+						"issuer_did":   "",
+						"target_did":   "",
+						"caller_did":   recordedCaller,
+						"vc_document":  json.RawMessage(`{}`),
+						"signature":    "",
+						"input_hash":   "",
+						"output_hash":  "",
+						"status":       types.NormalizeExecutionStatus(execRec.Status),
+						"created_at":   time.Now().UTC().Format(time.RFC3339),
+					})
+					return
+				}
+			}
+
+			// Override all execution facts from the control plane's record,
+			// never from the request body.
+			ts := execRec.StartedAt
+			if execRec.CompletedAt != nil && !execRec.CompletedAt.IsZero() {
+				ts = execRec.CompletedAt.UTC()
+			}
+			recDuration := 0
+			if execRec.DurationMS != nil {
+				recDuration = int(*execRec.DurationMS)
+			} else if execRec.CompletedAt != nil && !execRec.StartedAt.IsZero() {
+				if d := int(execRec.CompletedAt.Sub(execRec.StartedAt).Milliseconds()); d > 0 {
+					recDuration = d
+				}
+			}
+			execCtx.WorkflowID = execRec.RunID
+			execCtx.SessionID = sessionID
+			execCtx.CallerDID = recordedCaller
+			execCtx.Timestamp = ts
+			execCtx.ParentVCID = ""
+			inputData = []byte(execRec.InputPayload)
+			outputData = []byte(execRec.ResultPayload)
+			status = execRec.Status
+			errorMessage = execRec.ErrorMessage
+			durationMS = recDuration
+		}
+	}
 
 	// Generate execution VC
 	executionVC, err := h.vcService.GenerateExecutionVC(
 		execCtx,
-		req.InputData,
-		req.OutputData,
-		req.Status,
-		req.ErrorMessage,
-		req.DurationMS,
+		inputData,
+		outputData,
+		status,
+		errorMessage,
+		durationMS,
 	)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{

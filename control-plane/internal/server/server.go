@@ -109,6 +109,9 @@ type AgentFieldServer struct {
 	// workers so they can cooperatively short-circuit in-flight reasoner
 	// code (raise CancelledError / abort signals / cancel contexts).
 	cancelDispatcher *services.CancelDispatcher
+	// executionReceiptIssuer observes executions reaching a terminal status and
+	// issues execution VCs asynchronously with bounded retry.
+	executionReceiptIssuer *services.ExecutionReceiptIssuer
 	// linkHub holds every node-initiated link (internal/nodelink).
 	linkHub *nodelink.Hub
 	// pipe is the harness-entry store-and-forward and the steer
@@ -675,6 +678,16 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 	knowledgeService := knowledge.NewService(storageProvider, embedder)
 
 	streamCtx, cancelStreams := context.WithCancel(context.Background())
+
+	var executionReceiptIssuer *services.ExecutionReceiptIssuer
+	if vcService != nil {
+		executionReceiptIssuer = services.NewExecutionReceiptIssuer(vcService, storageProvider, services.ExecutionReceiptIssuerConfig{})
+		// Run the issuer on its own context (not streamCtx) so executions that finish
+		// during HTTP and async worker pool drain still receive receipts before
+		// Server.Stop drains the issuer and closes storage.
+		executionReceiptIssuer.Start(context.Background())
+	}
+
 	return &AgentFieldServer{
 		storage:                storageProvider,
 		cache:                  cacheProvider,
@@ -716,6 +729,7 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 		sourceManager:          sourceManager,
 		triggerHandlers:        triggerHandlers,
 		cancelDispatcher:       cancelDispatcher,
+		executionReceiptIssuer: executionReceiptIssuer,
 		linkHub:                linkHub,
 		pipe:                   pipe,
 		apiCatalog:             initAPICatalog(),
@@ -807,6 +821,9 @@ func (s *AgentFieldServer) Start() error {
 	// older SDKs is treated as a no-op.
 	if s.cancelDispatcher != nil {
 		s.cancelDispatcher.Start(ctx)
+	}
+	if s.executionReceiptIssuer != nil {
+		s.executionReceiptIssuer.Start(context.Background())
 	}
 
 	// Start OpenTelemetry execution tracer in background
@@ -1105,6 +1122,11 @@ func (s *AgentFieldServer) Stop() error {
 	// Stop cancel dispatcher
 	if s.cancelDispatcher != nil {
 		s.cancelDispatcher.Stop()
+	}
+	// Stop execution receipt issuer before storage closes so in-flight
+	// receipt issuance finishes cleanly.
+	if s.executionReceiptIssuer != nil {
+		s.executionReceiptIssuer.Stop()
 	}
 	if s.pipe != nil {
 		s.pipe.Stop()

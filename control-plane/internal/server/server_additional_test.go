@@ -538,6 +538,9 @@ func stopServerBackgrounds(t *testing.T, srv *AgentFieldServer) {
 	if srv.observabilityForwarder != nil {
 		require.NoError(t, srv.observabilityForwarder.Stop(ctx))
 	}
+	if srv.executionReceiptIssuer != nil {
+		srv.executionReceiptIssuer.Stop()
+	}
 	if srv.storage != nil {
 		require.NoError(t, srv.storage.Close(ctx))
 	}
