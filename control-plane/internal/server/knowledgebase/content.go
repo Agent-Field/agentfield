@@ -730,6 +730,10 @@ Receipts issued from ` + "`POST /api/v1/execution/vc`" + ` without a stored cont
 
 ## Older Exports
 An export made before control-plane workflow signing has a workflow summary that is not signed by the control plane and is reported as such (` + "`issuer_trusted: false`" + ` on the workflow summary unless pinned offline with ` + "`--issuer`" + `); its per-step execution receipts are still checked.
+
+A run that finished before the upgrade and is exported again afterwards mixes signers: its per-step receipts keep the agent's signature, and its workflow summary is now signed by the control plane. Offline, pin both: ` + "`af vc verify --issuer <agent DID> --issuer <control-plane DID> audit.json`" + `; either pin alone reports the other signer as not trusted.
+
+The server-side check (` + "`POST /api/ui/v1/did/verify-audit`" + `) trusts only this control plane's DID and receipts it stores, and cannot pin another signer, so it reports an export made before the upgrade as not trusted (` + "`valid: false`" + ` with ` + "`signature_valid: true`" + `). Check that file offline with ` + "`--issuer`" + ` pinned to the DID that signed it.
 `,
 	})
 
