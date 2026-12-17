@@ -203,16 +203,20 @@ def convert_function_args(
         final_args = []
         final_kwargs = {}
 
-        param_names = list(sig.parameters.keys())
-
-        # Rebuild args for positional parameters
-        for i, param_name in enumerate(param_names[: len(args)]):
-            if param_name in converted_kwargs:
-                final_args.append(converted_kwargs[param_name])
-                del converted_kwargs[param_name]
-
-        # Remaining parameters go to kwargs
-        final_kwargs.update(converted_kwargs)
+        # Positionally passed parameters stay positional; *args/**kwargs are
+        # bound as a tuple/dict and must be unpacked, not passed by name.
+        for param in sig.parameters.values():
+            if param.name not in converted_kwargs:
+                continue
+            value = converted_kwargs[param.name]
+            if param.kind is param.VAR_POSITIONAL:
+                final_args.extend(value)
+            elif param.kind is param.VAR_KEYWORD:
+                final_kwargs.update(value)
+            elif len(final_args) < len(args) and param.kind is not param.KEYWORD_ONLY:
+                final_args.append(value)
+            else:
+                final_kwargs[param.name] = value
 
         return tuple(final_args), final_kwargs
 
