@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -282,6 +283,10 @@ func runCLIWithEnvironment(ctx context.Context, cmd []string, env map[string]str
 	if waitErr != nil {
 		if exitErr, ok := waitErr.(*exec.ExitError); ok {
 			result.ReturnCode = exitErr.ExitCode()
+			// ExitCode is -1 for any signal; providers expect -signal.
+			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				result.ReturnCode = -int(ws.Signal())
+			}
 		} else if ctx.Err() != nil {
 			return result, fmt.Errorf("CLI command timed out after %ds: %s", timeout, formatCommandPreview(cmd))
 		} else {
