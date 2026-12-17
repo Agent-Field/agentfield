@@ -590,3 +590,224 @@ func TestNewSSRFSafeClient_RefusesRedirectToTransitionAddress(t *testing.T) {
 	assert.Contains(t, err.Error(), "private/internal address 64:ff9b::7f00:1")
 	assert.Equal(t, 1, hits, "the trusted origin is reached once, the redirect target never")
 }
+
+// A blackholed first address must not starve a working second one: each
+// address gets a fair share of the overall dial timeout, so the second is
+// still dialled well inside the timeout.
+func TestDialValidatedAddresses_BlackholedFirstAddressFallsThrough(t *testing.T) {
+	timeout := 200 * time.Millisecond
+	var dialed []string
+	var serverEnd net.Conn
+	fakeDial := func(ctx context.Context, _ string, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		if addr == "127.0.0.1:443" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		clientEnd, peer := net.Pipe()
+		serverEnd = peer
+		t.Cleanup(func() { peer.Close() })
+		return clientEnd, nil
+	}
+
+	start := time.Now()
+	conn, err := dialValidatedAddressesWith(context.Background(), "tcp", []string{"127.0.0.1", "::1"}, "443", timeout, fakeDial)
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	defer conn.Close()
+	assert.NotNil(t, serverEnd)
+	assert.Equal(t, []string{"127.0.0.1:443", "[::1]:443"}, dialed)
+	assert.Less(t, elapsed, timeout, "second address must be reached within the overall timeout after fair-share expiry")
+}
+
+// Without a context deadline the overall timeout bounds the total dial time,
+// not each attempt: three hanging addresses with a 150 ms timeout must not
+// take 3 x 150 ms. The deadline is visible through errors.Is on the joined
+// error.
+func TestDialValidatedAddresses_TotalTimeBoundedWithoutContextDeadline(t *testing.T) {
+	fakeDial := func(ctx context.Context, _ string, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	ips := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
+	timeout := 150 * time.Millisecond
+	start := time.Now()
+	_, err := dialValidatedAddressesWith(context.Background(), "tcp", ips, "443", timeout, fakeDial)
+	elapsed := time.Since(start)
+	require.Error(t, err)
+	assert.Less(t, elapsed, 2*timeout, "total time must be bounded by the single overall timeout")
+	assert.True(t, errors.Is(err, context.DeadlineExceeded), "overall deadline must be visible: %v", err)
+	assert.NotContains(t, err.Error(), "ssrf:")
+}
+
+// A context cancelled before or during the dial must stay visible through
+// errors.Is.
+func TestDialValidatedAddresses_CancelledContext(t *testing.T) {
+	t.Run("cancelled before dial", func(t *testing.T) {
+		called := 0
+		fakeDial := func(ctx context.Context, _ string, _ string) (net.Conn, error) {
+			called++
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := dialValidatedAddressesWith(ctx, "tcp", []string{"127.0.0.1"}, "443", time.Second, fakeDial)
+		require.Error(t, err)
+		assert.Equal(t, 0, called)
+		assert.True(t, errors.Is(err, context.Canceled), "cancellation must be visible: %v", err)
+		assert.NotContains(t, err.Error(), "ssrf:")
+	})
+
+	t.Run("cancelled while dialing", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		fakeDial := func(attemptCtx context.Context, _ string, _ string) (net.Conn, error) {
+			cancel()
+			<-attemptCtx.Done()
+			return nil, attemptCtx.Err()
+		}
+
+		_, err := dialValidatedAddressesWith(ctx, "tcp", []string{"127.0.0.1"}, "443", time.Second, fakeDial)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, context.Canceled), "cancellation must be visible: %v", err)
+		assert.NotContains(t, err.Error(), "ssrf:")
+	})
+}
+
+// A refusal from the first address must not hide the context deadline hit on
+// the second: the joined error satisfies errors.Is for DeadlineExceeded.
+// Under the old semantics only the refusal came back.
+func TestDialValidatedAddresses_RefusalDoesNotMaskDeadline(t *testing.T) {
+	errRefused := errors.New("connection refused")
+	fakeDial := func(ctx context.Context, _ string, addr string) (net.Conn, error) {
+		if addr == "[::1]:443" {
+			return nil, errRefused
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := dialValidatedAddressesWith(ctx, "tcp", []string{"::1", "127.0.0.1"}, "443", 5*time.Second, fakeDial)
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 2*time.Second, "the context deadline, not the 5s timeout, must bound the dial")
+	assert.True(t, errors.Is(err, errRefused), "first refusal must remain in joined error: %v", err)
+	assert.True(t, errors.Is(err, context.DeadlineExceeded), "context deadline must not be masked by the first refusal: %v", err)
+}
+
+func TestDialValidatedAddresses_EmptyIPs(t *testing.T) {
+	called := 0
+	fakeDial := func(_ context.Context, _ string, _ string) (net.Conn, error) {
+		called++
+		return nil, errors.New("unexpected call")
+	}
+
+	for _, ips := range [][]string{nil, {}} {
+		_, err := dialValidatedAddressesWith(context.Background(), "tcp", ips, "443", time.Second, fakeDial)
+		require.Error(t, err)
+		assert.Equal(t, "no validated addresses to dial", err.Error())
+		assert.Equal(t, 0, called)
+	}
+}
+
+func TestDialValidatedAddresses_NegativeTimeoutExpiresImmediately(t *testing.T) {
+	called := 0
+	fakeDial := func(_ context.Context, _ string, _ string) (net.Conn, error) {
+		called++
+		return nil, errors.New("unexpected call")
+	}
+
+	_, err := dialValidatedAddressesWith(context.Background(), "tcp", []string{"127.0.0.1"}, "443", -time.Millisecond, fakeDial)
+	require.Error(t, err)
+	assert.Equal(t, 0, called)
+	assert.True(t, errors.Is(err, context.DeadlineExceeded), "negative timeout must expire immediately: %v", err)
+}
+
+// staleDeadlineContext lets tests control Deadline() independently of Err()
+// so the window where time.Until(deadline) <= 0 before context's timer
+// goroutine sets Err() is hit deterministically.
+type staleDeadlineContext struct {
+	context.Context
+	deadlineUnixNano atomic.Int64
+}
+
+func newStaleDeadlineContext(deadline time.Time) *staleDeadlineContext {
+	c := &staleDeadlineContext{Context: context.Background()}
+	c.deadlineUnixNano.Store(deadline.UnixNano())
+	return c
+}
+
+func (c *staleDeadlineContext) Deadline() (time.Time, bool) {
+	return time.Unix(0, c.deadlineUnixNano.Load()), true
+}
+
+func (c *staleDeadlineContext) Err() error {
+	return nil
+}
+
+func TestDialValidatedAddresses_DeadlineExpiredBeforeContextErr(t *testing.T) {
+	errRefused := errors.New("connection refused")
+
+	t.Run("expired at loop start", func(t *testing.T) {
+		called := 0
+		fakeDial := func(_ context.Context, _ string, _ string) (net.Conn, error) {
+			called++
+			return nil, errRefused
+		}
+
+		ctx := newStaleDeadlineContext(time.Now().Add(-time.Second))
+		_, err := dialValidatedAddressesWith(ctx, "tcp", []string{"127.0.0.1"}, "443", 0, fakeDial)
+		require.Error(t, err)
+		assert.Equal(t, 0, called)
+		assert.True(t, errors.Is(err, context.DeadlineExceeded), "expected DeadlineExceeded, got: %v", err)
+		assert.NotContains(t, err.Error(), "no validated addresses to dial")
+	})
+
+	t.Run("expired after refusal before next attempt", func(t *testing.T) {
+		ctx := newStaleDeadlineContext(time.Now().Add(time.Hour))
+		called := 0
+		fakeDial := func(_ context.Context, _ string, _ string) (net.Conn, error) {
+			called++
+			ctx.deadlineUnixNano.Store(time.Now().Add(-time.Second).UnixNano())
+			return nil, errRefused
+		}
+
+		_, err := dialValidatedAddressesWith(ctx, "tcp", []string{"127.0.0.1", "::1"}, "443", 0, fakeDial)
+		require.Error(t, err)
+		assert.Equal(t, 1, called)
+		assert.True(t, errors.Is(err, errRefused), "expected refusal, got: %v", err)
+		assert.True(t, errors.Is(err, context.DeadlineExceeded), "expected DeadlineExceeded, got: %v", err)
+	})
+
+	t.Run("expired after refusal on final attempt", func(t *testing.T) {
+		ctx := newStaleDeadlineContext(time.Now().Add(time.Hour))
+		called := 0
+		fakeDial := func(_ context.Context, _ string, _ string) (net.Conn, error) {
+			called++
+			ctx.deadlineUnixNano.Store(time.Now().Add(-time.Second).UnixNano())
+			return nil, errRefused
+		}
+
+		_, err := dialValidatedAddressesWith(ctx, "tcp", []string{"127.0.0.1"}, "443", 0, fakeDial)
+		require.Error(t, err)
+		assert.Equal(t, 1, called)
+		assert.True(t, errors.Is(err, errRefused), "expected refusal, got: %v", err)
+		assert.True(t, errors.Is(err, context.DeadlineExceeded), "expected DeadlineExceeded, got: %v", err)
+	})
+
+	t.Run("real timeout slept past before refusal", func(t *testing.T) {
+		fakeDial := func(_ context.Context, _ string, _ string) (net.Conn, error) {
+			time.Sleep(15 * time.Millisecond)
+			return nil, errRefused
+		}
+
+		_, err := dialValidatedAddressesWith(context.Background(), "tcp", []string{"127.0.0.1", "::1"}, "443", 5*time.Millisecond, fakeDial)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, errRefused), "expected refusal, got: %v", err)
+		assert.True(t, errors.Is(err, context.DeadlineExceeded), "expected DeadlineExceeded, got: %v", err)
+	})
+}
