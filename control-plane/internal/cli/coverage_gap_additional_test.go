@@ -779,8 +779,8 @@ func TestVCCommandCoverageHelpers(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, payload, 0o644))
 
 		for _, args := range [][]string{
-			{"verify", path, "--format", "pretty"},
-			{"verify", path, "--format", "json"},
+			{"verify", path, "--format", "pretty", "--issuer", "did:key:issuer"},
+			{"verify", path, "--format", "json", "--issuer", "did:key:issuer"},
 		} {
 			cmd := NewVCCommand()
 			cmd.SetArgs(args)
@@ -799,7 +799,7 @@ func TestEnhancedWorkflowVerificationBranches(t *testing.T) {
 		workflowVC, resolution := signedWorkflowVCForTest(t, "did:key:issuer", []string{"vc-1"})
 		verifier := NewEnhancedVCVerifier(map[string]DIDResolutionInfo{
 			"did:key:issuer": resolution,
-		}, false)
+		}, false).WithTrustPolicy(newIssuerTrustPolicy(VerifyOptions{TrustedIssuers: []string{"did:key:issuer"}}))
 
 		result := verifier.verifyWorkflowVC(workflowVC, []types.ExecutionVC{execVC})
 		require.True(t, result.Valid)
@@ -822,7 +822,7 @@ func TestEnhancedWorkflowVerificationBranches(t *testing.T) {
 
 		verifier := NewEnhancedVCVerifier(map[string]DIDResolutionInfo{
 			"did:key:issuer": resolution,
-		}, false)
+		}, false).WithTrustPolicy(newIssuerTrustPolicy(VerifyOptions{TrustedIssuers: []string{"did:key:issuer"}}))
 
 		result := verifier.verifyWorkflowVC(workflowVC, []types.ExecutionVC{execVC})
 		require.False(t, result.Valid)
@@ -832,7 +832,7 @@ func TestEnhancedWorkflowVerificationBranches(t *testing.T) {
 	})
 
 	t.Run("validate vc structure covers required fields", func(t *testing.T) {
-		verifier := NewEnhancedVCVerifier(nil, false)
+		verifier := NewEnhancedVCVerifier(nil, false).WithTrustPolicy(newIssuerTrustPolicy(VerifyOptions{}))
 		cases := []struct {
 			name string
 			doc  types.VCDocument

@@ -36,7 +36,7 @@ func TestVerifyProvenanceJSON_UnresolvedDIDsFailVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := VerifyProvenanceJSON(raw, VerifyOptions{})
+	res := VerifyProvenanceJSON(raw, VerifyOptions{TrustedIssuers: []string{"did:key:issuer"}})
 	if res.Valid {
 		t.Fatal("expected a chain with unresolved DIDs to fail verification")
 	}
@@ -64,7 +64,7 @@ func TestVerifyProvenanceJSON_UnresolvedDIDsFailVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res = VerifyProvenanceJSON(raw, VerifyOptions{})
+	res = VerifyProvenanceJSON(raw, VerifyOptions{TrustedIssuers: []string{"did:key:issuer"}})
 	if len(res.UnresolvedDIDs) != 0 || unresolvedDIDsWarning(res) != "" {
 		t.Fatalf("expected no unresolved DID warning, got %v", res.UnresolvedDIDs)
 	}
@@ -113,7 +113,7 @@ func TestC8F8VerifiabilityCompatibility(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := basePrefix + tc.fields + `}`
-			result := VerifyProvenanceJSON([]byte(raw), VerifyOptions{})
+			result := VerifyProvenanceJSON([]byte(raw), VerifyOptions{TrustedIssuers: []string{"did:key:issuer"}})
 			if result.Valid != tc.valid {
 				t.Fatalf("valid=%v want=%v: %+v", result.Valid, tc.valid, result.Comprehensive)
 			}

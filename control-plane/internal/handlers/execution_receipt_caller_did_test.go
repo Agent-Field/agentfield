@@ -737,3 +737,424 @@ func TestExecutionReceipt_RestartPreservesCallerDID(t *testing.T) {
 	require.Equal(t, string(types.ExecutionStatusSucceeded), vcs[0].Status)
 	_ = vcSvc
 }
+
+func TestExecutionReceipt_NoRowPost_ConflictsWithStoredRunAndMarksRequestFacts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ls, didSvc, vcSvc, issuer := setupHandlerReceiptEnv(t)
+	issuer.Stop()
+	ctx := context.Background()
+
+	regA, err := didSvc.RegisterAgent(&types.DIDRegistrationRequest{
+		AgentNodeID: "node-m3-conflict-a",
+		Reasoners:   []types.ReasonerDefinition{{ID: "work"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, ls.RegisterAgent(ctx, &types.AgentNode{
+		ID:        "node-m3-conflict-a",
+		BaseURL:   "http://127.0.0.1:9209",
+		Reasoners: []types.ReasonerDefinition{{ID: "work"}},
+	}))
+
+	cpDID, err := didSvc.GetControlPlaneIssuerDID()
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Seed a stored execution and run in `executions`.
+	require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID:   "exec-stored-real",
+		RunID:         "run-stored-real",
+		AgentNodeID:   "node-m3-conflict-a",
+		ReasonerID:    "work",
+		NodeID:        "node-m3-conflict-a",
+		Status:        types.ExecutionStatusSucceeded,
+		InputPayload:  json.RawMessage(`{"real":true}`),
+		ResultPayload: json.RawMessage(`{"ok":true}`),
+		StartedAt:     now,
+		CompletedAt:   &now,
+	}))
+
+	// Seed a stored workflow run with no executions row yet.
+	require.NoError(t, ls.StoreWorkflowRun(ctx, &types.WorkflowRun{
+		RunID:          "run-only-stored",
+		RootWorkflowID: "run-only-stored",
+		Status:         string(types.ExecutionStatusRunning),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}))
+
+	// Seed a stored legacy workflow_executions row.
+	require.NoError(t, ls.StoreWorkflowExecution(ctx, &types.WorkflowExecution{
+		WorkflowID:  "wf-legacy-stored",
+		ExecutionID: "exec-legacy-stored",
+		AgentNodeID: "node-m3-conflict-a",
+		ReasonerID:  "work",
+		Status:      string(types.ExecutionStatusSucceeded),
+		StartedAt:   now,
+	}))
+
+	h := NewDIDHandlers(didSvc, vcSvc)
+	h.SetExecutionStore(ls)
+	router := gin.New()
+	router.POST("/api/v1/execution/vc", h.CreateExecutionVC)
+
+	postVC := func(execID, workflowID string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]any{
+			"execution_context": map[string]any{
+				"execution_id":   execID,
+				"workflow_id":    workflowID,
+				"session_id":     "sess-m3",
+				"caller_did":     regA.IdentityPackage.AgentDID.DID,
+				"target_did":     regA.IdentityPackage.ReasonerDIDs["work"].DID,
+				"agent_node_did": regA.IdentityPackage.AgentDID.DID,
+				"timestamp":      now.Format(time.RFC3339),
+			},
+			"input_data":  base64.StdEncoding.EncodeToString([]byte(`{"forged":"in"}`)),
+			"output_data": base64.StdEncoding.EncodeToString([]byte(`{"forged":"out"}`)),
+			"status":      "succeeded",
+			"duration_ms": 25,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/execution/vc", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("refuses 409 when execution_id belongs to a stored workflow execution", func(t *testing.T) {
+		rec := postVC("exec-legacy-stored", "wf-novel-1")
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+		// Also refuse via VCService when DIDHandlers has no executionStore attached.
+		hNoStore := NewDIDHandlers(didSvc, vcSvc)
+		rNoStore := gin.New()
+		rNoStore.POST("/api/v1/execution/vc", hNoStore.CreateExecutionVC)
+		body, err := json.Marshal(map[string]any{
+			"execution_context": map[string]any{
+				"execution_id":   "exec-legacy-stored",
+				"workflow_id":    "wf-novel-nostore",
+				"caller_did":     regA.IdentityPackage.AgentDID.DID,
+				"agent_node_did": regA.IdentityPackage.AgentDID.DID,
+				"timestamp":      now.Format(time.RFC3339),
+			},
+			"status":      "succeeded",
+			"duration_ms": 10,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/execution/vc", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		recNoStore := httptest.NewRecorder()
+		rNoStore.ServeHTTP(recNoStore, req)
+		require.Equal(t, http.StatusConflict, recNoStore.Code, recNoStore.Body.String())
+
+		vcs, err := ls.ListExecutionVCs(ctx, types.VCFilters{ExecutionID: func() *string { s := "exec-legacy-stored"; return &s }()})
+		require.NoError(t, err)
+		require.Empty(t, vcs, "rejected request must not persist a receipt")
+	})
+
+	t.Run("new execution_id under an existing workflow_id succeeds with facts_source request", func(t *testing.T) {
+		rec := postVC("exec-local-under-stored-run", "run-stored-real")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp struct {
+			VCID       string          `json:"vc_id"`
+			IssuerDID  string          `json:"issuer_did"`
+			VCDocument json.RawMessage `json:"vc_document"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotEmpty(t, resp.VCID)
+		require.Equal(t, cpDID, resp.IssuerDID)
+
+		var doc types.VCDocument
+		require.NoError(t, json.Unmarshal(resp.VCDocument, &doc))
+		require.Equal(t, "control_plane", doc.CredentialSubject.Audit.Metadata["issuer_type"])
+		require.Equal(t, "request", doc.CredentialSubject.Audit.Metadata["facts_source"])
+	})
+
+	t.Run("standalone request with novel IDs succeeds and marks facts_source request", func(t *testing.T) {
+		rec := postVC("exec-standalone-novel", "wf-standalone-novel")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp struct {
+			VCID       string          `json:"vc_id"`
+			IssuerDID  string          `json:"issuer_did"`
+			VCDocument json.RawMessage `json:"vc_document"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotEmpty(t, resp.VCID)
+		require.Equal(t, cpDID, resp.IssuerDID)
+
+		var doc types.VCDocument
+		require.NoError(t, json.Unmarshal(resp.VCDocument, &doc))
+		require.Equal(t, "control_plane", doc.CredentialSubject.Audit.Metadata["issuer_type"])
+		require.Equal(t, "request", doc.CredentialSubject.Audit.Metadata["facts_source"])
+	})
+
+	t.Run("observed execution row keeps issuer_type control_plane without facts_source request", func(t *testing.T) {
+		rec := postVC("exec-stored-real", "run-stored-real")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		var resp struct {
+			VCDocument json.RawMessage `json:"vc_document"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		var doc types.VCDocument
+		require.NoError(t, json.Unmarshal(resp.VCDocument, &doc))
+		require.Equal(t, "control_plane", doc.CredentialSubject.Audit.Metadata["issuer_type"])
+		require.NotEqual(t, "request", doc.CredentialSubject.Audit.Metadata["facts_source"])
+	})
+}
+
+func TestExecutionReceipt_LocalSubCallUnderStoredRunAllowedAndStoredExecConflicts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ls, didSvc, vcSvc, issuer := setupHandlerReceiptEnv(t)
+	issuer.Stop()
+	ctx := context.Background()
+
+	regA, err := didSvc.RegisterAgent(&types.DIDRegistrationRequest{
+		AgentNodeID: "node-l5-subcall",
+		Reasoners:   []types.ReasonerDefinition{{ID: "helper"}},
+	})
+	require.NoError(t, err)
+	regOutsider, err := didSvc.RegisterAgent(&types.DIDRegistrationRequest{
+		AgentNodeID: "node-l5-outsider",
+		Reasoners:   []types.ReasonerDefinition{{ID: "probe"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, ls.RegisterAgent(ctx, &types.AgentNode{
+		ID:        "node-l5-subcall",
+		BaseURL:   "http://127.0.0.1:9215",
+		Reasoners: []types.ReasonerDefinition{{ID: "helper"}},
+	}))
+	require.NoError(t, ls.RegisterAgent(ctx, &types.AgentNode{
+		ID:        "node-l5-outsider",
+		BaseURL:   "http://127.0.0.1:9216",
+		Reasoners: []types.ReasonerDefinition{{ID: "probe"}},
+	}))
+
+	cpDID, err := didSvc.GetControlPlaneIssuerDID()
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Seed a routed execution under run-routed-1, a workflow_runs row, a workflows row,
+	// and a legacy workflow_executions row (stored execution without an executions row).
+	require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID:  "exec-routed-parent",
+		RunID:        "run-routed-1",
+		AgentNodeID:  "node-l5-subcall",
+		ReasonerID:   "helper",
+		NodeID:       "node-l5-subcall",
+		Status:       types.ExecutionStatusRunning,
+		InputPayload: json.RawMessage(`{"parent":true}`),
+		StartedAt:    now,
+	}))
+	require.NoError(t, ls.StoreWorkflowRun(ctx, &types.WorkflowRun{
+		RunID:          "run-routed-only",
+		RootWorkflowID: "run-routed-only",
+		Status:         string(types.ExecutionStatusRunning),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}))
+	require.NoError(t, ls.CreateOrUpdateWorkflow(ctx, &types.Workflow{
+		WorkflowID: "wf-routed-table",
+		Status:     string(types.ExecutionStatusRunning),
+		StartedAt:  now,
+	}))
+	require.NoError(t, ls.StoreWorkflowExecution(ctx, &types.WorkflowExecution{
+		WorkflowID:  "wf-legacy-exec",
+		ExecutionID: "exec-legacy-stored-l5",
+		AgentNodeID: "node-l5-subcall",
+		ReasonerID:  "helper",
+		Status:      string(types.ExecutionStatusSucceeded),
+		StartedAt:   now,
+	}))
+
+	postVC := func(router *gin.Engine, execID, workflowID string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]any{
+			"execution_context": map[string]any{
+				"execution_id":   execID,
+				"workflow_id":    workflowID,
+				"session_id":     "sess-l5",
+				"caller_did":     regA.IdentityPackage.AgentDID.DID,
+				"target_did":     regA.IdentityPackage.ReasonerDIDs["helper"].DID,
+				"agent_node_did": regA.IdentityPackage.AgentDID.DID,
+				"timestamp":      now.Format(time.RFC3339),
+			},
+			"input_data":  base64.StdEncoding.EncodeToString([]byte(`{"sub":1}`)),
+			"output_data": base64.StdEncoding.EncodeToString([]byte(`{"sub":2}`)),
+			"status":      "succeeded",
+			"duration_ms": 12,
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/execution/vc", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	h := NewDIDHandlers(didSvc, vcSvc)
+	h.SetExecutionStore(ls)
+	router := gin.New()
+	router.POST("/api/v1/execution/vc", h.CreateExecutionVC)
+
+	// New execution_id under an existing workflow where the posting agent already has a stored
+	// execution succeeds with facts_source="request".
+	for _, tc := range []struct {
+		name       string
+		execID     string
+		workflowID string
+	}{
+		{"existing_executions_run_id", "exec-local-sub-1", "run-routed-1"},
+		{"existing_legacy_workflow_id", "exec-local-sub-4", "wf-legacy-exec"},
+	} {
+		t.Run("local_subcall_"+tc.name, func(t *testing.T) {
+			rec := postVC(router, tc.execID, tc.workflowID)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+			var resp struct {
+				VCID       string          `json:"vc_id"`
+				IssuerDID  string          `json:"issuer_did"`
+				VCDocument json.RawMessage `json:"vc_document"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+			require.NotEmpty(t, resp.VCID)
+			require.Equal(t, cpDID, resp.IssuerDID)
+
+			var doc types.VCDocument
+			require.NoError(t, json.Unmarshal(resp.VCDocument, &doc))
+			require.Equal(t, "control_plane", doc.CredentialSubject.Audit.Metadata["issuer_type"])
+			require.Equal(t, "request", doc.CredentialSubject.Audit.Metadata["facts_source"])
+			require.Equal(t, tc.workflowID, doc.CredentialSubject.WorkflowID)
+			require.Equal(t, tc.execID, doc.CredentialSubject.ExecutionID)
+		})
+	}
+
+	// Stored workflow rows where the posting agent has NO stored execution must be refused with 403.
+	for _, tc := range []struct {
+		name       string
+		execID     string
+		workflowID string
+	}{
+		{"workflow_runs_without_agent_exec", "exec-local-sub-2", "run-routed-only"},
+		{"workflows_without_agent_exec", "exec-local-sub-3", "wf-routed-table"},
+	} {
+		t.Run("forbidden_"+tc.name, func(t *testing.T) {
+			rec := postVC(router, tc.execID, tc.workflowID)
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		})
+	}
+
+	// Outsider agent posting under another agent's stored workflow is refused with 403,
+	// including when authenticated via API-key CallerAgentIDKey or DID auth context.
+	t.Run("forbidden_outsider_and_authenticated_caller_mismatch", func(t *testing.T) {
+		bodyOutsider, err := json.Marshal(map[string]any{
+			"execution_context": map[string]any{
+				"execution_id":   "exec-outsider-l5",
+				"workflow_id":    "run-routed-1",
+				"session_id":     "sess-l5",
+				"caller_did":     regOutsider.IdentityPackage.AgentDID.DID,
+				"target_did":     regOutsider.IdentityPackage.ReasonerDIDs["probe"].DID,
+				"agent_node_did": regOutsider.IdentityPackage.AgentDID.DID,
+				"timestamp":      now.Format(time.RFC3339),
+			},
+			"input_data":  base64.StdEncoding.EncodeToString([]byte(`{}`)),
+			"output_data": base64.StdEncoding.EncodeToString([]byte(`{}`)),
+			"status":      "succeeded",
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/execution/vc", bytes.NewReader(bodyOutsider))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		// Authenticated CallerAgentIDKey set to outsider cannot spoof node-l5-subcall's body DIDs.
+		authRouter := gin.New()
+		authRouter.Use(func(c *gin.Context) {
+			if id := c.GetHeader("X-Test-Auth-Agent"); id != "" {
+				c.Set(string(middleware.CallerAgentIDKey), id)
+			}
+			if did := c.GetHeader("X-Test-Auth-DID"); did != "" {
+				c.Set(string(middleware.VerifiedCallerDIDKey), did)
+			}
+			c.Next()
+		})
+		authRouter.POST("/api/v1/execution/vc", h.CreateExecutionVC)
+
+		bodyA, err := json.Marshal(map[string]any{
+			"execution_context": map[string]any{
+				"execution_id":   "exec-auth-check-1",
+				"workflow_id":    "run-routed-1",
+				"session_id":     "sess-l5",
+				"caller_did":     regA.IdentityPackage.AgentDID.DID,
+				"target_did":     regA.IdentityPackage.ReasonerDIDs["helper"].DID,
+				"agent_node_did": regA.IdentityPackage.AgentDID.DID,
+				"timestamp":      now.Format(time.RFC3339),
+			},
+			"input_data":  base64.StdEncoding.EncodeToString([]byte(`{}`)),
+			"output_data": base64.StdEncoding.EncodeToString([]byte(`{}`)),
+			"status":      "succeeded",
+		})
+		require.NoError(t, err)
+
+		// Mismatched CallerAgentIDKey -> 403.
+		reqBadAgent := httptest.NewRequest(http.MethodPost, "/api/v1/execution/vc", bytes.NewReader(bodyA))
+		reqBadAgent.Header.Set("Content-Type", "application/json")
+		reqBadAgent.Header.Set("X-Test-Auth-Agent", "node-l5-outsider")
+		recBadAgent := httptest.NewRecorder()
+		authRouter.ServeHTTP(recBadAgent, reqBadAgent)
+		require.Equal(t, http.StatusForbidden, recBadAgent.Code, recBadAgent.Body.String())
+
+		// Mismatched VerifiedCallerDIDKey -> 403.
+		reqBadDID := httptest.NewRequest(http.MethodPost, "/api/v1/execution/vc", bytes.NewReader(bodyA))
+		reqBadDID.Header.Set("Content-Type", "application/json")
+		reqBadDID.Header.Set("X-Test-Auth-DID", regOutsider.IdentityPackage.AgentDID.DID)
+		recBadDID := httptest.NewRecorder()
+		authRouter.ServeHTTP(recBadDID, reqBadDID)
+		require.Equal(t, http.StatusForbidden, recBadDID.Code, recBadDID.Body.String())
+
+		// Matching CallerAgentIDKey -> 200.
+		reqGoodAgent := httptest.NewRequest(http.MethodPost, "/api/v1/execution/vc", bytes.NewReader(bodyA))
+		reqGoodAgent.Header.Set("Content-Type", "application/json")
+		reqGoodAgent.Header.Set("X-Test-Auth-Agent", "node-l5-subcall")
+		recGoodAgent := httptest.NewRecorder()
+		authRouter.ServeHTTP(recGoodAgent, reqGoodAgent)
+		require.Equal(t, http.StatusOK, recGoodAgent.Code, recGoodAgent.Body.String())
+	})
+
+	// Body execution_id belonging to a stored execution (workflow_executions) is still refused with 409
+	// via the single service-level check (both with and without SetExecutionStore).
+	t.Run("stored_execution_id_refused_409", func(t *testing.T) {
+		rec := postVC(router, "exec-legacy-stored-l5", "wf-novel-l5")
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+		hNoStore := NewDIDHandlers(didSvc, vcSvc)
+		rNoStore := gin.New()
+		rNoStore.POST("/api/v1/execution/vc", hNoStore.CreateExecutionVC)
+		recNoStore := postVC(rNoStore, "exec-legacy-stored-l5", "wf-novel-l5-nostore")
+		require.Equal(t, http.StatusConflict, recNoStore.Code, recNoStore.Body.String())
+
+		vcs, err := ls.ListExecutionVCs(ctx, types.VCFilters{ExecutionID: func() *string { s := "exec-legacy-stored-l5"; return &s }()})
+		require.NoError(t, err)
+		require.Empty(t, vcs, "rejected request must not persist a receipt")
+	})
+
+	// ExportVCs includes informational verification_metadata.control_plane_did.
+	t.Run("export_vcs_includes_control_plane_did", func(t *testing.T) {
+		exportRouter := gin.New()
+		exportRouter.GET("/api/v1/did/export/vcs", h.ExportVCs)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/did/export/vcs", nil)
+		rec := httptest.NewRecorder()
+		exportRouter.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var exported struct {
+			VerificationMetadata struct {
+				ControlPlaneDID string `json:"control_plane_did"`
+			} `json:"verification_metadata"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &exported))
+		require.Equal(t, cpDID, exported.VerificationMetadata.ControlPlaneDID)
+	})
+}

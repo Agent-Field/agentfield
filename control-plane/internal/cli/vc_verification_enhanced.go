@@ -6,15 +6,123 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
 
+// IssuerTrustPolicy decides whether a credential's issuer DID is trusted.
+// A nil policy trusts no one.
+type IssuerTrustPolicy struct {
+	pinned        map[string]struct{}
+	pinnedSorted  []string
+	check         func(issuerDID string, execVC *types.ExecutionVC) bool
+	checkWorkflow func(issuerDID string, workflowVC *types.WorkflowVC) bool
+	serverMode    bool
+}
+
+func newIssuerTrustPolicy(options VerifyOptions) *IssuerTrustPolicy {
+	pinned := make(map[string]struct{}, len(options.TrustedIssuers))
+	pinnedSorted := make([]string, 0, len(options.TrustedIssuers))
+	for _, did := range options.TrustedIssuers {
+		if trimmed := strings.TrimSpace(did); trimmed != "" {
+			if _, exists := pinned[trimmed]; !exists {
+				pinned[trimmed] = struct{}{}
+				pinnedSorted = append(pinnedSorted, trimmed)
+			}
+		}
+	}
+	sort.Strings(pinnedSorted)
+	return &IssuerTrustPolicy{
+		pinned:        pinned,
+		pinnedSorted:  pinnedSorted,
+		check:         options.TrustedIssuerFunc,
+		checkWorkflow: options.TrustedWorkflowIssuerFunc,
+		serverMode:    options.ServerMode,
+	}
+}
+
+func (p *IssuerTrustPolicy) isTrusted(issuerDID string, execVC *types.ExecutionVC) bool {
+	if p == nil {
+		return false
+	}
+	issuerDID = strings.TrimSpace(issuerDID)
+	if issuerDID == "" {
+		return false
+	}
+	if _, ok := p.pinned[issuerDID]; ok {
+		return true
+	}
+	if p.check != nil {
+		return p.check(issuerDID, execVC)
+	}
+	return false
+}
+
+func (p *IssuerTrustPolicy) isTrustedWorkflow(issuerDID string, workflowVC *types.WorkflowVC) bool {
+	if p == nil {
+		return false
+	}
+	issuerDID = strings.TrimSpace(issuerDID)
+	if issuerDID == "" {
+		return false
+	}
+	if _, ok := p.pinned[issuerDID]; ok {
+		return true
+	}
+	if p.checkWorkflow != nil {
+		return p.checkWorkflow(issuerDID, workflowVC)
+	}
+	if p.check != nil {
+		return p.check(issuerDID, nil)
+	}
+	return false
+}
+
+func (p *IssuerTrustPolicy) expectedPinnedString() string {
+	if p == nil || len(p.pinnedSorted) == 0 {
+		return ""
+	}
+	return strings.Join(p.pinnedSorted, ", ")
+}
+
+func (p *IssuerTrustPolicy) untrustedReason(issuers ...string) string {
+	if p != nil && p.serverMode {
+		return "issuer not trusted"
+	}
+	if p == nil || len(p.pinnedSorted) == 0 {
+		return "issuer not pinned: pass --issuer"
+	}
+	seen := make(map[string]struct{}, len(issuers))
+	unique := make([]string, 0, len(issuers))
+	for _, iss := range issuers {
+		trimmed := strings.TrimSpace(iss)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; !ok {
+			seen[trimmed] = struct{}{}
+			unique = append(unique, trimmed)
+		}
+	}
+	pinnedStr := strings.Join(p.pinnedSorted, ", ")
+	if len(unique) == 0 {
+		return fmt.Sprintf("issuer not trusted: pinned %s", pinnedStr)
+	}
+	return fmt.Sprintf("issuer not trusted: pinned %s, receipt signed by %s", pinnedStr, strings.Join(unique, ", "))
+}
+
+func (p *IssuerTrustPolicy) untrustedMessage(issuers ...string) string {
+	return "valid signature, " + p.untrustedReason(issuers...)
+}
+
 // EnhancedVCVerifier provides comprehensive VC verification with all integrity checks
 type EnhancedVCVerifier struct {
 	didResolutions map[string]DIDResolutionInfo
 	verbose        bool
+	trustPolicy    *IssuerTrustPolicy
 }
 
 // NewEnhancedVCVerifier creates a new enhanced VC verifier
@@ -23,6 +131,12 @@ func NewEnhancedVCVerifier(didResolutions map[string]DIDResolutionInfo, verbose 
 		didResolutions: didResolutions,
 		verbose:        verbose,
 	}
+}
+
+// WithTrustPolicy configures issuer trust enforcement on the verifier.
+func (v *EnhancedVCVerifier) WithTrustPolicy(policy *IssuerTrustPolicy) *EnhancedVCVerifier {
+	v.trustPolicy = policy
+	return v
 }
 
 // VerificationIssue represents a specific verification problem
@@ -40,6 +154,7 @@ type VerificationIssue struct {
 type ComprehensiveVerificationResult struct {
 	Valid                 bool                    `json:"valid"`
 	OverallScore          float64                 `json:"overall_score"` // 0-100
+	CallerReportedFacts   bool                    `json:"caller_reported_facts,omitempty"`
 	CriticalIssues        []VerificationIssue     `json:"critical_issues"`
 	Warnings              []VerificationIssue     `json:"warnings"`
 	ComponentResults      []ComponentVerification `json:"component_results"`
@@ -55,6 +170,7 @@ type WorkflowVerification struct {
 	WorkflowID           string              `json:"workflow_id"`
 	Valid                bool                `json:"valid"`
 	SignatureValid       bool                `json:"signature_valid"`
+	IssuerTrusted        bool                `json:"issuer_trusted"`
 	ComponentConsistency bool                `json:"component_consistency"`
 	TimestampConsistency bool                `json:"timestamp_consistency"`
 	StatusConsistency    bool                `json:"status_consistency"`
@@ -77,6 +193,7 @@ type SecurityAnalysis struct {
 	SignatureStrength string              `json:"signature_strength"`
 	KeyValidation     bool                `json:"key_validation"`
 	DIDAuthenticity   bool                `json:"did_authenticity"`
+	TrustedIssuer     bool                `json:"trusted_issuer"`
 	ReplayProtection  bool                `json:"replay_protection"`
 	TamperEvidence    []string            `json:"tamper_evidence"`
 	SecurityScore     float64             `json:"security_score"`
@@ -123,15 +240,38 @@ func (v *EnhancedVCVerifier) VerifyEnhancedVCChain(chain EnhancedVCChain) *Compr
 	for _, execVC := range chain.ExecutionVCs {
 		compResult := v.verifyExecutionVCComprehensive(execVC)
 		result.ComponentResults = append(result.ComponentResults, compResult)
+		if compResult.CallerReported {
+			result.CallerReportedFacts = true
+			result.Warnings = append(result.Warnings, VerificationIssue{
+				Type:        "facts_source_request",
+				Severity:    "warning",
+				Component:   execVC.VCID,
+				Field:       "credentialSubject.audit.metadata.facts_source",
+				Actual:      compResult.FactsSource,
+				Description: "facts reported by the caller (not observed by the control plane)",
+			})
+		}
 
 		// Collect issues
 		if !compResult.Valid {
-			result.CriticalIssues = append(result.CriticalIssues, VerificationIssue{
-				Type:        "execution_vc_invalid",
-				Severity:    "critical",
-				Component:   execVC.VCID,
-				Description: fmt.Sprintf("Execution VC %s failed verification", execVC.VCID),
-			})
+			if compResult.SignatureValid && !compResult.IssuerTrusted && compResult.Error == v.trustPolicy.untrustedMessage(compResult.IssuerDID) {
+				result.CriticalIssues = append(result.CriticalIssues, VerificationIssue{
+					Type:        "trusted_issuer",
+					Severity:    "critical",
+					Component:   execVC.VCID,
+					Field:       "issuer",
+					Expected:    v.trustPolicy.expectedPinnedString(),
+					Actual:      compResult.IssuerDID,
+					Description: compResult.Error,
+				})
+			} else {
+				result.CriticalIssues = append(result.CriticalIssues, VerificationIssue{
+					Type:        "execution_vc_invalid",
+					Severity:    "critical",
+					Component:   execVC.VCID,
+					Description: fmt.Sprintf("Execution VC %s failed verification", execVC.VCID),
+				})
+			}
 		}
 	}
 
@@ -148,6 +288,30 @@ func (v *EnhancedVCVerifier) VerifyEnhancedVCChain(chain EnhancedVCChain) *Compr
 
 	// 4. Perform security analysis
 	result.SecurityAnalysis = v.performSecurityAnalysis(chain)
+
+	allTrusted := len(result.ComponentResults) > 0 || result.WorkflowVerification != nil
+	for _, comp := range result.ComponentResults {
+		if !comp.IssuerTrusted {
+			allTrusted = false
+		}
+	}
+	if result.WorkflowVerification != nil && !result.WorkflowVerification.IssuerTrusted {
+		allTrusted = false
+	}
+	result.SecurityAnalysis.TrustedIssuer = allTrusted
+	if !allTrusted {
+		result.SecurityAnalysis.DIDAuthenticity = false
+		result.SecurityAnalysis.SecurityScore -= 30.0
+		if result.SecurityAnalysis.SecurityScore < 0 {
+			result.SecurityAnalysis.SecurityScore = 0
+		}
+		result.SecurityAnalysis.Issues = append(result.SecurityAnalysis.Issues, VerificationIssue{
+			Type:        "trusted_issuer",
+			Severity:    "critical",
+			Field:       "issuer",
+			Description: "one or more credential issuers are not trusted",
+		})
+	}
 
 	// 5. Perform compliance checks
 	result.ComplianceChecks = v.performComplianceChecks(chain)
@@ -178,6 +342,8 @@ func (v *EnhancedVCVerifier) verifyExecutionVCComprehensive(execVC types.Executi
 		result.Error = fmt.Sprintf("Failed to parse VC document: %v", err)
 		return result
 	}
+	result.FactsSource = extractFactsSource(vcDoc)
+	result.CallerReported = result.FactsSource == "request"
 
 	// CRITICAL CHECK 1: Metadata consistency between top-level and VC document
 	if execVC.IssuerDID != vcDoc.Issuer {
@@ -282,6 +448,14 @@ func (v *EnhancedVCVerifier) verifyExecutionVCComprehensive(execVC types.Executi
 		return result
 	}
 
+	// CRITICAL CHECK 13: Trusted issuer verification (separate from signature validity)
+	result.IssuerTrusted = v.trustPolicy.isTrusted(vcDoc.Issuer, &execVC)
+	if !result.IssuerTrusted {
+		result.Valid = false
+		result.Error = v.trustPolicy.untrustedMessage(vcDoc.Issuer)
+		return result
+	}
+
 	return result
 }
 
@@ -340,6 +514,22 @@ func (v *EnhancedVCVerifier) verifyWorkflowVC(workflowVC types.WorkflowVC, execu
 			Field:       "issuer_did",
 			Description: fmt.Sprintf("Missing DID resolution for workflow issuer %s", workflowVCDoc.Issuer),
 		})
+	}
+
+	if result.SignatureValid {
+		result.IssuerTrusted = v.trustPolicy.isTrustedWorkflow(workflowVCDoc.Issuer, &workflowVC)
+		if !result.IssuerTrusted {
+			result.Valid = false
+			result.Issues = append(result.Issues, VerificationIssue{
+				Type:        "trusted_issuer",
+				Severity:    "critical",
+				Component:   "workflow_vc",
+				Field:       "issuer",
+				Expected:    v.trustPolicy.expectedPinnedString(),
+				Actual:      workflowVCDoc.Issuer,
+				Description: v.trustPolicy.untrustedMessage(workflowVCDoc.Issuer),
+			})
+		}
 	}
 
 	// Check component VC consistency
@@ -557,24 +747,45 @@ func (v *EnhancedVCVerifier) checkExecutionVCMetadataConsistency(execVC types.Ex
 }
 
 func (v *EnhancedVCVerifier) checkComponentVCConsistency(workflowVC types.WorkflowVC, executionVCs []types.ExecutionVC) bool {
-	// Check if component VC count matches
-	if len(workflowVC.ComponentVCs) != len(executionVCs) {
+	storedVCs := make([]types.ExecutionVC, 0, len(executionVCs))
+	for _, execVC := range executionVCs {
+		if !isCallerReportedExecutionVC(execVC) {
+			storedVCs = append(storedVCs, execVC)
+		}
+	}
+
+	// Check if component VC count matches control-plane-stored execution VCs.
+	if len(workflowVC.ComponentVCs) != len(storedVCs) {
 		return false
 	}
 
-	// Check if all execution VC IDs are in component list
-	componentSet := make(map[string]bool)
+	// Check if all stored execution VC IDs are in component list with no extras.
+	componentSet := make(map[string]bool, len(workflowVC.ComponentVCs))
 	for _, vcID := range workflowVC.ComponentVCs {
 		componentSet[vcID] = true
 	}
+	if len(componentSet) != len(workflowVC.ComponentVCs) {
+		return false
+	}
 
-	for _, execVC := range executionVCs {
+	for _, execVC := range storedVCs {
 		if !componentSet[execVC.VCID] {
 			return false
 		}
 	}
 
 	return true
+}
+
+func isCallerReportedExecutionVC(execVC types.ExecutionVC) bool {
+	if len(execVC.VCDocument) == 0 {
+		return false
+	}
+	var vcDoc types.VCDocument
+	if err := json.Unmarshal(execVC.VCDocument, &vcDoc); err != nil {
+		return false
+	}
+	return extractFactsSource(vcDoc) == "request"
 }
 
 func (v *EnhancedVCVerifier) checkTimestampConsistency(workflowVC types.WorkflowVC, executionVCs []types.ExecutionVC) bool {
@@ -648,4 +859,16 @@ func (v *EnhancedVCVerifier) isStatusConsistent(metadataStatus, vcDocStatus stri
 func hasVCDocument(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && string(trimmed) != "null"
+}
+
+func extractFactsSource(vcDoc types.VCDocument) string {
+	if raw, ok := vcDoc.CredentialSubject.Audit.Metadata["facts_source"].(string); ok {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			return trimmed
+		}
+	}
+	if issuerType, _ := vcDoc.CredentialSubject.Audit.Metadata["issuer_type"].(string); strings.TrimSpace(issuerType) == "control_plane" {
+		return "control_plane"
+	}
+	return "unspecified"
 }

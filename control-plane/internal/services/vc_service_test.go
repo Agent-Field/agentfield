@@ -271,13 +271,16 @@ func TestVCService_GenerateExecutionVC_Success(t *testing.T) {
 	require.Greater(t, vc.DocumentSize, int64(0))
 
 	// Verify VC document structure
+	cpDID, err := didService.GetControlPlaneIssuerDID()
+	require.NoError(t, err)
 	var vcDoc types.VCDocument
 	err = json.Unmarshal(vc.VCDocument, &vcDoc)
 	require.NoError(t, err)
 	require.NotEmpty(t, vcDoc.Context)
 	require.NotEmpty(t, vcDoc.Type)
 	require.NotEmpty(t, vcDoc.ID)
-	require.Equal(t, callerDID, vcDoc.Issuer)
+	require.Equal(t, cpDID, vc.IssuerDID)
+	require.Equal(t, cpDID, vcDoc.Issuer)
 	require.NotEmpty(t, vcDoc.IssuanceDate)
 	require.NotEmpty(t, vcDoc.Proof.ProofValue)
 	require.Equal(t, "Ed25519Signature2020", vcDoc.Proof.Type)
@@ -1015,52 +1018,97 @@ func TestVCService_CreateWorkflowVC_Success(t *testing.T) {
 	regResp, err := didService.RegisterAgent(req)
 	require.NoError(t, err)
 	require.True(t, regResp.Success)
+	require.NoError(t, provider.RegisterAgent(ctx, &types.AgentNode{
+		ID:        "agent-workflow-vc",
+		BaseURL:   "http://127.0.0.1:9101",
+		Reasoners: []types.ReasonerDefinition{{ID: "reasoner1"}},
+	}))
 
 	callerDID := regResp.IdentityPackage.ReasonerDIDs["reasoner1"].DID
+	now := time.Now().UTC().Truncate(time.Second)
+	sessionID := "session-1"
 
-	// Generate some execution VCs
-	execCtx1 := &types.ExecutionContext{
+	// Create stored execution records so the receipts are control-plane-observed.
+	for i, execID := range []string{"exec-1", "exec-2"} {
+		ts := now.Add(time.Duration(i) * time.Second)
+		require.NoError(t, provider.CreateExecutionRecord(ctx, &types.Execution{
+			ExecutionID:   execID,
+			RunID:         "workflow-1",
+			SessionID:     &sessionID,
+			AgentNodeID:   "agent-workflow-vc",
+			ReasonerID:    "reasoner1",
+			NodeID:        "agent-workflow-vc",
+			Status:        types.ExecutionStatusSucceeded,
+			InputPayload:  json.RawMessage(`{"input": "1"}`),
+			ResultPayload: json.RawMessage(`{"output": "1"}`),
+			StartedAt:     ts,
+			CompletedAt:   &ts,
+		}))
+	}
+
+	vc1, err := vcService.GenerateExecutionVC(&types.ExecutionContext{
 		ExecutionID:  "exec-1",
 		WorkflowID:   "workflow-1",
-		SessionID:    "session-1",
+		SessionID:    sessionID,
 		CallerDID:    callerDID,
 		TargetDID:    "",
 		AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
-		Timestamp:    time.Now(),
-	}
-
-	vc1, err := vcService.GenerateExecutionVC(execCtx1, []byte(`{"input": "1"}`), []byte(`{"output": "1"}`), "succeeded", nil, 100)
+		Timestamp:    now,
+	}, []byte(`{"input": "1"}`), []byte(`{"output": "1"}`), "succeeded", nil, 100)
 	require.NoError(t, err)
 
-	execCtx2 := &types.ExecutionContext{
+	vc2, err := vcService.GenerateExecutionVC(&types.ExecutionContext{
 		ExecutionID:  "exec-2",
 		WorkflowID:   "workflow-1",
-		SessionID:    "session-1",
+		SessionID:    sessionID,
 		CallerDID:    callerDID,
 		TargetDID:    "",
 		AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
-		Timestamp:    time.Now(),
-	}
-
-	vc2, err := vcService.GenerateExecutionVC(execCtx2, []byte(`{"input": "2"}`), []byte(`{"output": "2"}`), "succeeded", nil, 200)
+		Timestamp:    now.Add(time.Second),
+	}, []byte(`{"input": "2"}`), []byte(`{"output": "2"}`), "succeeded", nil, 200)
 	require.NoError(t, err)
 
-	// Create workflow VC
-	workflowVC, err := vcService.CreateWorkflowVC("workflow-1", "session-1", []string{vc1.VCID, vc2.VCID})
+	// Also create a caller-reported failed local sub-call; CreateWorkflowVC must exclude it.
+	reqVC, err := vcService.GenerateExecutionVC(&types.ExecutionContext{
+		ExecutionID:  "exec-local-req-1",
+		WorkflowID:   "workflow-1",
+		SessionID:    sessionID,
+		CallerDID:    regResp.IdentityPackage.AgentDID.DID,
+		TargetDID:    callerDID,
+		AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
+		Timestamp:    now.Add(2 * time.Second),
+	}, []byte(`{"input": "3"}`), nil, "failed", stringPtr("caller-reported failure"), 50)
+	require.NoError(t, err)
+
+	// Create workflow VC: caller-supplied execution_vc_ids (including truncated subsets,
+	// fake IDs, or request-sourced IDs) and session_id are ignored; the signed document
+	// always reflects all control-plane-stored execution VCs for the workflow.
+	workflowVC, err := vcService.CreateWorkflowVC("workflow-1", "spoofed-session", []string{vc1.VCID, reqVC.VCID, "vc-fake"})
 	require.NoError(t, err)
 	require.NotNil(t, workflowVC)
 	require.Equal(t, "workflow-1", workflowVC.WorkflowID)
 	require.Equal(t, "session-1", workflowVC.SessionID)
-	require.Len(t, workflowVC.ComponentVCs, 2)
+	require.Equal(t, "succeeded", workflowVC.Status)
+	require.ElementsMatch(t, []string{vc1.VCID, vc2.VCID}, workflowVC.ComponentVCs)
 	require.Equal(t, 2, workflowVC.TotalSteps)
 	require.Equal(t, 2, workflowVC.CompletedSteps)
 	require.NotEmpty(t, workflowVC.WorkflowVCID)
+	require.NotEmpty(t, workflowVC.VCDocument)
+	require.NotEmpty(t, workflowVC.Signature)
 
 	// Verify workflow VC was stored - GetWorkflowVC looks up by workflow_vc_id, not workflow_id
 	storedVC, err := provider.GetWorkflowVC(ctx, workflowVC.WorkflowVCID)
 	require.NoError(t, err)
 	require.NotNil(t, storedVC)
 	require.Equal(t, workflowVC.WorkflowVCID, storedVC.WorkflowVCID)
+
+	// Unknown workflow returns ErrWorkflowNotFound and writes no row.
+	missingWF, err := vcService.CreateWorkflowVC("workflow-does-not-exist", "sess-x", []string{"vc-fake-1"})
+	require.ErrorIs(t, err, ErrWorkflowNotFound)
+	require.Nil(t, missingWF)
+	missingRows, err := provider.ListWorkflowVCs(ctx, "workflow-does-not-exist")
+	require.NoError(t, err)
+	require.Empty(t, missingRows)
 }
 
 func TestVCService_QueryExecutionVCs_DisabledSystem(t *testing.T) {
@@ -1202,7 +1250,7 @@ func TestVCService_ListWorkflowVCs_DisabledSystem(t *testing.T) {
 }
 
 func TestVCService_ListWorkflowVCs_Success(t *testing.T) {
-	vcService, didService, _, _ := setupVCTestEnvironment(t)
+	vcService, didService, provider, ctx := setupVCTestEnvironment(t)
 
 	// Register an agent
 	req := &types.DIDRegistrationRequest{
@@ -1215,6 +1263,21 @@ func TestVCService_ListWorkflowVCs_Success(t *testing.T) {
 	require.True(t, regResp.Success)
 
 	callerDID := regResp.IdentityPackage.ReasonerDIDs["reasoner1"].DID
+	sessList := "session-list"
+	nowList := time.Now().UTC()
+	require.NoError(t, provider.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID:   "exec-list-1",
+		RunID:         "workflow-list",
+		SessionID:     &sessList,
+		AgentNodeID:   "agent-list-workflow",
+		ReasonerID:    "reasoner1",
+		NodeID:        "agent-list-workflow",
+		Status:        types.ExecutionStatusSucceeded,
+		InputPayload:  json.RawMessage(`{"input": "test"}`),
+		ResultPayload: json.RawMessage(`{"output": "result"}`),
+		StartedAt:     nowList,
+		CompletedAt:   &nowList,
+	}))
 
 	// Generate execution VC
 	execCtx := &types.ExecutionContext{
@@ -1224,7 +1287,7 @@ func TestVCService_ListWorkflowVCs_Success(t *testing.T) {
 		CallerDID:    callerDID,
 		TargetDID:    "",
 		AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
-		Timestamp:    time.Now(),
+		Timestamp:    nowList,
 	}
 
 	vc, err := vcService.GenerateExecutionVC(execCtx, []byte(`{"input": "test"}`), []byte(`{"output": "result"}`), "succeeded", nil, 100)
@@ -1464,7 +1527,7 @@ func TestVCService_VerifyWorkflowVCComprehensive_SingleComponentVCValid(t *testi
 }
 
 func TestVCService_DetermineWorkflowStatus(t *testing.T) {
-	vcService, didService, _, _ := setupVCTestEnvironment(t)
+	vcService, didService, provider, ctx := setupVCTestEnvironment(t)
 
 	// Register an agent
 	req := &types.DIDRegistrationRequest{
@@ -1475,18 +1538,55 @@ func TestVCService_DetermineWorkflowStatus(t *testing.T) {
 	regResp, err := didService.RegisterAgent(req)
 	require.NoError(t, err)
 	require.True(t, regResp.Success)
+	require.NoError(t, provider.RegisterAgent(ctx, &types.AgentNode{
+		ID:        "agent-status",
+		BaseURL:   "http://127.0.0.1:9102",
+		Reasoners: []types.ReasonerDefinition{{ID: "reasoner1"}},
+	}))
 
 	callerDID := regResp.IdentityPackage.ReasonerDIDs["reasoner1"].DID
+	now := time.Now().UTC().Truncate(time.Second)
+	sessionID := "session-status"
 
-	// Create VCs with different statuses
+	require.NoError(t, provider.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID:   "exec-status-1",
+		RunID:         "workflow-status",
+		SessionID:     &sessionID,
+		AgentNodeID:   "agent-status",
+		ReasonerID:    "reasoner1",
+		NodeID:        "agent-status",
+		Status:        types.ExecutionStatusSucceeded,
+		InputPayload:  json.RawMessage(`{"input": "1"}`),
+		ResultPayload: json.RawMessage(`{"output": "1"}`),
+		StartedAt:     now,
+		CompletedAt:   &now,
+	}))
+	errMsg := "error"
+	later := now.Add(time.Second)
+	require.NoError(t, provider.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID:   "exec-status-2",
+		RunID:         "workflow-status",
+		SessionID:     &sessionID,
+		AgentNodeID:   "agent-status",
+		ReasonerID:    "reasoner1",
+		NodeID:        "agent-status",
+		Status:        types.ExecutionStatusFailed,
+		ErrorMessage:  &errMsg,
+		InputPayload:  json.RawMessage(`{"input": "2"}`),
+		ResultPayload: json.RawMessage(`{}`),
+		StartedAt:     later,
+		CompletedAt:   &later,
+	}))
+
+	// Issue stored execution VCs with different statuses
 	execCtx1 := &types.ExecutionContext{
 		ExecutionID:  "exec-status-1",
 		WorkflowID:   "workflow-status",
-		SessionID:    "session-status",
+		SessionID:    sessionID,
 		CallerDID:    callerDID,
 		TargetDID:    "",
 		AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
-		Timestamp:    time.Now(),
+		Timestamp:    now,
 	}
 
 	vc1, err := vcService.GenerateExecutionVC(execCtx1, []byte(`{"input": "1"}`), []byte(`{"output": "1"}`), "succeeded", nil, 100)
@@ -1495,11 +1595,11 @@ func TestVCService_DetermineWorkflowStatus(t *testing.T) {
 	execCtx2 := &types.ExecutionContext{
 		ExecutionID:  "exec-status-2",
 		WorkflowID:   "workflow-status",
-		SessionID:    "session-status",
+		SessionID:    sessionID,
 		CallerDID:    callerDID,
 		TargetDID:    "",
 		AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
-		Timestamp:    time.Now(),
+		Timestamp:    later,
 	}
 
 	vc2, err := vcService.GenerateExecutionVC(execCtx2, []byte(`{"input": "2"}`), nil, "failed", stringPtr("error"), 50)
@@ -1509,7 +1609,9 @@ func TestVCService_DetermineWorkflowStatus(t *testing.T) {
 	chain, err := vcService.GetWorkflowVCChain("workflow-status")
 	require.NoError(t, err)
 	require.NotNil(t, chain)
-	require.Equal(t, "failed", chain.Status) // Should be failed because one VC failed
+	require.Equal(t, "failed", chain.Status) // Should be failed because one stored VC failed
+	require.Equal(t, 2, chain.TotalSteps)
+	require.Equal(t, 1, chain.WorkflowVC.CompletedSteps)
 	require.Len(t, chain.ComponentVCs, 2)
 
 	// Verify both VCs are in the chain
@@ -1522,7 +1624,7 @@ func TestVCService_DetermineWorkflowStatus(t *testing.T) {
 }
 
 func TestVCService_DetermineWorkflowStatus_AllSucceeded(t *testing.T) {
-	vcService, didService, _, _ := setupVCTestEnvironment(t)
+	vcService, didService, provider, ctx := setupVCTestEnvironment(t)
 
 	// Register an agent
 	req := &types.DIDRegistrationRequest{
@@ -1533,31 +1635,69 @@ func TestVCService_DetermineWorkflowStatus_AllSucceeded(t *testing.T) {
 	regResp, err := didService.RegisterAgent(req)
 	require.NoError(t, err)
 	require.True(t, regResp.Success)
+	require.NoError(t, provider.RegisterAgent(ctx, &types.AgentNode{
+		ID:        "agent-status-all-success",
+		BaseURL:   "http://127.0.0.1:9103",
+		Reasoners: []types.ReasonerDefinition{{ID: "reasoner1"}},
+	}))
 
 	callerDID := regResp.IdentityPackage.ReasonerDIDs["reasoner1"].DID
+	now := time.Now().UTC().Truncate(time.Second)
+	sessionID := "session-success"
 
-	// Create multiple succeeded VCs
+	// Create multiple stored succeeded VCs
 	for i := 1; i <= 3; i++ {
+		execID := "exec-success-" + string(rune('0'+i))
+		ts := now.Add(time.Duration(i) * time.Second)
+		require.NoError(t, provider.CreateExecutionRecord(ctx, &types.Execution{
+			ExecutionID:   execID,
+			RunID:         "workflow-all-success",
+			SessionID:     &sessionID,
+			AgentNodeID:   "agent-status-all-success",
+			ReasonerID:    "reasoner1",
+			NodeID:        "agent-status-all-success",
+			Status:        types.ExecutionStatusSucceeded,
+			InputPayload:  json.RawMessage(`{"input": "test"}`),
+			ResultPayload: json.RawMessage(`{"output": "result"}`),
+			StartedAt:     ts,
+			CompletedAt:   &ts,
+		}))
 		execCtx := &types.ExecutionContext{
-			ExecutionID:  "exec-success-" + string(rune('0'+i)),
+			ExecutionID:  execID,
 			WorkflowID:   "workflow-all-success",
-			SessionID:    "session-success",
+			SessionID:    sessionID,
 			CallerDID:    callerDID,
 			TargetDID:    "",
 			AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
-			Timestamp:    time.Now(),
+			Timestamp:    ts,
 		}
 
 		_, err := vcService.GenerateExecutionVC(execCtx, []byte(`{"input": "test"}`), []byte(`{"output": "result"}`), "succeeded", nil, 100)
 		require.NoError(t, err)
 	}
 
+	// Add a caller-reported failed step; it must not alter workflow VC status or counts.
+	_, err = vcService.GenerateExecutionVC(&types.ExecutionContext{
+		ExecutionID:  "exec-success-caller-failed",
+		WorkflowID:   "workflow-all-success",
+		SessionID:    sessionID,
+		CallerDID:    regResp.IdentityPackage.AgentDID.DID,
+		TargetDID:    callerDID,
+		AgentNodeDID: regResp.IdentityPackage.AgentDID.DID,
+		Timestamp:    now.Add(10 * time.Second),
+	}, []byte(`{"input": "sub"}`), nil, "failed", stringPtr("local subcall failed"), 15)
+	require.NoError(t, err)
+
 	// Get workflow VC chain
 	chain, err := vcService.GetWorkflowVCChain("workflow-all-success")
 	require.NoError(t, err)
 	require.NotNil(t, chain)
 	require.Equal(t, "succeeded", chain.Status)
-	require.Len(t, chain.ComponentVCs, 3)
+	require.Equal(t, 3, chain.TotalSteps)
+	require.Equal(t, 3, chain.WorkflowVC.TotalSteps)
+	require.Equal(t, 3, chain.WorkflowVC.CompletedSteps)
+	require.Len(t, chain.WorkflowVC.ComponentVCs, 3)
+	require.Len(t, chain.ComponentVCs, 4)
 }
 
 func TestVCService_GenerateExecutionVC_EmptyCallerDID_FallsBackToAgentDID(t *testing.T) {
@@ -1586,11 +1726,13 @@ func TestVCService_GenerateExecutionVC_EmptyCallerDID_FallsBackToAgentDID(t *tes
 		Timestamp:    time.Now(),
 	}
 
+	cpDID, err := didService.GetControlPlaneIssuerDID()
+	require.NoError(t, err)
 	vc, err := vcService.GenerateExecutionVC(execCtx, []byte(`{"input": "test"}`), []byte(`{"output": "result"}`), "succeeded", nil, 100)
 	require.NoError(t, err)
-	require.NotNil(t, vc, "VC should be generated using agent's own DID as fallback")
+	require.NotNil(t, vc, "VC should be generated using agent's own DID as fallback caller and control plane as issuer")
 	require.Equal(t, agentDID, vc.CallerDID)
-	require.Equal(t, agentDID, vc.IssuerDID)
+	require.Equal(t, cpDID, vc.IssuerDID)
 }
 
 func TestVCService_GenerateExecutionVC_BothDIDsEmpty_ReturnsNil(t *testing.T) {

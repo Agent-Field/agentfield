@@ -383,7 +383,7 @@ Two examples already run at this load. The [deep-research engine](https://agentf
 |---|---|
 | Cryptographic identity per agent | Auto-generated W3C DID + Ed25519 keys |
 | Verifiable Credentials | Tamper-proof receipt per execution |
-| Offline VC verification | `af vc verify audit.json` |
+| Offline VC verification | `af vc verify --issuer <control-plane DID> audit.json` (pin the DID you recorded when you set the server up) |
 | Tag-based access policies | ALLOW/DENY rules on caller → target tags |
 | Cryptographically signed requests | Ed25519 signatures on cross-agent calls |
 | VC hierarchy (3 tiers) | Platform → Node → Function control |

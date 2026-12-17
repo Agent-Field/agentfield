@@ -424,6 +424,85 @@ func (ls *LocalStorage) StoreWorkflowVC(ctx context.Context, workflowVCID, workf
 	return nil
 }
 
+// StoreWorkflowVCRecord persists a full WorkflowVC record including its issuer DID,
+// signed W3C VC document, and signature so exact-match audit verification can run
+// against production storage.
+func (ls *LocalStorage) StoreWorkflowVCRecord(ctx context.Context, vc *types.WorkflowVC) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("context cancelled during store workflow VC record: %w", err)
+	}
+	if vc == nil {
+		return fmt.Errorf("workflow VC is nil")
+	}
+
+	componentIDs := vc.ComponentVCs
+	if componentIDs == nil {
+		componentIDs = []string{}
+	}
+	componentVCIDsJSON, err := json.Marshal(componentIDs)
+	if err != nil {
+		return fmt.Errorf("failed to marshal component VC IDs: %w", err)
+	}
+
+	documentSizeBytes := vc.DocumentSize
+	if documentSizeBytes == 0 && len(vc.VCDocument) > 0 {
+		documentSizeBytes = int64(len(vc.VCDocument))
+	}
+
+	var startTime *time.Time
+	if !vc.StartTime.IsZero() {
+		t := vc.StartTime
+		startTime = &t
+	}
+
+	query := `
+		INSERT INTO workflow_vcs (
+			workflow_vc_id, workflow_id, session_id, component_vc_ids, status,
+			start_time, end_time, total_steps, completed_steps, storage_uri,
+			document_size_bytes, issuer_did, vc_document, signature
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(workflow_vc_id) DO UPDATE SET
+			component_vc_ids = excluded.component_vc_ids,
+			status = excluded.status,
+			end_time = excluded.end_time,
+			total_steps = excluded.total_steps,
+			completed_steps = excluded.completed_steps,
+			storage_uri = excluded.storage_uri,
+			document_size_bytes = excluded.document_size_bytes,
+			issuer_did = excluded.issuer_did,
+			vc_document = excluded.vc_document,
+			signature = excluded.signature;`
+
+	// One row per (workflow_id, session_id): a repeat POST for the same workflow
+	// mints a new workflow_vc_id, and workflow_vcs has a unique index on
+	// (workflow_id, session_id), so drop the older row for this session first.
+	// The delete and the upsert share one transaction so a failure leaves the
+	// previous row in place.
+	tx, err := ls.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin workflow VC record transaction: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM workflow_vcs WHERE workflow_id = ? AND session_id = ? AND workflow_vc_id <> ?`,
+		vc.WorkflowID, vc.SessionID, vc.WorkflowVCID,
+	); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("failed to replace workflow VC record: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, query,
+		vc.WorkflowVCID, vc.WorkflowID, vc.SessionID, componentVCIDsJSON, vc.Status,
+		startTime, vc.EndTime, vc.TotalSteps, vc.CompletedSteps, vc.StorageURI,
+		documentSizeBytes, vc.IssuerDID, string(vc.VCDocument), vc.Signature,
+	); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("failed to store workflow VC record: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit workflow VC record: %w", err)
+	}
+	return nil
+}
+
 func (ls *LocalStorage) GetWorkflowVC(ctx context.Context, workflowVCID string) (*types.WorkflowVCInfo, error) {
 	// Check context cancellation early
 	if err := ctx.Err(); err != nil {
@@ -531,6 +610,33 @@ func (ls *LocalStorage) GetFullExecutionVC(vcID string) (json.RawMessage, string
 			return nil, "", fmt.Errorf("execution VC %s not found", vcID)
 		}
 		return nil, "", fmt.Errorf("failed to get full execution VC: %w", err)
+	}
+
+	return json.RawMessage(vcDocument), signature, nil
+}
+
+// GetFullWorkflowVC retrieves the stored workflow VC document and signature.
+// Legacy metadata-only rows (empty document or signature) return an error so
+// exact-match verification fails closed.
+func (ls *LocalStorage) GetFullWorkflowVC(workflowVCID string) (json.RawMessage, string, error) {
+	query := `
+		SELECT COALESCE(vc_document, ''), COALESCE(signature, '')
+		FROM workflow_vcs WHERE workflow_vc_id = ?`
+
+	row := ls.db.QueryRow(query, workflowVCID)
+
+	var vcDocument string
+	var signature string
+
+	err := row.Scan(&vcDocument, &signature)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, "", fmt.Errorf("workflow VC %s not found", workflowVCID)
+		}
+		return nil, "", fmt.Errorf("failed to get full workflow VC: %w", err)
+	}
+	if strings.TrimSpace(vcDocument) == "" || strings.TrimSpace(signature) == "" {
+		return nil, "", fmt.Errorf("workflow VC %s has no stored document or signature", workflowVCID)
 	}
 
 	return json.RawMessage(vcDocument), signature, nil

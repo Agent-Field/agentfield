@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -48,13 +49,30 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 	// take all receipt facts exclusively from control-plane state.
 	if ctx.ExecutionID != "" && s.vcStorage != nil && s.vcStorage.storageProvider != nil {
 		if rec, recErr := s.vcStorage.storageProvider.GetExecutionRecord(bgCtx, ctx.ExecutionID); recErr == nil && rec != nil {
-			return s.generateExecutionVCFromRecord(bgCtx, rec, strings.TrimSpace(ctx.CallerDID), strings.TrimSpace(ctx.TargetDID), false)
+			return s.generateExecutionVCFromRecord(bgCtx, rec, strings.TrimSpace(ctx.CallerDID), strings.TrimSpace(ctx.TargetDID))
 		}
 	}
 
 	// Standalone / local non-routed call without a persisted execution row:
-	// preserve legacy body-based resolution.
+	// 1. Refuse with 409 if execution_id belongs to a stored execution.
+	// 2. If workflow_id belongs to a stored workflow, enforce stored-workflow
+	//    participant rules (with DID auth enabled, requires a verified caller DID
+	//    matching the posting agent; with DID auth off, consistency check only).
+	// 3. Mark the receipt with facts_source="request" so verifiers surface it as
+	//    caller-reported rather than control-plane-observed (and workflow VCs
+	//    exclude it from status, step counts, and component lists).
 	execCtx := *ctx
+	if s.config != nil && s.config.Authorization.DIDAuthEnabled {
+		execCtx.RequireVerifiedCaller = true
+	}
+	if s.vcStorage != nil && s.vcStorage.storageProvider != nil {
+		if reason, conflict := DetectStoredExecutionConflict(bgCtx, s.vcStorage.storageProvider, execCtx.ExecutionID); conflict {
+			return nil, fmt.Errorf("%w: %s", ErrExecutionConflict, reason)
+		}
+		if err := CheckStoredWorkflowLocalSubCallAuthorization(bgCtx, s.vcStorage.storageProvider, s.didService, &execCtx); err != nil {
+			return nil, err
+		}
+	}
 	callerDID := execCtx.CallerDID
 	if callerDID == "" {
 		callerDID = execCtx.AgentNodeDID
@@ -65,10 +83,18 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 	}
 	callerIdentity, err := s.didService.ResolveDID(callerDID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve caller DID: %w", err)
+		if !s.isRegisteredDIDDocument(bgCtx, callerDID) {
+			return nil, fmt.Errorf("failed to resolve caller DID: %w", err)
+		}
+		callerIdentity = nil
+	} else {
+		callerDID = callerIdentity.DID
 	}
-	callerDID = callerIdentity.DID
-	issuerIdentity := callerIdentity
+
+	issuerIdentity, err := s.resolveControlPlaneIssuer()
+	if err != nil {
+		return nil, err
+	}
 
 	var targetIdentity *types.DIDIdentity
 	if execCtx.TargetDID != "" && execCtx.TargetDID != "did:key:" {
@@ -90,13 +116,298 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 		callerIdentity,
 		targetIdentity,
 		targetFuncName,
-		nil,
+		map[string]interface{}{"facts_source": "request"},
 		inputData,
 		outputData,
 		status,
 		errorMessage,
 		durationMS,
 	)
+}
+
+// ErrExecutionConflict is returned when a no-execution-row receipt request
+// attempts to reuse an execution_id that belongs to a stored execution.
+var ErrExecutionConflict = errors.New("execution_id belongs to a stored execution")
+
+// ErrWorkflowExecutionForbidden is returned when a no-execution-row receipt
+// request targeting a stored workflow fails verification (with DID auth on) or
+// body/header consistency and participation checks (with DID auth off).
+var ErrWorkflowExecutionForbidden = errors.New("execution receipt rejected for stored workflow")
+
+// ErrWorkflowNotFound is returned when CreateWorkflowVC is called for a
+// workflow that has no control-plane-stored execution VCs.
+var ErrWorkflowNotFound = errors.New("no stored execution VCs found for workflow")
+
+// DetectStoredExecutionConflict checks whether executionID belongs to an
+// existing stored execution (in executions or workflow_executions).
+func DetectStoredExecutionConflict(ctx context.Context, store any, executionID string) (string, bool) {
+	if store == nil {
+		return "", false
+	}
+	executionID = strings.TrimSpace(executionID)
+	if executionID == "" {
+		return "", false
+	}
+
+	type execRecordReader interface {
+		GetExecutionRecord(ctx context.Context, executionID string) (*types.Execution, error)
+	}
+	type wfExecReader interface {
+		GetWorkflowExecution(ctx context.Context, executionID string) (*types.WorkflowExecution, error)
+	}
+
+	if r, ok := store.(execRecordReader); ok {
+		if rec, err := r.GetExecutionRecord(ctx, executionID); err == nil && rec != nil {
+			return fmt.Sprintf("execution_id %q belongs to a stored execution", executionID), true
+		}
+	}
+	if r, ok := store.(wfExecReader); ok {
+		if rec, err := r.GetWorkflowExecution(ctx, executionID); err == nil && rec != nil {
+			return fmt.Sprintf("execution_id %q belongs to a stored workflow execution", executionID), true
+		}
+	}
+	return "", false
+}
+
+// CheckStoredWorkflowLocalSubCallAuthorization checks a no-execution-row receipt
+// request naming an existing stored workflow:
+//   - When DID authentication is enabled (execCtx.RequireVerifiedCaller is true),
+//     it enforces that a cryptographically verified caller DID is present,
+//     resolves to the posting agent matching the request body DIDs, and that
+//     agent already has a stored execution in that workflow.
+//   - When DID authentication is off (the default), this is a consistency check
+//     rather than caller authentication: the posting agent is taken from the
+//     unverified X-Caller-Agent-ID / X-Agent-Node-ID header (if set) or the
+//     request body's DIDs, and checked for internal consistency and stored
+//     participation in that workflow.
+func CheckStoredWorkflowLocalSubCallAuthorization(
+	ctx context.Context,
+	store any,
+	didService *DIDService,
+	execCtx *types.ExecutionContext,
+) error {
+	if store == nil || execCtx == nil {
+		return nil
+	}
+	workflowID := strings.TrimSpace(execCtx.WorkflowID)
+	if workflowID == "" {
+		return nil
+	}
+	if !isStoredWorkflow(ctx, store, workflowID) {
+		return nil
+	}
+
+	resolveAgentID := func(did string) string {
+		did = strings.TrimSpace(did)
+		if did == "" {
+			return ""
+		}
+		if didService != nil {
+			if id := strings.TrimSpace(didService.ResolveAgentNodeIDForDID(did)); id != "" {
+				return id
+			}
+		}
+		type didDocReader interface {
+			GetDIDDocument(ctx context.Context, did string) (*types.DIDDocumentRecord, error)
+		}
+		if r, ok := store.(didDocReader); ok {
+			if doc, err := r.GetDIDDocument(ctx, did); err == nil && doc != nil && !doc.IsRevoked() {
+				if id := strings.TrimSpace(doc.AgentID); id != "" {
+					return id
+				}
+			}
+		}
+		return ""
+	}
+
+	consistencyNote := ""
+	if !execCtx.RequireVerifiedCaller && strings.TrimSpace(execCtx.AuthenticatedCallerDID) == "" {
+		consistencyNote = " (with DID auth off, posting agent comes from the request body or unverified agent header; this is a consistency check, not authentication)"
+	}
+
+	var postingAgentID string
+	if authDID := strings.TrimSpace(execCtx.AuthenticatedCallerDID); authDID != "" {
+		postingAgentID = resolveAgentID(authDID)
+		if postingAgentID == "" {
+			return fmt.Errorf("%w: verified caller DID %q does not resolve to an active agent", ErrWorkflowExecutionForbidden, authDID)
+		}
+	} else if execCtx.RequireVerifiedCaller {
+		return fmt.Errorf("%w: DID authentication is enabled; a verified caller DID matching the posting agent is required for new execution_ids under stored workflow %q", ErrWorkflowExecutionForbidden, workflowID)
+	} else if authAgent := strings.TrimSpace(execCtx.AuthenticatedCallerAgentID); authAgent != "" {
+		postingAgentID = authAgent
+	} else {
+		bodyDID := strings.TrimSpace(execCtx.AgentNodeDID)
+		if bodyDID == "" && strings.TrimSpace(execCtx.TargetDID) != "" && strings.TrimSpace(execCtx.TargetDID) != "did:key:" {
+			bodyDID = strings.TrimSpace(execCtx.TargetDID)
+		}
+		if bodyDID == "" {
+			bodyDID = strings.TrimSpace(execCtx.CallerDID)
+		}
+		postingAgentID = resolveAgentID(bodyDID)
+		if postingAgentID == "" {
+			return fmt.Errorf("%w: could not resolve posting agent from request body for stored workflow %q%s", ErrWorkflowExecutionForbidden, workflowID, consistencyNote)
+		}
+	}
+
+	// Ensure agent_node_did and target_did belong to the posting agent.
+	if nodeDID := strings.TrimSpace(execCtx.AgentNodeDID); nodeDID != "" {
+		if resolveAgentID(nodeDID) != postingAgentID {
+			return fmt.Errorf("%w: agent_node_did does not belong to posting agent %q%s", ErrWorkflowExecutionForbidden, postingAgentID, consistencyNote)
+		}
+	}
+	if targetDID := strings.TrimSpace(execCtx.TargetDID); targetDID != "" && targetDID != "did:key:" {
+		if resolveAgentID(targetDID) != postingAgentID {
+			return fmt.Errorf("%w: target_did does not belong to posting agent %q%s", ErrWorkflowExecutionForbidden, postingAgentID, consistencyNote)
+		}
+	}
+	// Ensure caller_did belongs to the posting agent, another participant agent
+	// that has a stored execution in this workflow (for Go/TS SDKs forwarding
+	// upstream X-Caller-DID on nested routed calls), or the recorded caller DID
+	// of one of the posting agent's stored executions in this workflow.
+	if callerDID := strings.TrimSpace(execCtx.CallerDID); callerDID != "" {
+		callerAgentID := resolveAgentID(callerDID)
+		callerAllowed := callerAgentID == postingAgentID
+		if !callerAllowed && callerAgentID != "" && agentHasStoredExecutionInWorkflow(ctx, store, workflowID, callerAgentID) {
+			callerAllowed = true
+		}
+		if !callerAllowed && callerDIDRecordedOnAgentWorkflowExecution(ctx, store, workflowID, postingAgentID, callerDID) {
+			callerAllowed = true
+		}
+		if !callerAllowed {
+			return fmt.Errorf("%w: caller_did does not belong to posting agent %q or a workflow participant%s", ErrWorkflowExecutionForbidden, postingAgentID, consistencyNote)
+		}
+	}
+
+	if !agentHasStoredExecutionInWorkflow(ctx, store, workflowID, postingAgentID) {
+		return fmt.Errorf("%w: agent %q has no stored execution in workflow %q%s", ErrWorkflowExecutionForbidden, postingAgentID, workflowID, consistencyNote)
+	}
+	return nil
+}
+
+func (s *VCService) isRegisteredDIDDocument(ctx context.Context, did string) bool {
+	if s == nil || s.vcStorage == nil || s.vcStorage.storageProvider == nil {
+		return false
+	}
+	did = strings.TrimSpace(did)
+	if did == "" {
+		return false
+	}
+	doc, err := s.vcStorage.storageProvider.GetDIDDocument(ctx, did)
+	return err == nil && doc != nil && !doc.IsRevoked()
+}
+
+func callerDIDRecordedOnAgentWorkflowExecution(ctx context.Context, store any, workflowID, agentNodeID, callerDID string) bool {
+	type execQueryReader interface {
+		QueryExecutionRecords(ctx context.Context, filter types.ExecutionFilter) ([]*types.Execution, error)
+	}
+	r, ok := store.(execQueryReader)
+	if !ok {
+		return false
+	}
+	runID := workflowID
+	agentID := agentNodeID
+	recs, err := r.QueryExecutionRecords(ctx, types.ExecutionFilter{
+		RunID:           &runID,
+		AgentNodeID:     &agentID,
+		ExcludePayloads: true,
+	})
+	if err != nil {
+		return false
+	}
+	for _, rec := range recs {
+		if rec != nil && strings.TrimSpace(rec.CallerDID) == callerDID {
+			return true
+		}
+	}
+	return false
+}
+
+func isStoredWorkflow(ctx context.Context, store any, workflowID string) bool {
+	type execQueryReader interface {
+		QueryExecutionRecords(ctx context.Context, filter types.ExecutionFilter) ([]*types.Execution, error)
+	}
+	type wfExecQueryReader interface {
+		QueryWorkflowExecutions(ctx context.Context, filters types.WorkflowExecutionFilters) ([]*types.WorkflowExecution, error)
+	}
+	type wfRunReader interface {
+		GetWorkflowRun(ctx context.Context, runID string) (*types.WorkflowRun, error)
+	}
+	type wfReader interface {
+		GetWorkflow(ctx context.Context, workflowID string) (*types.Workflow, error)
+	}
+
+	if r, ok := store.(execQueryReader); ok {
+		runID := workflowID
+		if recs, err := r.QueryExecutionRecords(ctx, types.ExecutionFilter{RunID: &runID, Limit: 1, ExcludePayloads: true}); err == nil && len(recs) > 0 {
+			return true
+		}
+	}
+	if r, ok := store.(wfExecQueryReader); ok {
+		wfID := workflowID
+		if recs, err := r.QueryWorkflowExecutions(ctx, types.WorkflowExecutionFilters{WorkflowID: &wfID, Limit: 1}); err == nil && len(recs) > 0 {
+			return true
+		}
+	}
+	if r, ok := store.(wfRunReader); ok {
+		if run, err := r.GetWorkflowRun(ctx, workflowID); err == nil && run != nil {
+			return true
+		}
+	}
+	if r, ok := store.(wfReader); ok {
+		if wf, err := r.GetWorkflow(ctx, workflowID); err == nil && wf != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func agentHasStoredExecutionInWorkflow(ctx context.Context, store any, workflowID, agentNodeID string) bool {
+	type execQueryReader interface {
+		QueryExecutionRecords(ctx context.Context, filter types.ExecutionFilter) ([]*types.Execution, error)
+	}
+	type wfExecQueryReader interface {
+		QueryWorkflowExecutions(ctx context.Context, filters types.WorkflowExecutionFilters) ([]*types.WorkflowExecution, error)
+	}
+
+	if r, ok := store.(execQueryReader); ok {
+		runID := workflowID
+		agentID := agentNodeID
+		if recs, err := r.QueryExecutionRecords(ctx, types.ExecutionFilter{
+			RunID:           &runID,
+			AgentNodeID:     &agentID,
+			Limit:           1,
+			ExcludePayloads: true,
+		}); err == nil && len(recs) > 0 {
+			return true
+		}
+	}
+	if r, ok := store.(wfExecQueryReader); ok {
+		wfID := workflowID
+		agentID := agentNodeID
+		if recs, err := r.QueryWorkflowExecutions(ctx, types.WorkflowExecutionFilters{
+			WorkflowID:  &wfID,
+			AgentNodeID: &agentID,
+			Limit:       1,
+		}); err == nil && len(recs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *VCService) resolveControlPlaneIssuer() (*types.DIDIdentity, error) {
+	if s.didService == nil {
+		return nil, fmt.Errorf("DID service not configured")
+	}
+	cpDID, err := s.didService.GetControlPlaneIssuerDID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get control plane issuer DID: %w", err)
+	}
+	issuerIdentity, err := s.didService.ResolveDID(cpDID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve control plane issuer DID: %w", err)
+	}
+	return issuerIdentity, nil
 }
 
 // generateExecutionVCFromRecord constructs (and for terminal runs, signs and
@@ -107,7 +418,6 @@ func (s *VCService) generateExecutionVCFromRecord(
 	execRec *types.Execution,
 	requestedCallerDID string,
 	requestedTargetDID string,
-	failOnEnsureErr bool,
 ) (*types.ExecutionVC, error) {
 	recordedCaller := strings.TrimSpace(execRec.CallerDID)
 	if requestedCallerDID != "" && requestedCallerDID != recordedCaller {
@@ -182,34 +492,28 @@ func (s *VCService) generateExecutionVCFromRecord(
 		ParentVCID:  s.resolveParentVCIDForExecution(goCtx, execRec),
 	}
 
+	issuerIdentity, err := s.resolveControlPlaneIssuer()
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		callerDID      string
 		callerIdentity *types.DIDIdentity
-		issuerIdentity *types.DIDIdentity
 		targetIdentity *types.DIDIdentity
 		targetFuncName string
 		extraMetadata  map[string]interface{}
-		err            error
 	)
 
+	callerDID = recordedCaller
+	if callerDID != "" {
+		if resolved, rErr := s.didService.ResolveDID(callerDID); rErr == nil && resolved != nil {
+			callerIdentity = resolved
+			callerDID = resolved.DID
+		}
+	}
+
 	if isExternalARD {
-		cpDID, cpErr := s.didService.GetControlPlaneIssuerDID()
-		if cpErr != nil {
-			return nil, fmt.Errorf("failed to get control plane issuer DID for external ARD execution: %w", cpErr)
-		}
-		issuerIdentity, err = s.didService.ResolveDID(cpDID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve control plane issuer DID: %w", err)
-		}
-
-		callerDID = recordedCaller
-		if callerDID != "" {
-			if resolved, rErr := s.didService.ResolveDID(callerDID); rErr == nil && resolved != nil {
-				callerIdentity = resolved
-				callerDID = resolved.DID
-			}
-		}
-
 		ardTargetID := "external." + execRec.ReasonerID
 		ardTargetURL := s.resolveExternalARDTargetURL(goCtx, ardTargetID)
 		targetFuncName = ardTargetURL
@@ -231,14 +535,14 @@ func (s *VCService) generateExecutionVCFromRecord(
 		if execRec.AgentNodeID != "" && s.didService != nil && s.vcStorage != nil && s.vcStorage.storageProvider != nil {
 			ensured, ensureErr := s.ensureNodeDIDForExecution(goCtx, execRec.AgentNodeID)
 			if ensureErr != nil {
-				if failOnEnsureErr {
+				if !errors.Is(ensureErr, ErrAgentIdentityQuarantined) {
 					return nil, fmt.Errorf("ensure agent DID for %s: %w", execRec.AgentNodeID, ensureErr)
 				}
 				logger.Logger.Warn().
 					Err(ensureErr).
 					Str("execution_id", execCtx.ExecutionID).
 					Str("agent_node_id", execRec.AgentNodeID).
-					Msg("Failed to ensure missing agent DID before execution VC issuance")
+					Msg("Failed to ensure agent DID before execution VC issuance (quarantined identity); issuing control-plane receipt without target DID")
 			} else if ensured != nil && ensured.DID != "" {
 				execCtx.AgentNodeDID = ensured.DID
 				authoritativeTarget := targetDIDForExecution(ensured, execRec.ReasonerID)
@@ -253,32 +557,9 @@ func (s *VCService) generateExecutionVCFromRecord(
 			}
 		}
 
-		callerDID = recordedCaller
-		if callerDID != "" {
-			if resolved, rErr := s.didService.ResolveDID(callerDID); rErr == nil && resolved != nil {
-				callerIdentity = resolved
-				callerDID = resolved.DID
-			}
-		}
-		switch {
-		case callerIdentity != nil && requireSigningKey(callerIdentity) == nil:
-			issuerIdentity = callerIdentity
-		case execCtx.AgentNodeDID != "":
-			issuerIdentity, err = s.didService.ResolveDID(execCtx.AgentNodeDID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to resolve issuer DID: %w", err)
-			}
-		case execRec.AgentNodeID != "":
-			// EnsureAgentDID failed above and no usable signing DID exists.
-			return nil, nil
-		default:
-			cpDID, cpErr := s.didService.GetControlPlaneIssuerDID()
-			if cpErr != nil {
-				return nil, fmt.Errorf("failed to get control plane issuer DID: %w", cpErr)
-			}
-			issuerIdentity, err = s.didService.ResolveDID(cpDID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to resolve control plane issuer DID: %w", err)
+		if execCtx.TargetDID == "" && execRec.AgentNodeID != "" {
+			extraMetadata = map[string]interface{}{
+				"agent_node_id": execRec.AgentNodeID,
 			}
 		}
 
@@ -407,12 +688,6 @@ func (s *VCService) signAndStoreExecutionVC(
 	if subjectDID == "" {
 		subjectDID = execCtx.AgentNodeDID
 	}
-	if subjectDID == "" {
-		subjectDID = executionVC.CallerDID
-	}
-	if subjectDID == "" {
-		subjectDID = executionVC.IssuerDID
-	}
 	events.PublishExecutionCredentialIssued(
 		executionVC.VCID,
 		executionVC.ExecutionID,
@@ -495,7 +770,7 @@ func (s *VCService) IssueExecutionReceipt(ctx context.Context, executionID strin
 		return nil, nil
 	}
 
-	return s.generateExecutionVCFromRecord(ctx, execRec, "", "", true)
+	return s.generateExecutionVCFromRecord(ctx, execRec, "", "")
 }
 
 func (s *VCService) ensureNodeDIDForExecution(ctx context.Context, agentNodeID string) (*types.AgentDIDInfo, error) {
@@ -558,32 +833,37 @@ func (s *VCService) resolveExternalARDTargetURL(ctx context.Context, localTarget
 	return ""
 }
 
-// CreateWorkflowVC creates a workflow-level VC that aggregates execution VCs.
+// CreateWorkflowVC creates, signs, and stores a workflow-level VC built solely
+// from the control-plane-stored execution VCs for workflowID, reusing the same
+// generateWorkflowVCDocument builder used by the chain/export path.
+//
+// The sessionID and executionVCIDs parameters are accepted for API compatibility
+// and ignored for what gets signed: component IDs, status, step counts, session,
+// and timestamps come exclusively from stored execution VCs (with request-sourced
+// facts_source="request" receipts excluded). Returns ErrWorkflowNotFound and
+// writes no row when workflowID has no stored execution VCs.
 func (s *VCService) CreateWorkflowVC(workflowID, sessionID string, executionVCIDs []string) (*types.WorkflowVC, error) {
 	if !s.config.Enabled {
 		return nil, fmt.Errorf("DID system is disabled")
 	}
-
-	// Derive start time from the first execution VC if available.
-	startTime := time.Now()
-	if len(executionVCIDs) > 0 {
-		if firstVC, err := s.vcStorage.GetExecutionVC(executionVCIDs[0]); err == nil {
-			startTime = firstVC.CreatedAt
-		}
+	if s.vcStorage == nil {
+		return nil, fmt.Errorf("VC storage is not initialized")
 	}
 
-	workflowVC := &types.WorkflowVC{
-		WorkflowID:     workflowID,
-		SessionID:      sessionID,
-		ComponentVCs:   executionVCIDs,
-		WorkflowVCID:   s.generateVCID(),
-		Status:         string(types.ExecutionStatusSucceeded),
-		StartTime:      startTime,
-		EndTime:        &[]time.Time{time.Now()}[0],
-		TotalSteps:     len(executionVCIDs),
-		CompletedSteps: len(executionVCIDs),
-		StorageURI:     "",
-		DocumentSize:   0,
+	executionVCs, err := s.vcStorage.GetExecutionVCsByWorkflow(workflowID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get execution VCs: %w", err)
+	}
+	storedVCs := filterStoredExecutionVCs(executionVCs)
+	if len(storedVCs) == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrWorkflowNotFound, workflowID)
+	}
+
+	// Reuse the chain/export builder so POST /api/v1/did/workflow/:id/vc signs
+	// the exact same workflow summary as GET /api/v1/did/workflow/:id/vc-chain.
+	workflowVC, err := s.generateWorkflowVCDocument(workflowID, storedVCs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate workflow VC: %w", err)
 	}
 
 	// Store workflow VC
@@ -651,6 +931,7 @@ func (s *VCService) createVCDocument(
 	metadata := map[string]interface{}{
 		"agentfield_version": "1.0.0",
 		"vc_version":         "1.0",
+		"issuer_type":        "control_plane",
 	}
 	for k, v := range extraMetadata {
 		metadata[k] = v
@@ -717,9 +998,9 @@ func requireSigningKey(identity *types.DIDIdentity) error {
 	return nil
 }
 
-// signVC signs a VC document using the caller's private key.
-func (s *VCService) signVC(vcDoc *types.VCDocument, callerIdentity *types.DIDIdentity) (string, error) {
-	if err := requireSigningKey(callerIdentity); err != nil {
+// signVC signs a VC document using the issuer's private key.
+func (s *VCService) signVC(vcDoc *types.VCDocument, issuerIdentity *types.DIDIdentity) (string, error) {
+	if err := requireSigningKey(issuerIdentity); err != nil {
 		return "", err
 	}
 	// Create canonical representation for signing
@@ -733,7 +1014,7 @@ func (s *VCService) signVC(vcDoc *types.VCDocument, callerIdentity *types.DIDIde
 
 	// Parse private key from JWK
 	var jwk map[string]interface{}
-	if err := json.Unmarshal([]byte(callerIdentity.PrivateKeyJWK), &jwk); err != nil {
+	if err := json.Unmarshal([]byte(issuerIdentity.PrivateKeyJWK), &jwk); err != nil {
 		return "", fmt.Errorf("failed to parse private key JWK: %w", err)
 	}
 
@@ -811,34 +1092,67 @@ func (s *VCService) SignAgentTagVC(vc *types.AgentTagVCDocument) (*types.VCProof
 	}, nil
 }
 
-// generateWorkflowVCDocument creates a WorkflowVC document on-demand.
+// isRequestSourcedExecutionVC reports whether an execution VC was issued from
+// caller-supplied request facts (audit.metadata.facts_source == "request")
+// rather than from an execution record stored by the control plane.
+func isRequestSourcedExecutionVC(vc types.ExecutionVC) bool {
+	if len(vc.VCDocument) == 0 {
+		return false
+	}
+	var doc types.VCDocument
+	if err := json.Unmarshal(vc.VCDocument, &doc); err != nil {
+		return false
+	}
+	raw, ok := doc.CredentialSubject.Audit.Metadata["facts_source"].(string)
+	return ok && strings.TrimSpace(raw) == "request"
+}
+
+// filterStoredExecutionVCs returns only execution VCs whose facts came from
+// control-plane-stored executions (excluding facts_source="request" receipts).
+func filterStoredExecutionVCs(executionVCs []types.ExecutionVC) []types.ExecutionVC {
+	stored := make([]types.ExecutionVC, 0, len(executionVCs))
+	for _, vc := range executionVCs {
+		if isRequestSourcedExecutionVC(vc) {
+			continue
+		}
+		stored = append(stored, vc)
+	}
+	return stored
+}
+
+// generateWorkflowVCDocument creates a WorkflowVC document on-demand using only
+// execution VCs whose facts were stored by the control plane (excluding
+// caller-reported facts_source="request" receipts).
 func (s *VCService) generateWorkflowVCDocument(workflowID string, executionVCs []types.ExecutionVC) (*types.WorkflowVC, error) {
 	if !s.config.Enabled {
 		return nil, fmt.Errorf("DID system is disabled")
 	}
 
-	// Determine workflow status based on execution VCs
-	status := s.determineWorkflowStatus(executionVCs)
+	storedVCs := filterStoredExecutionVCs(executionVCs)
 
-	// Extract component VC IDs
-	componentVCIDs := make([]string, len(executionVCs))
-	for i, vc := range executionVCs {
+	// Determine workflow status based on control-plane-stored execution VCs only.
+	status := s.determineWorkflowStatus(storedVCs)
+
+	// Extract component VC IDs from stored execution VCs only.
+	componentVCIDs := make([]string, len(storedVCs))
+	for i, vc := range storedVCs {
 		componentVCIDs[i] = vc.VCID
 	}
+	completedSteps := s.countCompletedSteps(storedVCs)
 
-	// Determine session ID from first execution VC
+	// Determine session ID from first stored execution VC.
 	sessionID := ""
-	if len(executionVCs) > 0 {
-		sessionID = executionVCs[0].SessionID
+	if len(storedVCs) > 0 {
+		sessionID = storedVCs[0].SessionID
 	}
 
-	// Calculate start and end times
+	// Calculate start and end times from stored execution VCs only.
 	var startTime time.Time
 	var endTime *time.Time
-	if len(executionVCs) > 0 {
-		startTime = executionVCs[0].CreatedAt
-		latestTime := executionVCs[0].CreatedAt
-		for _, vc := range executionVCs {
+	if len(storedVCs) > 0 {
+		startTime = storedVCs[0].CreatedAt
+		latestTime := storedVCs[0].CreatedAt
+		for _, vc := range storedVCs {
 			if vc.CreatedAt.Before(startTime) {
 				startTime = vc.CreatedAt
 			}
@@ -853,36 +1167,18 @@ func (s *VCService) generateWorkflowVCDocument(workflowID string, executionVCs [
 		startTime = time.Now()
 	}
 
-	// Get af server DID as issuer using dynamic resolution
-	agentfieldServerID, err := s.didService.GetAgentFieldServerID()
+	// Always sign the workflow VC with the control plane's root DID,
+	// regardless of what issued individual (including historical) components.
+	issuerIdentity, err := s.resolveControlPlaneIssuer()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get af server ID: %w", err)
+		return nil, err
 	}
+	issuerDID := issuerIdentity.DID
 
-	registry, err := s.didService.GetRegistry(agentfieldServerID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get af server DID: %w", err)
-	}
-
-	issuerDID := registry.RootDID
-	if len(executionVCs) > 0 {
-		issuerDID = executionVCs[0].IssuerDID
-	}
-	issuerIdentity, err := s.didService.ResolveDID(issuerDID)
-	if err != nil || issuerIdentity == nil || issuerIdentity.PrivateKeyJWK == "" {
-		// Historical execution issuers may be retired or public-only. The
-		// active root signs the new wrapper without changing those executions.
-		issuerDID = registry.RootDID
-		issuerIdentity, err = s.didService.ResolveDID(issuerDID)
-	}
-
-	workflowVCDoc := s.createWorkflowVCDocument(workflowID, sessionID, componentVCIDs, status, startTime, endTime, issuerDID)
+	workflowVCID := s.generateVCID()
+	workflowVCDoc := s.createWorkflowVCDocument(workflowVCID, workflowID, sessionID, componentVCIDs, completedSteps, status, startTime, endTime, issuerDID)
 
 	// Sign the WorkflowVC
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve issuer DID: %w", err)
-	}
-
 	signature, err := s.signWorkflowVC(workflowVCDoc, issuerIdentity)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign workflow VC: %w", err)
@@ -908,12 +1204,12 @@ func (s *VCService) generateWorkflowVCDocument(workflowID string, executionVCs [
 		WorkflowID:     workflowID,
 		SessionID:      sessionID,
 		ComponentVCs:   componentVCIDs,
-		WorkflowVCID:   s.generateVCID(),
+		WorkflowVCID:   workflowVCID,
 		Status:         status,
 		StartTime:      startTime,
 		EndTime:        endTime,
-		TotalSteps:     len(executionVCs),
-		CompletedSteps: s.countCompletedSteps(executionVCs),
+		TotalSteps:     len(storedVCs),
+		CompletedSteps: completedSteps,
 		VCDocument:     json.RawMessage(vcDocBytes),
 		Signature:      signature,
 		IssuerDID:      issuerDID,
@@ -926,15 +1222,17 @@ func (s *VCService) generateWorkflowVCDocument(workflowID string, executionVCs [
 }
 
 // createWorkflowVCDocument creates a WorkflowVC document.
-func (s *VCService) createWorkflowVCDocument(workflowID, sessionID string, componentVCIDs []string, status string, startTime time.Time, endTime *time.Time, issuerDID string) *types.WorkflowVCDocument {
-	vcID := s.generateVCID()
+func (s *VCService) createWorkflowVCDocument(vcID, workflowID, sessionID string, componentVCIDs []string, completedSteps int, status string, startTime time.Time, endTime *time.Time, issuerDID string) *types.WorkflowVCDocument {
+	if vcID == "" {
+		vcID = s.generateVCID()
+	}
 
 	credentialSubject := types.WorkflowVCCredentialSubject{
 		WorkflowID:     workflowID,
 		SessionID:      sessionID,
 		ComponentVCIDs: componentVCIDs,
 		TotalSteps:     len(componentVCIDs),
-		CompletedSteps: len(componentVCIDs), // For now, assume all are completed
+		CompletedSteps: completedSteps,
 		Status:         status,
 		StartTime:      startTime.UTC().Format(time.RFC3339),
 		SnapshotTime:   time.Now().UTC().Format(time.RFC3339),
@@ -1018,9 +1316,11 @@ func (s *VCService) signWorkflowVC(vcDoc *types.WorkflowVCDocument, issuerIdenti
 	return base64.RawURLEncoding.EncodeToString(signature), nil
 }
 
-// determineWorkflowStatus determines the overall status of a workflow based on execution VCs.
+// determineWorkflowStatus determines the overall status of a workflow based on
+// control-plane-stored execution VCs only (ignoring facts_source="request").
 func (s *VCService) determineWorkflowStatus(executionVCs []types.ExecutionVC) string {
-	if len(executionVCs) == 0 {
+	storedVCs := filterStoredExecutionVCs(executionVCs)
+	if len(storedVCs) == 0 {
 		return string(types.ExecutionStatusPending)
 	}
 
@@ -1032,7 +1332,7 @@ func (s *VCService) determineWorkflowStatus(executionVCs []types.ExecutionVC) st
 	hasTimeout := false
 	hasUnknown := false
 
-	for _, vc := range executionVCs {
+	for _, vc := range storedVCs {
 		normalized := types.NormalizeExecutionStatus(vc.Status)
 		switch normalized {
 		case string(types.ExecutionStatusFailed):
@@ -1072,10 +1372,13 @@ func (s *VCService) determineWorkflowStatus(executionVCs []types.ExecutionVC) st
 	}
 }
 
-// countCompletedSteps counts the number of completed execution VCs.
+// countCompletedSteps counts the number of completed control-plane-stored execution VCs.
 func (s *VCService) countCompletedSteps(executionVCs []types.ExecutionVC) int {
 	count := 0
 	for _, vc := range executionVCs {
+		if isRequestSourcedExecutionVC(vc) {
+			continue
+		}
 		if types.NormalizeExecutionStatus(vc.Status) == string(types.ExecutionStatusSucceeded) {
 			count++
 		}

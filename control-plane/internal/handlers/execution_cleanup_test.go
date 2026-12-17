@@ -282,6 +282,7 @@ func setupExecutionCleanupTestLogger(t *testing.T) *syncBuffer {
 
 	heartbeatAsyncWG.Wait()
 	orphanReapWG.Wait()
+	completionAsyncWG.Wait()
 
 	sb := &syncBuffer{}
 	previousLogger := logger.Logger

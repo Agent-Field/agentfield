@@ -696,6 +696,8 @@ Each agent gets a did:web identifier resolvable via standard W3C endpoints.
 		Tags:       []string{"vc", "audit", "verifiable-credentials", "cryptographic"},
 		Content: `# Verifiable Credentials
 
+Every execution receipt (execution VC) is signed by the control plane's DID, naming the agent that ran it and the verified caller when present.
+
 ## Enable VC Generation
 ` + "```python" + `
 app.vc_generator.set_enabled(True)
@@ -704,12 +706,26 @@ app.vc_generator.set_enabled(True)
 ## Audit Trail
 GET /api/v1/did/workflow/:workflow_id/vc-chain
 
-Returns the full chain of VCs for a workflow, verifiable offline.
+Returns the full chain of VCs for a workflow, verifiable offline. Exported chains include ` + "`verification_metadata.control_plane_did`" + ` for reference, but that field is informational only — pinning the issuer DID with ` + "`--issuer`" + ` is what makes it trusted.
+
+POST /api/v1/did/workflow/:workflow_id/vc
+
+Creates, signs, and stores a workflow VC built solely from the control-plane-stored execution VCs for ` + "`workflow_id`" + ` (reusing the same builder as the chain/export route). Request body fields (` + "`execution_vc_ids`" + `, ` + "`session_id`" + `, ` + "`status`" + `) are accepted for API compatibility and ignored for what gets signed. Returns ` + "`404`" + ` and writes no row when the workflow has no stored execution VCs.
+
+## Control Plane Issuer DID
+Fetch the DID to pin over a channel you trust, not from the server you're verifying (for example, record ` + "`issuer_did`" + ` from ` + "`GET /api/v1/did/issuer-public-key`" + ` when you set the server up).
 
 ## Offline Verification
 ` + "```bash" + `
-af verify audit.json
+af verify --issuer <control-plane DID> audit.json
 ` + "```" + `
+The ` + "`--issuer`" + ` pin must match the receipt's issuer string exactly (base58btc and base64url encodings of the same key are different DID strings).
+
+## Caller-Reported Receipts
+Receipts issued from ` + "`POST /api/v1/execution/vc`" + ` without a stored control-plane execution row carry ` + "`audit.metadata.facts_source: \"request\"`" + ` and never change the control-plane-signed workflow VC (neither on ` + "`GET /api/v1/did/workflow/:workflow_id/vc-chain`" + ` nor on ` + "`POST /api/v1/did/workflow/:workflow_id/vc`" + `). Both ` + "`af verify`" + ` and ` + "`verify-audit`" + ` keep ` + "`valid: true`" + ` and ` + "`issuer_trusted: true`" + ` for validly signed request-sourced receipts while lowering the score below 100 and setting ` + "`caller_reported_facts: true`" + ` (and ` + "`component_results[].caller_reported: true`" + `). Consumers that require control-plane-observed facts only should gate on ` + "`caller_reported_facts == false`" + ` rather than ` + "`valid`" + ` or ` + "`issuer_trusted`" + ` alone.
+
+## Older Exports
+An export made before control-plane workflow signing has a workflow summary that is not signed by the control plane and is reported as such (` + "`issuer_trusted: false`" + ` on the workflow summary unless pinned offline with ` + "`--issuer`" + `); its per-step execution receipts are still checked.
 `,
 	})
 
@@ -749,6 +765,8 @@ Set Features.DID.Authorization.DIDAuthEnabled = true
 ## Headers
 Agents include DID auth headers on requests.
 The middleware validates signatures against the DID document.
+
+When ` + "`DIDAuthEnabled`" + ` is ` + "`true`" + `, new local ` + "`execution_id`" + ` receipts posted under an existing stored workflow must also carry a verified caller DID matching the posting agent. When ` + "`DIDAuthEnabled`" + ` is ` + "`false`" + `, the stored-workflow ` + "`403`" + ` guard is only a consistency check on the request body and unverified agent header, not caller authentication.
 `,
 	})
 
@@ -764,16 +782,22 @@ The middleware validates signatures against the DID document.
 curl http://localhost:8080/api/ui/v1/did/export/vcs > audit.json
 ` + "```" + `
 
+## Get the Control Plane DID
+Fetch the DID to pin over a channel you trust, not from the server you're verifying (for example, record ` + "`issuer_did`" + ` from ` + "`GET /api/v1/did/issuer-public-key`" + ` when you set the server up). Exported bundles may include ` + "`verification_metadata.control_plane_did`" + `, which is informational only and never trusted by itself — pinning the DID with ` + "`--issuer`" + ` is what makes it trusted. The ` + "`--issuer`" + ` pin must match the receipt's issuer string exactly (base58btc and base64url encodings of the same key are different DID strings).
+
 ## Verify
 ` + "```bash" + `
-af verify audit.json
+af verify --issuer <control-plane DID> audit.json
 ` + "```" + `
 
 The verification checks:
 1. VC signature validity
-2. Issuer DID resolution
+2. Issuer DID resolution and pinned issuer trust (` + "`--issuer`" + `)
 3. Chain integrity (parent-child relationships)
 4. Timestamp ordering
+
+## Gating on Control-Plane-Observed Facts
+Validly signed receipts whose facts came from the caller (` + "`facts_source: \"request\"`" + `) still return ` + "`valid: true`" + ` and ` + "`issuer_trusted: true`" + ` with a score below 100 and ` + "`caller_reported_facts: true`" + ` (they are excluded from the signed workflow VC's status, step counts, and component list). To reject caller-reported receipts in an automated verifier, gate on ` + "`caller_reported_facts == false`" + ` (or check ` + "`component_results[].caller_reported`" + ` / ` + "`facts_source`" + `), not ` + "`valid`" + ` alone.
 `,
 	})
 

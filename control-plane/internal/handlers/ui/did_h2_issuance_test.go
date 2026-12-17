@@ -58,6 +58,7 @@ func TestH2DIDExecutionVCIssuanceExportVerification(t *testing.T) {
 				VCRequirements: config.VCRequirements{RequireVCForExecution: true, PersistExecutionVC: true, HashSensitiveData: true},
 			}
 			var provider *storage.LocalStorage
+			var cpDID string
 			open := func() *gin.Engine {
 				if mode == "local" {
 					provider = storage.NewLocalStorage(storageCfg.Local)
@@ -71,6 +72,8 @@ func TestH2DIDExecutionVCIssuanceExportVerification(t *testing.T) {
 				require.NoError(t, err)
 				did := services.NewDIDService(cfg, ks, registry)
 				require.NoError(t, did.Initialize("server-a"))
+				cpDID, err = did.GetControlPlaneIssuerDID()
+				require.NoError(t, err)
 				vc := services.NewVCService(cfg, did, provider)
 				h := handlers.NewDIDHandlers(did, vc)
 				r := gin.New()
@@ -119,7 +122,7 @@ func TestH2DIDExecutionVCIssuanceExportVerification(t *testing.T) {
 						var parsed types.WorkflowVCChainResponse
 						require.NoError(t, json.Unmarshal(chain.Body.Bytes(), &parsed))
 						require.True(t, parsed.Verifiable)
-						verified := cli.VerifyProvenanceJSON(chain.Body.Bytes(), cli.VerifyOptions{})
+						verified := cli.VerifyProvenanceJSON(chain.Body.Bytes(), cli.VerifyOptions{TrustedIssuers: []string{cpDID}})
 						require.True(t, verified.Valid, "%+v", verified)
 						require.Len(t, parsed.ComponentVCs, 1)
 						execution := parsed.ComponentVCs[0]
@@ -128,12 +131,12 @@ func TestH2DIDExecutionVCIssuanceExportVerification(t *testing.T) {
 							caller = pkg.ReasonerDIDs["r"].DID
 						}
 						require.Equal(t, caller, execution.CallerDID)
-						require.Equal(t, caller, execution.IssuerDID)
+						require.Equal(t, cpDID, execution.IssuerDID)
 						var document types.VCDocument
 						require.NoError(t, json.Unmarshal(execution.VCDocument, &document))
 						require.Equal(t, caller, document.CredentialSubject.Caller.DID)
-						require.Equal(t, caller, document.Issuer)
-						require.Equal(t, caller+"#key-1", document.Proof.VerificationMethod)
+						require.Equal(t, cpDID, document.Issuer)
+						require.Equal(t, cpDID+"#key-1", document.Proof.VerificationMethod)
 						if original, ok := originalDocuments[name]; ok {
 							require.Equal(t, original, execution.VCDocument, "export and reload must preserve signed bytes")
 						} else {

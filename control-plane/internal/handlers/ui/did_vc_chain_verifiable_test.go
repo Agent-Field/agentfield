@@ -49,9 +49,11 @@ func TestC1F1HistoricalWorkflowChainRoutes(t *testing.T) {
 			first, err := didService.RegisterAgent(&types.DIDRegistrationRequest{AgentNodeID: "node", Reasoners: []types.ReasonerDefinition{{ID: "r"}}})
 			require.NoError(t, err)
 			require.True(t, first.Success, first.Error)
-			issuer := first.IdentityPackage.ReasonerDIDs["r"].DID
+			caller := first.IdentityPackage.ReasonerDIDs["r"].DID
+			execIssuer, err := didService.GetControlPlaneIssuerDID()
+			require.NoError(t, err)
 			exec, err := vcService.GenerateExecutionVC(&types.ExecutionContext{
-				ExecutionID: "exec", WorkflowID: "wf", SessionID: "session", CallerDID: issuer,
+				ExecutionID: "exec", WorkflowID: "wf", SessionID: "session", CallerDID: caller,
 				AgentNodeDID: first.IdentityPackage.AgentDID.DID, Timestamp: time.Now(),
 			}, []byte(`{}`), []byte(`{}`), "succeeded", nil, 1)
 			require.NoError(t, err)
@@ -77,11 +79,8 @@ func TestC1F1HistoricalWorkflowChainRoutes(t *testing.T) {
 				require.NoError(t, didService.Initialize(serverID))
 				vcService = services.NewVCService(cfg, didService, ls)
 			}
-			wantIssuer := issuer
-			if kind != "active-issuer" {
-				wantIssuer, err = didService.GetControlPlaneIssuerDID()
-				require.NoError(t, err)
-			}
+			wantIssuer, err := didService.GetControlPlaneIssuerDID()
+			require.NoError(t, err)
 			router := gin.New()
 			router.GET("/api/v1/did/workflow/:workflow_id/vc-chain", handlers.NewDIDHandlers(didService, vcService).GetWorkflowVCChain)
 			router.GET("/api/ui/v1/workflows/:workflowId/vc-chain", NewDIDHandler(ls, didService, vcService, didWeb).GetWorkflowVCChainHandler)
@@ -95,13 +94,13 @@ func TestC1F1HistoricalWorkflowChainRoutes(t *testing.T) {
 				require.Equal(t, wantIssuer, chain.WorkflowVC.IssuerDID)
 				require.Contains(t, chain.DIDResolutionBundle, wantIssuer)
 				require.Len(t, chain.ComponentVCs, 1)
-				require.Equal(t, issuer, chain.ComponentVCs[0].IssuerDID)
+				require.Equal(t, execIssuer, chain.ComponentVCs[0].IssuerDID)
 				require.JSONEq(t, string(exec.VCDocument), string(chain.ComponentVCs[0].VCDocument))
 				var doc types.WorkflowVCDocument
 				require.NoError(t, json.Unmarshal(chain.WorkflowVC.VCDocument, &doc))
 				require.Equal(t, wantIssuer, doc.Issuer)
 				require.Equal(t, wantIssuer+"#key-1", doc.Proof.VerificationMethod)
-				result := cli.VerifyProvenanceJSON(rec.Body.Bytes(), cli.VerifyOptions{})
+				result := cli.VerifyProvenanceJSON(rec.Body.Bytes(), cli.VerifyOptions{TrustedIssuers: []string{wantIssuer, execIssuer}})
 				require.True(t, result.Valid, "%+v", result.Comprehensive)
 				require.Len(t, result.ComponentResults, 1)
 				require.True(t, result.ComponentResults[0].SignatureValid)

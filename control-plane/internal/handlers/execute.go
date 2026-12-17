@@ -183,14 +183,16 @@ type completionJob struct {
 	elapsed    time.Duration
 	callErr    error
 	done       chan error
+	tracked    bool
 }
 
 var (
 	asyncPoolOnce sync.Once
 	asyncPool     *asyncWorkerPool
 
-	completionOnce  sync.Once
-	completionQueue chan completionJob
+	completionOnce    sync.Once
+	completionQueue   chan completionJob
+	completionAsyncWG sync.WaitGroup
 
 	// defaultRedactPayloads controls whether execution input/output data is
 	// excluded from internal event bus payloads. Set at server startup from

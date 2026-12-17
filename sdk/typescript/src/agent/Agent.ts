@@ -201,7 +201,14 @@ export class Agent {
     this.memoryEventClient = new MemoryEventClient(this.config.agentFieldUrl!, memoryEventHeaders);
     // DidClient needs the same X-API-Key as MemoryClient — without it every
     // /did/register call goes out unauthenticated and the control plane 401s.
-    this.didClient = new DidClient(this.config.agentFieldUrl!, authHeaders);
+    // Pass initial DID credentials when provided so local sub-call receipts
+    // posted to /api/v1/execution/vc carry DID auth headers when DID auth is on.
+    this.didClient = new DidClient(
+      this.config.agentFieldUrl!,
+      authHeaders,
+      this.config.did,
+      this.config.privateKeyJwk
+    );
     this.didManager = new DidManager(this.didClient, this.config.nodeId);
     this.executionLogger = createExecutionLogger({
       contextProvider: () => this.buildExecutionLogContext(),
@@ -2200,10 +2207,11 @@ export class Agent {
             console.log(`[DID] Agent registered with DID: ${summary.agentDid}`);
             console.log(`[DID] Reasoner DIDs: ${summary.reasonerCount}, Skill DIDs: ${summary.skillCount}`);
 
-            // Wire DID credentials to the HTTP client for request signing
+            // Wire DID credentials to the HTTP clients for request signing
             const pkg = this.didManager.getIdentityPackage();
             if (pkg?.agentDid?.did && pkg?.agentDid?.privateKeyJwk) {
               this.agentFieldClient.setDIDCredentials(pkg.agentDid.did, pkg.agentDid.privateKeyJwk);
+              this.didClient.setDIDCredentials(pkg.agentDid.did, pkg.agentDid.privateKeyJwk);
             }
           }
         } catch (didErr) {

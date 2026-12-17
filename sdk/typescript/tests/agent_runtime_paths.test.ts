@@ -1,10 +1,18 @@
+import crypto from 'node:crypto';
 import type express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExecutionContext } from '../src/context/ExecutionContext.js';
 import type { ExecutionMetadata } from '../src/context/ExecutionContext.js';
 import { Agent } from '../src/agent/Agent.js';
 import { AgentFieldClient } from '../src/client/AgentFieldClient.js';
+import { DidClient } from '../src/did/DidClient.js';
 import { DidManager } from '../src/did/DidManager.js';
+import {
+  HEADER_CALLER_DID,
+  HEADER_DID_NONCE,
+  HEADER_DID_SIGNATURE,
+  HEADER_DID_TIMESTAMP
+} from '../src/client/DIDAuthenticator.js';
 import type { MemoryChangeEvent } from '../src/memory/MemoryInterface.js';
 import { MemoryEventClient } from '../src/memory/MemoryEventClient.js';
 import type { AgentRouter } from '../src/router/AgentRouter.js';
@@ -200,6 +208,84 @@ describe('Agent runtime paths', () => {
     expect(getNode).toHaveBeenCalledTimes(2);
     expect(didRegister).toHaveBeenCalledTimes(1);
     expect(setDIDCredentials).toHaveBeenCalledWith('did:agent:123', 'private-jwk');
+  });
+
+  it('hands the registered DID credentials to the DID client so receipt posts carry DID signature headers', async () => {
+    // Same Ed25519 test-key construction as tests/did_auth.test.ts.
+    const seed = Buffer.alloc(32, 0x5d);
+    const pkcs8Prefix = Buffer.from([
+      0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
+      0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
+    ]);
+    const privateKey = crypto.createPrivateKey({
+      key: Buffer.concat([pkcs8Prefix, seed]),
+      format: 'der',
+      type: 'pkcs8'
+    });
+    const pubDer = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+    const jwk = JSON.stringify({
+      kty: 'OKP',
+      crv: 'Ed25519',
+      d: seed.toString('base64url'),
+      x: pubDer.subarray(pubDer.length - 32).toString('base64url')
+    });
+    const agentDid = 'did:agent:signing';
+
+    const agent = createAgent({ didEnabled: true });
+    const register = vi.spyOn(AgentFieldClient.prototype, 'register').mockResolvedValue({ status: 'ok' });
+    vi.spyOn(DidManager.prototype, 'registerAgent').mockResolvedValue(true);
+    vi.spyOn(DidManager.prototype, 'getIdentitySummary').mockReturnValue({
+      agentDid,
+      reasonerCount: 0,
+      skillCount: 0
+    });
+    vi.spyOn(DidManager.prototype, 'getIdentityPackage').mockReturnValue({
+      agentDid: { did: agentDid, privateKeyJwk: jwk },
+      reasonerDids: {},
+      skillDids: {},
+      agentfieldServerId: 'srv-1'
+    } as never);
+    const didClient = (agent as unknown as { didClient: DidClient }).didClient;
+    type HttpPost = ReturnType<typeof vi.fn>;
+    // The receipt post goes out through the DID client's own axios instance; stub it so no network is touched.
+    const receiptPost = vi.spyOn((didClient as unknown as { http: { post: HttpPost } }).http, 'post')
+      .mockResolvedValue({ data: { vc_id: 'vc-1', execution_id: 'exec-1', workflow_id: 'wf-1', status: 'succeeded' } });
+
+    agent.reasoner('plan', async () => ({ ok: true }));
+
+    await (agent as unknown as AgentInternals).registerWithControlPlane();
+
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(receiptPost).not.toHaveBeenCalled();
+    expect(didClient.didAuthConfigured).toBe(true);
+
+    // A receipt post from the agent (ctx.did.generateCredential) goes out through the DID client,
+    // and must be signed with the private key from the identity package.
+    await agent.getDidInterface({ executionId: 'exec-1', workflowId: 'wf-1' }).generateCredential({
+      outputData: { ok: true },
+      status: 'succeeded'
+    });
+
+    expect(receiptPost).toHaveBeenCalledTimes(1);
+    const [url, body, config] = receiptPost.mock.calls[0];
+    expect(url).toBe('/api/v1/execution/vc');
+    expect(typeof body).toBe('string');
+    const headers = config.headers as Record<string, string>;
+    expect(headers[HEADER_CALLER_DID]).toBe(agentDid);
+    expect(headers[HEADER_DID_SIGNATURE]).toEqual(expect.any(String));
+    expect(headers[HEADER_DID_SIGNATURE].length).toBeGreaterThan(0);
+    expect(headers[HEADER_DID_TIMESTAMP]).toEqual(expect.any(String));
+    expect(headers[HEADER_DID_NONCE]).toEqual(expect.any(String));
+
+    // The signature verifies against the public key of the identity package's private key.
+    const bodyHash = crypto.createHash('sha256').update(Buffer.from(body)).digest('hex');
+    const payloadToVerify = `${headers[HEADER_DID_TIMESTAMP]}:${headers[HEADER_DID_NONCE]}:${bodyHash}`;
+    expect(crypto.verify(
+      null,
+      Buffer.from(payloadToVerify),
+      crypto.createPublicKey(privateKey),
+      Buffer.from(headers[HEADER_DID_SIGNATURE], 'base64')
+    )).toBe(true);
   });
 
   it('waitForApproval times out after repeated pending statuses', async () => {

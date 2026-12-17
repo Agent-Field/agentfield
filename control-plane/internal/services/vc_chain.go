@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -30,6 +31,13 @@ func (s *VCService) GetWorkflowVCChain(workflowID string) (*types.WorkflowVCChai
 	}
 	logger.Logger.Debug().Msgf("🔍 Found %d execution VCs for workflow %s", len(executionVCs), workflowID)
 
+	controlPlaneDID := ""
+	if s.didService != nil {
+		if cpDID, cpErr := s.didService.GetControlPlaneIssuerDID(); cpErr == nil {
+			controlPlaneDID = strings.TrimSpace(cpDID)
+		}
+	}
+
 	if len(executionVCs) == 0 {
 		status := s.determineWorkflowStatus(executionVCs)
 		return &types.WorkflowVCChainResponse{
@@ -42,6 +50,13 @@ func (s *VCService) GetWorkflowVCChain(workflowID string) (*types.WorkflowVCChai
 			},
 			TotalSteps: 0,
 			Status:     status,
+			VerificationMetadata: &types.VerificationMetadata{
+				ExportVersion:   "1.0",
+				TotalSignatures: 0,
+				BundledDIDs:     0,
+				ExportTimestamp: time.Now().UTC().Format(time.RFC3339),
+				ControlPlaneDID: controlPlaneDID,
+			},
 			Verifiable: true,
 		}, nil
 	}
@@ -66,16 +81,28 @@ func (s *VCService) GetWorkflowVCChain(workflowID string) (*types.WorkflowVCChai
 	}
 	logger.Logger.Debug().Msgf("🔍 Collected %d DID resolution entries", len(didResolutionBundle))
 
+	totalSignatures := len(executionVCs)
+	if workflowVC != nil && len(workflowVC.VCDocument) > 0 {
+		totalSignatures++
+	}
+
 	logger.Logger.Debug().Msgf("🔍 Returning VC chain with %d execution VCs and workflow status: %s", len(executionVCs), workflowVC.Status)
 	return &types.WorkflowVCChainResponse{
 		WorkflowID:          workflowID,
 		ComponentVCs:        executionVCs,
 		WorkflowVC:          *workflowVC,
-		TotalSteps:          len(executionVCs),
+		TotalSteps:          workflowVC.TotalSteps,
 		Status:              workflowVC.Status,
 		DIDResolutionBundle: didResolutionBundle,
-		UnresolvedDIDs:      unresolvedDIDs,
-		Verifiable:          len(unresolvedDIDs) == 0,
+		VerificationMetadata: &types.VerificationMetadata{
+			ExportVersion:   "1.0",
+			TotalSignatures: totalSignatures,
+			BundledDIDs:     len(didResolutionBundle),
+			ExportTimestamp: time.Now().UTC().Format(time.RFC3339),
+			ControlPlaneDID: controlPlaneDID,
+		},
+		UnresolvedDIDs: unresolvedDIDs,
+		Verifiable:     len(unresolvedDIDs) == 0,
 	}, nil
 }
 
@@ -148,6 +175,22 @@ func (s *VCService) collectDIDResolutionBundle(executionVCs []types.ExecutionVC,
 					ResolvedAt:   resolvedAt,
 				}
 				continue
+			}
+			// Registered did:web identifiers (e.g., verified caller DIDs) have
+			// their public key JWK stored in did_documents.
+			if method == "web" && s.vcStorage != nil && s.vcStorage.storageProvider != nil {
+				if docRec, docErr := s.vcStorage.storageProvider.GetDIDDocument(context.Background(), did); docErr == nil && docRec != nil && docRec.PublicKeyJWK != "" {
+					var parsedJWK map[string]interface{}
+					if json.Unmarshal([]byte(docRec.PublicKeyJWK), &parsedJWK) == nil {
+						bundle[did] = types.DIDResolutionEntry{
+							Method:       method,
+							PublicKeyJWK: json.RawMessage(docRec.PublicKeyJWK),
+							ResolvedFrom: "bundled",
+							ResolvedAt:   resolvedAt,
+						}
+						continue
+					}
+				}
 			}
 			unresolvedDIDs[did] = true
 			continue

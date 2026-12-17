@@ -492,7 +492,7 @@ func (h *DIDHandler) VerifyVCHandler(c *gin.Context) {
 // POST /api/ui/v1/did/verify-audit
 // Query: resolve_web=true, did_resolver=<url>, verbose=true
 func (h *DIDHandler) VerifyAuditBundleHandler(c *gin.Context) {
-	handlers.HandleVerifyAuditBundle(c)
+	handlers.HandleVerifyAuditBundleWithTrust(c, h.didService, h.storage)
 }
 
 // VerifyExecutionVCComprehensiveHandler handles requests for comprehensive VC verification.
@@ -613,11 +613,23 @@ func (h *DIDHandler) ExportVCsHandler(c *gin.Context) {
 	// Get workflow VCs (if available)
 	workflowVCs := []interface{}{} // Placeholder - implement if needed
 
-	c.JSON(http.StatusOK, gin.H{
+	resp := gin.H{
 		"execution_vcs": executionVCs,
 		"workflow_vcs":  workflowVCs,
 		"total_count":   len(executionVCs),
-	})
+	}
+	if h.didService != nil {
+		if cpDID, cpErr := h.didService.GetControlPlaneIssuerDID(); cpErr == nil && strings.TrimSpace(cpDID) != "" {
+			resp["verification_metadata"] = types.VerificationMetadata{
+				ExportVersion:   "1.0",
+				TotalSignatures: len(executionVCs),
+				ExportTimestamp: time.Now().UTC().Format(time.RFC3339),
+				ControlPlaneDID: strings.TrimSpace(cpDID),
+			}
+		}
+	}
+
+	c.JSON(http.StatusOK, resp)
 }
 
 // GetDIDSystemStatusHandler handles requests for DID system status.

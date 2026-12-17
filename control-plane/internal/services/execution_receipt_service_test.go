@@ -111,7 +111,7 @@ func TestExecutionReceipt_RealCallerDID_CrossAgentAndDirectCall(t *testing.T) {
 		require.True(t, verified.Valid, "cross-agent receipt must verify: %+v", verified)
 	})
 
-	t.Run("cross-agent did:web caller is preserved and signed by target node DID", func(t *testing.T) {
+	t.Run("cross-agent did:web caller is preserved and signed by control plane DID", func(t *testing.T) {
 		execID := "exec-cross-did-web"
 		callerWebDID := "did:web:localhost%3A8080:agents:agent-a"
 		require.NoError(t, provider.CreateExecutionRecord(ctx, &types.Execution{
@@ -129,12 +129,15 @@ func TestExecutionReceipt_RealCallerDID_CrossAgentAndDirectCall(t *testing.T) {
 			DurationMS:    &dur,
 		}))
 
+		cpDID, err := didService.GetControlPlaneIssuerDID()
+		require.NoError(t, err)
+
 		vc, err := vcService.IssueExecutionReceipt(ctx, execID)
 		require.NoError(t, err)
 		require.NotNil(t, vc)
 		require.Equal(t, callerWebDID, vc.CallerDID)
 		require.Equal(t, targetBSkillDID, vc.TargetDID)
-		require.Equal(t, agentBDID, vc.IssuerDID)
+		require.Equal(t, cpDID, vc.IssuerDID)
 
 		verified, err := vcService.VerifyVC(vc.VCDocument)
 		require.NoError(t, err)
@@ -158,6 +161,9 @@ func TestExecutionReceipt_RealCallerDID_CrossAgentAndDirectCall(t *testing.T) {
 			DurationMS:    &dur,
 		}))
 
+		cpDID, err := didService.GetControlPlaneIssuerDID()
+		require.NoError(t, err)
+
 		vc, err := vcService.GenerateExecutionVC(&types.ExecutionContext{
 			ExecutionID:  execID,
 			WorkflowID:   "wf-direct",
@@ -171,7 +177,7 @@ func TestExecutionReceipt_RealCallerDID_CrossAgentAndDirectCall(t *testing.T) {
 		require.NotNil(t, vc)
 		require.Empty(t, vc.CallerDID, "direct user call must not invent a caller DID")
 		require.Equal(t, targetBWorkDID, vc.TargetDID)
-		require.Equal(t, agentBDID, vc.IssuerDID)
+		require.Equal(t, cpDID, vc.IssuerDID)
 
 		verified, err := vcService.VerifyVC(vc.VCDocument)
 		require.NoError(t, err)

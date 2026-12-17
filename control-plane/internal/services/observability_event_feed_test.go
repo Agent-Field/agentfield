@@ -418,6 +418,22 @@ func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testin
 	vcSvc := NewVCService(didCfg, didSvc, vcLocalStore)
 	require.NoError(t, vcSvc.Initialize())
 
+	sessVC1 := "sess-vc-1"
+	nowVC1 := time.Now().UTC()
+	require.NoError(t, vcLocalStore.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID:   "exec-vc-1",
+		RunID:         "wf-vc-1",
+		SessionID:     &sessVC1,
+		AgentNodeID:   "node-did-1",
+		ReasonerID:    "r1",
+		NodeID:        "node-did-1",
+		Status:        types.ExecutionStatusSucceeded,
+		InputPayload:  json.RawMessage(`{"in":1}`),
+		ResultPayload: json.RawMessage(`{"out":2}`),
+		StartedAt:     nowVC1,
+		CompletedAt:   &nowVC1,
+	}))
+
 	execVC, err := vcSvc.GenerateExecutionVC(&types.ExecutionContext{
 		ExecutionID:  "exec-vc-1",
 		WorkflowID:   "wf-vc-1",
@@ -425,7 +441,7 @@ func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testin
 		CallerDID:    agentDID,
 		TargetDID:    agentDID,
 		AgentNodeDID: agentDID,
-		Timestamp:    time.Now().UTC(),
+		Timestamp:    nowVC1,
 	}, []byte(`{"in":1}`), []byte(`{"out":2}`), string(types.ExecutionStatusSucceeded), nil, 42)
 	require.NoError(t, err)
 	require.NotNil(t, execVC)
@@ -437,11 +453,13 @@ func TestObservabilityForwarder_ForwardsAccessIdentityCredentialEvents(t *testin
 		d, _ := ev.Data.(map[string]any)
 		return d["vc_id"] == execVC.VCID
 	})
+	cpDID, err := didSvc.GetControlPlaneIssuerDID()
+	require.NoError(t, err)
 	credData := credEv.Data.(map[string]any)
 	require.Equal(t, execVC.VCID, credData["vc_id"])
 	require.Equal(t, "exec-vc-1", credData["execution_id"])
 	require.Equal(t, "wf-vc-1", credData["workflow_id"])
-	require.Equal(t, agentDID, credData["issuer_did"])
+	require.Equal(t, cpDID, credData["issuer_did"])
 	require.Equal(t, agentDID, credData["subject_did"])
 	require.NotEmpty(t, credData["issued_at"])
 

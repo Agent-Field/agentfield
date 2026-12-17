@@ -1573,8 +1573,19 @@ class Agent(FastAPI):
                 self.agentfield_server, self.node_id, self.api_key
             )
 
-            # Initialize VC Generator
+            # Initialize VC Generator and attach the HTTP client's DIDAuthenticator so
+            # local sub-call receipts on POST /api/v1/execution/vc carry DID auth
+            # headers whenever DID credentials are configured.
             self.vc_generator = VCGenerator(self.agentfield_server, self.api_key)
+            did_auth = (
+                getattr(self.client, "_did_authenticator", None)
+                if getattr(self, "client", None) is not None
+                else None
+            )
+            if did_auth is not None and hasattr(
+                self.vc_generator, "set_did_authenticator"
+            ):
+                self.vc_generator.set_did_authenticator(did_auth)
 
             if self.dev_mode:
                 log_debug("DID system initialized")
@@ -2105,6 +2116,15 @@ class Agent(FastAPI):
                     )
                 if agent_did and agent_private_key:
                     self.client.set_did_credentials(agent_did, agent_private_key)
+                    if (
+                        self.vc_generator
+                        and hasattr(self.vc_generator, "set_did_credentials")
+                        and getattr(self.vc_generator, "_did_authenticator", None)
+                        is not getattr(self.client, "_did_authenticator", None)
+                    ):
+                        self.vc_generator.set_did_credentials(
+                            agent_did, agent_private_key
+                        )
 
                 # Enable VC generation
                 if self.vc_generator:

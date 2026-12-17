@@ -147,7 +147,7 @@ func (s *DIDService) GetControlPlaneIssuerDID() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to get DID registry: %w", err)
 	}
-	if registry.RootDID == "" {
+	if registry == nil || registry.RootDID == "" {
 		return "", fmt.Errorf("root DID not initialized")
 	}
 	return registry.RootDID, nil
@@ -764,6 +764,103 @@ func (s *DIDService) ResolveAgentIDByDID(did string) string {
 	return ""
 }
 
+// ListTrustedControlPlaneDIDs returns the root control-plane DIDs belonging to
+// this server's active registry and any other intact registries in storage.
+func (s *DIDService) ListTrustedControlPlaneDIDs() []string {
+	if s == nil || !s.config.Enabled || s.registry == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var roots []string
+	add := func(did string) {
+		did = strings.TrimSpace(did)
+		if did == "" {
+			return
+		}
+		if _, ok := seen[did]; ok {
+			return
+		}
+		seen[did] = struct{}{}
+		roots = append(roots, did)
+	}
+
+	if serverID, err := s.getAgentFieldServerID(); err == nil {
+		if s.registry.IntegrityError(serverID) == nil {
+			if reg, err := s.registry.GetRegistry(serverID); err == nil && reg != nil {
+				add(reg.RootDID)
+			}
+		}
+	}
+	if regs, err := s.registry.ListRegistries(); err == nil {
+		sort.Slice(regs, func(i, j int) bool { return regs[i].AgentFieldServerID < regs[j].AgentFieldServerID })
+		for _, reg := range regs {
+			if reg == nil || s.registry.IntegrityError(reg.AgentFieldServerID) != nil {
+				continue
+			}
+			add(reg.RootDID)
+		}
+	}
+	return roots
+}
+
+func agentInfoOwnsDID(agent *types.AgentDIDInfo, did string) bool {
+	if agent == nil || did == "" {
+		return false
+	}
+	if strings.TrimSpace(agent.DID) == did {
+		return true
+	}
+	for _, r := range agent.Reasoners {
+		if strings.TrimSpace(r.DID) == did {
+			return true
+		}
+	}
+	for _, sk := range agent.Skills {
+		if strings.TrimSpace(sk.DID) == did {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveAgentNodeIDForDID returns the agent node ID owning a non-quarantined
+// agent, reasoner, or skill DID across the server's intact registries.
+func (s *DIDService) ResolveAgentNodeIDForDID(did string) string {
+	if s == nil || !s.config.Enabled || s.registry == nil {
+		return ""
+	}
+	did = strings.TrimSpace(did)
+	if did == "" || s.registry.QuarantineReason(did) != "" {
+		return ""
+	}
+	activeID, _ := s.getAgentFieldServerID()
+	if activeID != "" && s.registry.IntegrityError(activeID) == nil {
+		if reg, err := s.registry.GetRegistry(activeID); err == nil && reg != nil {
+			for _, agent := range reg.AgentNodes {
+				a := agent
+				if agentInfoOwnsDID(&a, did) {
+					return a.AgentNodeID
+				}
+			}
+		}
+	}
+	if regs, err := s.registry.ListRegistries(); err == nil {
+		sort.Slice(regs, func(i, j int) bool { return regs[i].AgentFieldServerID < regs[j].AgentFieldServerID })
+		for _, reg := range regs {
+			if reg == nil || reg.AgentFieldServerID == activeID || s.registry.IntegrityError(reg.AgentFieldServerID) != nil {
+				continue
+			}
+			for _, agent := range reg.AgentNodes {
+				a := agent
+				if agentInfoOwnsDID(&a, did) {
+					return a.AgentNodeID
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // generateDIDWithKeys generates a DID with private and public keys from master seed and derivation path.
 func (s *DIDService) generateDIDWithKeys(masterSeed []byte, derivationPath string) (string, string, string, error) {
 	// Derive private key using simplified BIP32-style derivation
@@ -1156,7 +1253,7 @@ func (s *DIDService) EnsureAgentDID(ctx context.Context, nodeID string, reasoner
 	// Lock-free fast path: an existing usable identity needs no allocation.
 	if existing, err := s.getExistingAgentDID(ctx, nodeID); err == nil && existing != nil && existing.DID != "" {
 		if reason := s.quarantinedIdentityReason(existing); reason != "" {
-			return nil, errors.New(quarantinedAgentError(nodeID, reason))
+			return nil, newQuarantinedAgentError(nodeID, reason)
 		}
 		return existing, nil
 	}
@@ -1169,7 +1266,7 @@ func (s *DIDService) EnsureAgentDID(ctx context.Context, nodeID string, reasoner
 	existing, err := s.getExistingAgentDID(ctx, nodeID)
 	if err == nil && existing != nil && existing.DID != "" {
 		if reason := s.quarantinedIdentityReason(existing); reason != "" {
-			return nil, errors.New(quarantinedAgentError(nodeID, reason))
+			return nil, newQuarantinedAgentError(nodeID, reason)
 		}
 		return existing, nil
 	}
@@ -1192,6 +1289,11 @@ func (s *DIDService) EnsureAgentDID(ctx context.Context, nodeID string, reasoner
 		return nil, err
 	}
 	if resp == nil || !resp.Success {
+		if existing, gErr := s.getExistingAgentDID(ctx, nodeID); gErr == nil && existing != nil {
+			if reason := s.quarantinedIdentityReason(existing); reason != "" {
+				return nil, newQuarantinedAgentError(nodeID, reason)
+			}
+		}
 		errMsg := "unknown error"
 		if resp != nil && resp.Error != "" {
 			errMsg = resp.Error
@@ -1464,6 +1566,21 @@ func (s *DIDService) findSkillByID(skills []types.SkillDefinition, id string) *t
 		}
 	}
 	return nil
+}
+
+// ErrAgentIdentityQuarantined marks errors caused by a quarantined or
+// permanently broken agent identity (as opposed to transient storage/lock errors).
+var ErrAgentIdentityQuarantined = errors.New("agent identity quarantined")
+
+type quarantinedAgentIdentityError struct {
+	msg string
+}
+
+func (e *quarantinedAgentIdentityError) Error() string { return e.msg }
+func (e *quarantinedAgentIdentityError) Unwrap() error { return ErrAgentIdentityQuarantined }
+
+func newQuarantinedAgentError(agentNodeID, reason string) error {
+	return &quarantinedAgentIdentityError{msg: quarantinedAgentError(agentNodeID, reason)}
 }
 
 // quarantinedAgentError explains why an agent cannot be given keys and how an

@@ -675,6 +675,7 @@ func withTestAsyncPool(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		pool.Stop(ctx)
+		completionAsyncWG.Wait()
 		asyncPool = prevAsyncPool
 		asyncPoolOnce = sync.Once{}
 		if prevAsyncPool != nil {
