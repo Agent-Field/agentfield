@@ -15,8 +15,12 @@ Thank you for your interest in contributing to AgentField! This guide outlines h
 1. Fork the repository and clone your fork.
 2. Install dependencies:
    ```bash
-   ./scripts/install.sh
+   make install
    ```
+   This runs `./scripts/install-dev-deps.sh` (Go tooling, Python SDK in
+   editable mode, and web UI dependencies). Note that `scripts/install.sh` is
+   the end-user CLI installer — it downloads the released `af` binary into
+   `~/.agentfield` and is not needed for development.
 3. Create a feature branch:
    ```bash
    git checkout -b feat/my-feature
