@@ -234,6 +234,10 @@ func (m *MockStorageProvider) RegisterAgent(ctx context.Context, agent *types.Ag
 	return args.Error(0)
 }
 
+func (m *MockStorageProvider) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	return nil
+}
+
 func (m *MockStorageProvider) GetAgent(ctx context.Context, id string) (*types.AgentNode, error) {
 	args := m.Called(ctx, id)
 	if args.Get(0) == nil {

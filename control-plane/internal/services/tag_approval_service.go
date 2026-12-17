@@ -20,6 +20,10 @@ import (
 // ErrNotPendingApproval indicates the agent is not in pending_approval status.
 var ErrNotPendingApproval = errors.New("agent is not pending approval")
 
+var errTagsAlreadyRevoked = errors.New("already_revoked: agent tags are already revoked")
+
+const postCommitVCRevokeTimeout = 5 * time.Second
+
 const (
 	pendingApprovalSourceKey          = "pending_approval_source"
 	pendingApprovalSourceRegistration = "registration"
@@ -115,6 +119,7 @@ type TagApprovalResult struct {
 type TagApprovalStorage interface {
 	GetAgent(ctx context.Context, id string) (*types.AgentNode, error)
 	RegisterAgent(ctx context.Context, node *types.AgentNode) error
+	UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error
 	ListAgentsByLifecycleStatus(ctx context.Context, status types.AgentLifecycleStatus) ([]*types.AgentNode, error)
 	GetAgentDID(ctx context.Context, agentID string) (*types.AgentDIDInfo, error)
 	StoreAgentTagVC(ctx context.Context, agentID, agentDID, vcID, vcDocument, signature string, issuedAt time.Time, expiresAt *time.Time) error
@@ -123,6 +128,10 @@ type TagApprovalStorage interface {
 
 type agentTagVCReader interface {
 	GetAgentTagVC(ctx context.Context, agentID string) (*types.AgentTagVCRecord, error)
+}
+
+type agentVersionReader interface {
+	GetAgentVersion(ctx context.Context, id, version string) (*types.AgentNode, error)
 }
 
 // TagApprovalVCService defines the VC signing operations needed by the tag approval service.
@@ -292,30 +301,39 @@ func CollectAllProposedTags(agent *types.AgentNode) []string {
 	return tags
 }
 
+func requireExistingAgent(agent *types.AgentNode, agentID string) error {
+	if agent == nil {
+		return fmt.Errorf("agent node with ID '%s' not found", agentID)
+	}
+	return nil
+}
+
 // ApproveAgentTags approves an agent's tags, setting approved_tags and transitioning
 // the lifecycle status from pending_approval to starting.
 func (s *TagApprovalService) ApproveAgentTags(ctx context.Context, agentID string, approvedTags []string, approvedBy string) error {
-	agent, err := s.storage.GetAgent(ctx, agentID)
+	var approvedVersion string
+	err := s.storage.UpdateAgentLocked(ctx, agentID, "", func(agent *types.AgentNode) (*types.AgentNode, error) {
+		if err := requireExistingAgent(agent, agentID); err != nil {
+			return nil, err
+		}
+		if agent.LifecycleStatus != types.AgentStatusPendingApproval {
+			return nil, fmt.Errorf("%w: agent %s (current status: %s)", ErrNotPendingApproval, agentID, agent.LifecycleStatus)
+		}
+
+		agent.ApprovedTags = approvedTags
+		agent.LifecycleStatus = types.AgentStatusStarting
+		ClearPendingApprovalSource(agent)
+
+		// Set approved tags on each reasoner, skill, and session
+		approvedSet := make(map[string]struct{})
+		for _, t := range approvedTags {
+			approvedSet[strings.ToLower(strings.TrimSpace(t))] = struct{}{}
+		}
+		applyApprovedTagsToItems(agent, approvedSet)
+		approvedVersion = agent.Version
+		return agent, nil
+	})
 	if err != nil {
-		return err
-	}
-
-	if agent.LifecycleStatus != types.AgentStatusPendingApproval {
-		return fmt.Errorf("%w: agent %s (current status: %s)", ErrNotPendingApproval, agentID, agent.LifecycleStatus)
-	}
-
-	agent.ApprovedTags = approvedTags
-	agent.LifecycleStatus = types.AgentStatusStarting
-	ClearPendingApprovalSource(agent)
-
-	// Set approved tags on each reasoner, skill, and session
-	approvedSet := make(map[string]struct{})
-	for _, t := range approvedTags {
-		approvedSet[strings.ToLower(strings.TrimSpace(t))] = struct{}{}
-	}
-	applyApprovedTagsToItems(agent, approvedSet)
-
-	if err := s.storage.RegisterAgent(ctx, agent); err != nil {
 		return err
 	}
 
@@ -328,7 +346,10 @@ func (s *TagApprovalService) ApproveAgentTags(ctx context.Context, agentID strin
 	events.PublishAgentTagsApproved(agentID, approvedTags, approvedBy)
 
 	// Issue a signed Agent Tag VC (non-fatal on failure)
-	s.issueTagVC(ctx, agentID, approvedTags, approvedBy)
+	// The row has committed: a client that goes away now must not leave it without its VC.
+	vcIssueCtx, cancelIssue := context.WithTimeout(context.WithoutCancel(ctx), postCommitVCRevokeTimeout)
+	s.issueTagVCForVersion(vcIssueCtx, agentID, approvedVersion, approvedTags, approvedBy)
+	cancelIssue()
 
 	if s.onApprove != nil {
 		s.onApprove(ctx, agentID)
@@ -339,70 +360,74 @@ func (s *TagApprovalService) ApproveAgentTags(ctx context.Context, agentID strin
 
 // ApproveAgentTagsPerSkill approves tags at per-skill/per-reasoner/per-session granularity.
 func (s *TagApprovalService) ApproveAgentTagsPerSkill(ctx context.Context, agentID string, skillTags map[string][]string, reasonerTags map[string][]string, sessionTags map[string][]string, approvedBy string) error {
-	agent, err := s.storage.GetAgent(ctx, agentID)
-	if err != nil {
-		return err
-	}
-
-	if agent.LifecycleStatus != types.AgentStatusPendingApproval {
-		return fmt.Errorf("%w: agent %s (current status: %s)", ErrNotPendingApproval, agentID, agent.LifecycleStatus)
-	}
-
-	for i := range agent.Reasoners {
-		if tags, ok := reasonerTags[agent.Reasoners[i].ID]; ok {
-			agent.Reasoners[i].ApprovedTags = tags
-		}
-	}
-
-	for i := range agent.Skills {
-		if tags, ok := skillTags[agent.Skills[i].ID]; ok {
-			agent.Skills[i].ApprovedTags = tags
-		}
-	}
-	types.HydrateAgentSessions(agent)
-	for i := range agent.Sessions {
-		if tags, ok := sessionTags[agent.Sessions[i].Name]; ok {
-			agent.Sessions[i].ApprovedTags = tags
-		}
-	}
-	types.SyncAgentSessionsToMetadata(agent)
-
-	// Collect all approved tags for the agent-level field
-	seen := make(map[string]struct{})
 	var allApproved []string
-	for _, r := range agent.Reasoners {
-		for _, t := range r.ApprovedTags {
-			normalized := strings.ToLower(strings.TrimSpace(t))
-			if _, exists := seen[normalized]; !exists {
-				seen[normalized] = struct{}{}
-				allApproved = append(allApproved, normalized)
-			}
+	var approvedVersion string
+	err := s.storage.UpdateAgentLocked(ctx, agentID, "", func(agent *types.AgentNode) (*types.AgentNode, error) {
+		if err := requireExistingAgent(agent, agentID); err != nil {
+			return nil, err
 		}
-	}
-	for _, sk := range agent.Skills {
-		for _, t := range sk.ApprovedTags {
-			normalized := strings.ToLower(strings.TrimSpace(t))
-			if _, exists := seen[normalized]; !exists {
-				seen[normalized] = struct{}{}
-				allApproved = append(allApproved, normalized)
-			}
+		if agent.LifecycleStatus != types.AgentStatusPendingApproval {
+			return nil, fmt.Errorf("%w: agent %s (current status: %s)", ErrNotPendingApproval, agentID, agent.LifecycleStatus)
 		}
-	}
-	for _, session := range agent.Sessions {
-		for _, t := range session.ApprovedTags {
-			normalized := strings.ToLower(strings.TrimSpace(t))
-			if _, exists := seen[normalized]; !exists {
-				seen[normalized] = struct{}{}
-				allApproved = append(allApproved, normalized)
-			}
-		}
-	}
 
-	agent.ApprovedTags = allApproved
-	agent.LifecycleStatus = types.AgentStatusStarting
-	ClearPendingApprovalSource(agent)
+		for i := range agent.Reasoners {
+			if tags, ok := reasonerTags[agent.Reasoners[i].ID]; ok {
+				agent.Reasoners[i].ApprovedTags = tags
+			}
+		}
 
-	if err := s.storage.RegisterAgent(ctx, agent); err != nil {
+		for i := range agent.Skills {
+			if tags, ok := skillTags[agent.Skills[i].ID]; ok {
+				agent.Skills[i].ApprovedTags = tags
+			}
+		}
+		types.HydrateAgentSessions(agent)
+		for i := range agent.Sessions {
+			if tags, ok := sessionTags[agent.Sessions[i].Name]; ok {
+				agent.Sessions[i].ApprovedTags = tags
+			}
+		}
+		types.SyncAgentSessionsToMetadata(agent)
+
+		// Collect all approved tags for the agent-level field
+		seen := make(map[string]struct{})
+		var collected []string
+		for _, r := range agent.Reasoners {
+			for _, t := range r.ApprovedTags {
+				normalized := strings.ToLower(strings.TrimSpace(t))
+				if _, exists := seen[normalized]; !exists {
+					seen[normalized] = struct{}{}
+					collected = append(collected, normalized)
+				}
+			}
+		}
+		for _, sk := range agent.Skills {
+			for _, t := range sk.ApprovedTags {
+				normalized := strings.ToLower(strings.TrimSpace(t))
+				if _, exists := seen[normalized]; !exists {
+					seen[normalized] = struct{}{}
+					collected = append(collected, normalized)
+				}
+			}
+		}
+		for _, session := range agent.Sessions {
+			for _, t := range session.ApprovedTags {
+				normalized := strings.ToLower(strings.TrimSpace(t))
+				if _, exists := seen[normalized]; !exists {
+					seen[normalized] = struct{}{}
+					collected = append(collected, normalized)
+				}
+			}
+		}
+
+		agent.ApprovedTags = collected
+		agent.LifecycleStatus = types.AgentStatusStarting
+		ClearPendingApprovalSource(agent)
+		allApproved = collected
+		approvedVersion = agent.Version
+		return agent, nil
+	})
+	if err != nil {
 		return err
 	}
 
@@ -414,7 +439,10 @@ func (s *TagApprovalService) ApproveAgentTagsPerSkill(ctx context.Context, agent
 	events.PublishAgentTagsApproved(agentID, allApproved, approvedBy)
 
 	// Issue a signed Agent Tag VC (non-fatal on failure)
-	s.issueTagVC(ctx, agentID, allApproved, approvedBy)
+	// The row has committed: a client that goes away now must not leave it without its VC.
+	vcIssueCtx, cancelIssue := context.WithTimeout(context.WithoutCancel(ctx), postCommitVCRevokeTimeout)
+	s.issueTagVCForVersion(vcIssueCtx, agentID, approvedVersion, allApproved, approvedBy)
+	cancelIssue()
 
 	if s.onApprove != nil {
 		s.onApprove(ctx, agentID)
@@ -425,38 +453,41 @@ func (s *TagApprovalService) ApproveAgentTagsPerSkill(ctx context.Context, agent
 
 // RejectAgentTags rejects an agent's proposed tags.
 func (s *TagApprovalService) RejectAgentTags(ctx context.Context, agentID string, rejectedBy string, reason string) error {
-	agent, err := s.storage.GetAgent(ctx, agentID)
+	var rejectedTags []string
+	err := s.storage.UpdateAgentLocked(ctx, agentID, "", func(agent *types.AgentNode) (*types.AgentNode, error) {
+		if err := requireExistingAgent(agent, agentID); err != nil {
+			return nil, err
+		}
+		if agent.LifecycleStatus != types.AgentStatusPendingApproval {
+			return nil, fmt.Errorf("%w: agent %s (current status: %s)", ErrNotPendingApproval, agentID, agent.LifecycleStatus)
+		}
+
+		tags := append([]string(nil), agent.ProposedTags...)
+		if len(tags) == 0 {
+			tags = CollectAllProposedTags(agent)
+		}
+
+		agent.LifecycleStatus = types.AgentStatusOffline
+		agent.ApprovedTags = nil
+		ClearPendingApprovalSource(agent)
+
+		// Clear approved tags on all skills/reasoners
+		for i := range agent.Reasoners {
+			agent.Reasoners[i].ApprovedTags = nil
+		}
+		for i := range agent.Skills {
+			agent.Skills[i].ApprovedTags = nil
+		}
+		types.HydrateAgentSessions(agent)
+		for i := range agent.Sessions {
+			agent.Sessions[i].ApprovedTags = nil
+		}
+		types.SyncAgentSessionsToMetadata(agent)
+
+		rejectedTags = tags
+		return agent, nil
+	})
 	if err != nil {
-		return err
-	}
-
-	if agent.LifecycleStatus != types.AgentStatusPendingApproval {
-		return fmt.Errorf("%w: agent %s (current status: %s)", ErrNotPendingApproval, agentID, agent.LifecycleStatus)
-	}
-
-	rejectedTags := append([]string(nil), agent.ProposedTags...)
-	if len(rejectedTags) == 0 {
-		rejectedTags = CollectAllProposedTags(agent)
-	}
-
-	agent.LifecycleStatus = types.AgentStatusOffline
-	agent.ApprovedTags = nil
-	ClearPendingApprovalSource(agent)
-
-	// Clear approved tags on all skills/reasoners
-	for i := range agent.Reasoners {
-		agent.Reasoners[i].ApprovedTags = nil
-	}
-	for i := range agent.Skills {
-		agent.Skills[i].ApprovedTags = nil
-	}
-	types.HydrateAgentSessions(agent)
-	for i := range agent.Sessions {
-		agent.Sessions[i].ApprovedTags = nil
-	}
-	types.SyncAgentSessionsToMetadata(agent)
-
-	if err := s.storage.RegisterAgent(ctx, agent); err != nil {
 		return err
 	}
 
@@ -478,41 +509,60 @@ func (s *TagApprovalService) RejectAgentTags(ctx context.Context, agentID string
 // RevokeAgentTags revokes an agent's approved tags, transitions it back to
 // pending_approval, and revokes its tag VC. Works on agents in any lifecycle status.
 func (s *TagApprovalService) RevokeAgentTags(ctx context.Context, agentID string, revokedBy string, reason string) error {
-	agent, err := s.storage.GetAgent(ctx, agentID)
+	var revokedTags []string
+	err := s.storage.UpdateAgentLocked(ctx, agentID, "", func(agent *types.AgentNode) (*types.AgentNode, error) {
+		if err := requireExistingAgent(agent, agentID); err != nil {
+			return nil, err
+		}
+
+		// Check if agent tags are already revoked (no approved tags, already pending,
+		// and not merely parked by registration evaluation).
+		if agent.LifecycleStatus == types.AgentStatusPendingApproval && len(agent.ApprovedTags) == 0 && !IsRegistrationPendingApproval(agent) {
+			return nil, errTagsAlreadyRevoked
+		}
+
+		tags := append([]string(nil), agent.ApprovedTags...)
+
+		// Clear approved tags
+		agent.ApprovedTags = nil
+		for i := range agent.Reasoners {
+			agent.Reasoners[i].ApprovedTags = nil
+		}
+		for i := range agent.Skills {
+			agent.Skills[i].ApprovedTags = nil
+		}
+		types.HydrateAgentSessions(agent)
+		for i := range agent.Sessions {
+			agent.Sessions[i].ApprovedTags = nil
+		}
+		types.SyncAgentSessionsToMetadata(agent)
+		agent.LifecycleStatus = types.AgentStatusPendingApproval
+		ClearPendingApprovalSource(agent)
+
+		revokedTags = tags
+		return agent, nil
+	})
 	if err != nil {
+		if errors.Is(err, errTagsAlreadyRevoked) {
+			// Idempotent repair: if a previous revoke committed the row but failed
+			// before revoking the tag VC, revoke any surviving active VC unless a
+			// concurrent approval has since granted tags.
+			vcRevokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitVCRevokeTimeout)
+			defer cancel()
+			if currentAgent, agentErr := s.storage.GetAgent(vcRevokeCtx, agentID); agentErr != nil || currentAgent == nil || len(currentAgent.ApprovedTags) == 0 {
+				s.revokeTagVCWithLogging(vcRevokeCtx, agentID, "repairing tag VC on already-revoked agent")
+			}
+		}
 		return err
 	}
 
-	// Check if agent tags are already revoked (no approved tags, already pending,
-	// and not merely parked by registration evaluation).
-	if agent.LifecycleStatus == types.AgentStatusPendingApproval && len(agent.ApprovedTags) == 0 && !IsRegistrationPendingApproval(agent) {
-		return fmt.Errorf("already_revoked: agent tags are already revoked")
-	}
-
-	revokedTags := append([]string(nil), agent.ApprovedTags...)
-
-	// Revoke the agent tag VC (non-fatal if no active VC exists)
-	s.revokeTagVCWithLogging(ctx, agentID, "revoking agent tags")
-
-	// Clear approved tags
-	agent.ApprovedTags = nil
-	for i := range agent.Reasoners {
-		agent.Reasoners[i].ApprovedTags = nil
-	}
-	for i := range agent.Skills {
-		agent.Skills[i].ApprovedTags = nil
-	}
-	types.HydrateAgentSessions(agent)
-	for i := range agent.Sessions {
-		agent.Sessions[i].ApprovedTags = nil
-	}
-	types.SyncAgentSessionsToMetadata(agent)
-	agent.LifecycleStatus = types.AgentStatusPendingApproval
-	ClearPendingApprovalSource(agent)
-
-	if err := s.storage.RegisterAgent(ctx, agent); err != nil {
-		return err
-	}
+	// Revoke the agent tag VC AFTER committing the revoked agent row so any
+	// racing registration sees the revoked row and cannot resurrect a VC.
+	// Detach from caller cancellation with a short timeout so a client disconnect
+	// after the row commit cannot strand an active tag VC.
+	vcRevokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitVCRevokeTimeout)
+	defer cancel()
+	s.revokeTagVCWithLogging(vcRevokeCtx, agentID, "revoking agent tags")
 
 	logger.Logger.Info().
 		Str("agent_id", agentID).
@@ -706,16 +756,30 @@ func (s *TagApprovalService) CaptureActiveTagVCProvenance(ctx context.Context, a
 	return prov
 }
 
+func (s *TagApprovalService) getAgentForVersion(ctx context.Context, agentID, version string) (*types.AgentNode, error) {
+	if version != "" {
+		if reader, ok := s.storage.(agentVersionReader); ok {
+			return reader.GetAgentVersion(ctx, agentID, version)
+		}
+	}
+	return s.storage.GetAgent(ctx, agentID)
+}
+
 // IssueAutoApprovedTagsVC issues a Tag VC for auto-approved agents during registration.
 // This must be called AFTER the agent is stored and DID is registered.
 func (s *TagApprovalService) IssueAutoApprovedTagsVC(ctx context.Context, agentID string, approvedTags []string) {
-	s.issueTagVC(ctx, agentID, approvedTags, "system:auto-approved")
+	s.IssueAutoApprovedTagsVCForVersion(ctx, agentID, "", approvedTags)
+}
+
+// IssueAutoApprovedTagsVCForVersion issues a Tag VC for a specific registered agent version.
+func (s *TagApprovalService) IssueAutoApprovedTagsVCForVersion(ctx context.Context, agentID, version string, approvedTags []string) {
+	s.issueTagVCForVersion(ctx, agentID, version, approvedTags, "system:auto-approved")
 }
 
 // SyncAgentTagVC reconciles an agent's Tag VC against approvedTags using
 // default re-registration provenance.
 func (s *TagApprovalService) SyncAgentTagVC(ctx context.Context, agentID string, approvedTags []string) {
-	s.ReconcileAgentTagVC(ctx, agentID, approvedTags, "system:reregistration", nil)
+	s.ReconcileAgentTagVCForVersion(ctx, agentID, "", approvedTags, "system:reregistration", nil)
 }
 
 // ReconcileAgentTagVC performs level-triggered reconciliation of an agent's
@@ -727,6 +791,12 @@ func (s *TagApprovalService) SyncAgentTagVC(ctx context.Context, agentID string,
 //     retained tags were already approved). If issuance is unavailable or fails,
 //     revokes any active VC so stale tags fail closed.
 func (s *TagApprovalService) ReconcileAgentTagVC(ctx context.Context, agentID string, approvedTags []string, defaultApprovedBy string, previous *TagVCProvenance) {
+	s.ReconcileAgentTagVCForVersion(ctx, agentID, "", approvedTags, defaultApprovedBy, previous)
+}
+
+// ReconcileAgentTagVCForVersion reconciles an agent's Tag VC against the row
+// for a specific registered version (or default/newest version when empty).
+func (s *TagApprovalService) ReconcileAgentTagVCForVersion(ctx context.Context, agentID, version string, approvedTags []string, defaultApprovedBy string, previous *TagVCProvenance) {
 	if s.storage == nil {
 		return
 	}
@@ -753,6 +823,11 @@ func (s *TagApprovalService) ReconcileAgentTagVC(ctx context.Context, agentID st
 
 	if len(approvedTags) == 0 {
 		if activeRecord || readErr {
+			// Re-check the committed row for this version so a concurrent admin
+			// approval that just issued a Tag VC is not revoked by a stale empty snapshot.
+			if currentAgent, agentErr := s.getAgentForVersion(ctx, agentID, version); agentErr == nil && currentAgent != nil && len(currentAgent.ApprovedTags) > 0 {
+				return
+			}
 			s.revokeTagVCWithLogging(ctx, agentID, "approved tags empty")
 		}
 		return
@@ -782,7 +857,7 @@ func (s *TagApprovalService) ReconcileAgentTagVC(ctx context.Context, agentID st
 		}
 	}
 
-	if s.issueTagVCWithProvenance(ctx, agentID, approvedTags, approvedBy, approvedAt) {
+	if s.issueTagVCWithProvenance(ctx, agentID, version, approvedTags, approvedBy, approvedAt) {
 		return
 	}
 
@@ -794,10 +869,14 @@ func (s *TagApprovalService) ReconcileAgentTagVC(ctx context.Context, agentID st
 // issueTagVC creates and stores a signed Agent Tag VC for an agent.
 // Returns true if the VC was signed and stored. Non-fatal on failure.
 func (s *TagApprovalService) issueTagVC(ctx context.Context, agentID string, approvedTags []string, approvedBy string) bool {
-	return s.issueTagVCWithProvenance(ctx, agentID, approvedTags, approvedBy, "")
+	return s.issueTagVCForVersion(ctx, agentID, "", approvedTags, approvedBy)
 }
 
-func (s *TagApprovalService) issueTagVCWithProvenance(ctx context.Context, agentID string, approvedTags []string, approvedBy string, approvedAt string) bool {
+func (s *TagApprovalService) issueTagVCForVersion(ctx context.Context, agentID, version string, approvedTags []string, approvedBy string) bool {
+	return s.issueTagVCWithProvenance(ctx, agentID, version, approvedTags, approvedBy, "")
+}
+
+func (s *TagApprovalService) issueTagVCWithProvenance(ctx context.Context, agentID, version string, approvedTags []string, approvedBy string, approvedAt string) bool {
 	s.mu.RLock()
 	vcSvc := s.vcService
 	s.mu.RUnlock()
@@ -825,80 +904,113 @@ func (s *TagApprovalService) issueTagVCWithProvenance(ctx context.Context, agent
 		return false
 	}
 
-	// Build the VC document
-	now := time.Now()
-	if approvedAt == "" {
-		approvedAt = now.Format(time.RFC3339)
-	}
-	vcID := fmt.Sprintf("urn:agentfield:agent-tag-vc:%s", uuid.New().String())
+	currentTags := append([]string(nil), approvedTags...)
+	currentApprovedBy := approvedBy
+	currentApprovedAt := approvedAt
 
-	vc := &types.AgentTagVCDocument{
-		Context: []string{
-			"https://www.w3.org/2018/credentials/v1",
-		},
-		Type: []string{
-			"VerifiableCredential",
-			"AgentTagCredential",
-		},
-		ID:           vcID,
-		Issuer:       issuerDID,
-		IssuanceDate: now.Format(time.RFC3339),
-		CredentialSubject: types.AgentTagVCCredentialSubject{
-			ID:      agentDIDInfo.DID,
-			AgentID: agentID,
-			Permissions: types.AgentTagVCPermissions{
-				Tags:           approvedTags,
-				AllowedCallees: []string{"*"},
+	const maxPostStoreReissues = 2
+	for attempt := 0; attempt <= maxPostStoreReissues; attempt++ {
+		now := time.Now()
+		effectiveApprovedAt := currentApprovedAt
+		if effectiveApprovedAt == "" {
+			effectiveApprovedAt = now.Format(time.RFC3339)
+		}
+		vcID := fmt.Sprintf("urn:agentfield:agent-tag-vc:%s", uuid.New().String())
+
+		vc := &types.AgentTagVCDocument{
+			Context: []string{
+				"https://www.w3.org/2018/credentials/v1",
 			},
-			ApprovedBy: approvedBy,
-			ApprovedAt: approvedAt,
-		},
+			Type: []string{
+				"VerifiableCredential",
+				"AgentTagCredential",
+			},
+			ID:           vcID,
+			Issuer:       issuerDID,
+			IssuanceDate: now.Format(time.RFC3339),
+			CredentialSubject: types.AgentTagVCCredentialSubject{
+				ID:      agentDIDInfo.DID,
+				AgentID: agentID,
+				Permissions: types.AgentTagVCPermissions{
+					Tags:           currentTags,
+					AllowedCallees: []string{"*"},
+				},
+				ApprovedBy: currentApprovedBy,
+				ApprovedAt: effectiveApprovedAt,
+			},
+		}
+
+		// Sign the VC
+		proof, err := vcSvc.SignAgentTagVC(vc)
+		if err != nil {
+			logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("Failed to sign agent tag VC")
+			if attempt > 0 {
+				s.revokeTagVCWithLogging(ctx, agentID, "corrective tag VC signing failed")
+			}
+			return false
+		}
+		vc.Proof = proof
+
+		// Serialize the VC document
+		vcDocJSON, err := json.Marshal(vc)
+		if err != nil {
+			logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("Failed to marshal agent tag VC")
+			if attempt > 0 {
+				s.revokeTagVCWithLogging(ctx, agentID, "corrective tag VC marshal failed")
+			}
+			return false
+		}
+
+		// Extract signature value for storage
+		signature := ""
+		if proof != nil {
+			signature = proof.ProofValue
+		}
+
+		// Store the VC
+		if err := s.storage.StoreAgentTagVC(ctx, agentID, agentDIDInfo.DID, vcID, string(vcDocJSON), signature, now, nil); err != nil {
+			logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("Failed to store agent tag VC")
+			if attempt > 0 {
+				s.revokeTagVCWithLogging(ctx, agentID, "corrective tag VC storage failed")
+			}
+			return false
+		}
+
+		// Re-read the committed agent row for this version to ensure a concurrent
+		// admin revocation, rejection, or approval change did not race with VC
+		// signing/storage (StoreAgentTagVC upserts with revoked_at = NULL).
+		currentAgent, err := s.getAgentForVersion(ctx, agentID, version)
+		if err != nil {
+			logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("Failed to re-read agent after storing tag VC")
+		} else if currentAgent != nil {
+			if len(currentAgent.ApprovedTags) == 0 && (currentAgent.LifecycleStatus == types.AgentStatusPendingApproval || len(currentTags) > 0) {
+				s.revokeTagVCWithLogging(ctx, agentID, "concurrent revocation detected after storing tag VC")
+				return false
+			}
+			if !tagSetsEqual(currentTags, currentAgent.ApprovedTags) {
+				if attempt == maxPostStoreReissues {
+					s.revokeTagVCWithLogging(ctx, agentID, "tag approvals kept changing after storing tag VC")
+					return false
+				}
+				if !isTagSubset(currentAgent.ApprovedTags, currentTags) {
+					currentApprovedAt = ""
+				}
+				currentTags = append([]string(nil), currentAgent.ApprovedTags...)
+				continue
+			}
+		}
+
+		proofType := "none"
+		if proof != nil {
+			proofType = proof.Type
+		}
+		logger.Logger.Info().
+			Str("agent_id", agentID).
+			Str("vc_id", vcID).
+			Str("proof_type", proofType).
+			Msg("Agent tag VC issued")
+		return true
 	}
 
-	// Sign the VC
-	proof, err := vcSvc.SignAgentTagVC(vc)
-	if err != nil {
-		logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("Failed to sign agent tag VC")
-		return false
-	}
-	vc.Proof = proof
-
-	// Serialize the VC document
-	vcDocJSON, err := json.Marshal(vc)
-	if err != nil {
-		logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("Failed to marshal agent tag VC")
-		return false
-	}
-
-	// Extract signature value for storage
-	signature := ""
-	if proof != nil {
-		signature = proof.ProofValue
-	}
-
-	// Store the VC
-	if err := s.storage.StoreAgentTagVC(ctx, agentID, agentDIDInfo.DID, vcID, string(vcDocJSON), signature, now, nil); err != nil {
-		logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("Failed to store agent tag VC")
-		return false
-	}
-
-	// Re-read the agent to ensure a concurrent admin revocation did not race
-	// with VC signing/storage (StoreAgentTagVC upserts with revoked_at = NULL).
-	if currentAgent, err := s.storage.GetAgent(ctx, agentID); err != nil {
-		logger.Logger.Warn().Err(err).Str("agent_id", agentID).Msg("Failed to re-read agent after storing tag VC")
-	} else if currentAgent != nil && currentAgent.LifecycleStatus == types.AgentStatusPendingApproval && len(currentAgent.ApprovedTags) == 0 {
-		s.revokeTagVCWithLogging(ctx, agentID, "concurrent revocation detected after storing tag VC")
-		return false
-	}
-
-	proofType := "none"
-	if proof != nil {
-		proofType = proof.Type
-	}
-	logger.Logger.Info().
-		Str("agent_id", agentID).
-		Str("vc_id", vcID).
-		Str("proof_type", proofType).
-		Msg("Agent tag VC issued")
-	return true
+	return false
 }

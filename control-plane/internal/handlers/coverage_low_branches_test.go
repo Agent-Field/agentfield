@@ -110,6 +110,19 @@ func (s *registerNodeStorageStub) RegisterAgent(ctx context.Context, agent *type
 	return s.nodeRESTStorageStub.RegisterAgent(ctx, agent)
 }
 
+func (s *registerNodeStorageStub) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	return s.nodeRESTStorageStub.UpdateAgentLocked(ctx, id, version, func(existing *types.AgentNode) (*types.AgentNode, error) {
+		updated, err := fn(existing)
+		if err != nil || updated == nil {
+			return updated, err
+		}
+		if s.registerErr != nil {
+			return nil, s.registerErr
+		}
+		return updated, nil
+	})
+}
+
 func (s *heartbeatAsyncStorageStub) GetAgent(ctx context.Context, id string) (*types.AgentNode, error) {
 	if s.nodeRESTStorageStub.getAgentErr != nil {
 		return nil, s.nodeRESTStorageStub.getAgentErr

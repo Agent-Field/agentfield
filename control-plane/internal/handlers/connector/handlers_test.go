@@ -307,6 +307,9 @@ func (m *mockStorage) GetLockStatus(ctx context.Context, key string) (*types.Dis
 	return nil, nil
 }
 func (m *mockStorage) RegisterAgent(ctx context.Context, agent *types.AgentNode) error { return nil }
+func (m *mockStorage) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	return nil
+}
 func (m *mockStorage) DeleteAgentVersion(ctx context.Context, id string, version string) error {
 	return nil
 }

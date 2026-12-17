@@ -160,6 +160,9 @@ func (m *mockStatusStorage) MarkAgentExecutionsOrphaned(ctx context.Context, age
 func (m *mockStatusStorage) RegisterAgent(ctx context.Context, agent *types.AgentNode) error {
 	return nil
 }
+func (m *mockStatusStorage) UpdateAgentLocked(ctx context.Context, id, version string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	return nil
+}
 func (m *mockStatusStorage) GetAgent(ctx context.Context, id string) (*types.AgentNode, error) {
 	return nil, nil
 }

@@ -57,12 +57,12 @@ func (m *failingPolicyStorage) DeleteAccessPolicy(_ context.Context, id int64) e
 
 type adminStorageMock struct {
 	storage.StorageProvider
-	agents             map[string]*types.AgentNode
-	listAgentsErr      error
-	registerAgentErr   error
-	getAgentErr        error
-	revokeAgentTagErr  error
-	pendingAgentsErr   error
+	agents            map[string]*types.AgentNode
+	listAgentsErr     error
+	registerAgentErr  error
+	getAgentErr       error
+	revokeAgentTagErr error
+	pendingAgentsErr  error
 }
 
 func newAdminStorageMock() *adminStorageMock {
@@ -98,6 +98,24 @@ func (m *adminStorageMock) RegisterAgent(_ context.Context, agent *types.AgentNo
 		return m.registerAgentErr
 	}
 	m.agents[agent.ID] = agent
+	return nil
+}
+
+func (m *adminStorageMock) UpdateAgentLocked(_ context.Context, id, _ string, fn func(existing *types.AgentNode) (*types.AgentNode, error)) error {
+	if m.getAgentErr != nil {
+		return m.getAgentErr
+	}
+	updated, err := fn(m.agents[id])
+	if err != nil {
+		return err
+	}
+	if updated == nil {
+		return nil
+	}
+	if m.registerAgentErr != nil {
+		return m.registerAgentErr
+	}
+	m.agents[updated.ID] = updated
 	return nil
 }
 
@@ -153,9 +171,9 @@ func TestAccessPolicyHandlers_ErrorBranches(t *testing.T) {
 		wantContains string
 	}{
 		{
-			name: "list policies failure",
+			name:   "list policies failure",
 			method: http.MethodGet,
-			path: "/api/v1/admin/policies",
+			path:   "/api/v1/admin/policies",
 			storage: &failingPolicyStorage{
 				getPoliciesErr: errors.New("boom"),
 			},
@@ -163,10 +181,10 @@ func TestAccessPolicyHandlers_ErrorBranches(t *testing.T) {
 			wantContains: "list_failed",
 		},
 		{
-			name: "create policy storage failure",
+			name:   "create policy storage failure",
 			method: http.MethodPost,
-			path: "/api/v1/admin/policies",
-			body: `{"name":"p1","caller_tags":["a"],"target_tags":["b"],"action":"allow"}`,
+			path:   "/api/v1/admin/policies",
+			body:   `{"name":"p1","caller_tags":["a"],"target_tags":["b"],"action":"allow"}`,
 			storage: &failingPolicyStorage{
 				mockPolicyStorage: mockPolicyStorage{
 					createErr: errors.New("create failed"),
@@ -176,37 +194,37 @@ func TestAccessPolicyHandlers_ErrorBranches(t *testing.T) {
 			wantContains: "create_failed",
 		},
 		{
-			name: "update policy invalid id",
-			method: http.MethodPut,
-			path: "/api/v1/admin/policies/not-a-number",
-			body: `{"name":"updated","caller_tags":["a"],"target_tags":["b"],"action":"allow"}`,
-			storage: &failingPolicyStorage{},
+			name:         "update policy invalid id",
+			method:       http.MethodPut,
+			path:         "/api/v1/admin/policies/not-a-number",
+			body:         `{"name":"updated","caller_tags":["a"],"target_tags":["b"],"action":"allow"}`,
+			storage:      &failingPolicyStorage{},
 			wantCode:     http.StatusBadRequest,
 			wantContains: "invalid_id",
 		},
 		{
-			name: "update policy invalid json",
-			method: http.MethodPut,
-			path: "/api/v1/admin/policies/1",
-			body: `{"name":`,
-			storage: &failingPolicyStorage{},
+			name:         "update policy invalid json",
+			method:       http.MethodPut,
+			path:         "/api/v1/admin/policies/1",
+			body:         `{"name":`,
+			storage:      &failingPolicyStorage{},
 			wantCode:     http.StatusBadRequest,
 			wantContains: "invalid_request",
 		},
 		{
-			name: "update policy invalid action",
-			method: http.MethodPut,
-			path: "/api/v1/admin/policies/1",
-			body: `{"name":"updated","caller_tags":["a"],"target_tags":["b"],"action":"nope"}`,
-			storage: &failingPolicyStorage{},
+			name:         "update policy invalid action",
+			method:       http.MethodPut,
+			path:         "/api/v1/admin/policies/1",
+			body:         `{"name":"updated","caller_tags":["a"],"target_tags":["b"],"action":"nope"}`,
+			storage:      &failingPolicyStorage{},
 			wantCode:     http.StatusBadRequest,
 			wantContains: "invalid_action",
 		},
 		{
-			name: "update policy get by id failure",
+			name:   "update policy get by id failure",
 			method: http.MethodPut,
-			path: "/api/v1/admin/policies/1",
-			body: `{"name":"updated","caller_tags":["a"],"target_tags":["b"],"action":"allow"}`,
+			path:   "/api/v1/admin/policies/1",
+			body:   `{"name":"updated","caller_tags":["a"],"target_tags":["b"],"action":"allow"}`,
 			storage: &failingPolicyStorage{
 				getPolicyErr: errors.New("missing"),
 			},
@@ -214,28 +232,28 @@ func TestAccessPolicyHandlers_ErrorBranches(t *testing.T) {
 			wantContains: "update_failed",
 		},
 		{
-			name: "delete policy invalid id",
-			method: http.MethodDelete,
-			path: "/api/v1/admin/policies/not-a-number",
-			storage: &failingPolicyStorage{},
+			name:         "delete policy invalid id",
+			method:       http.MethodDelete,
+			path:         "/api/v1/admin/policies/not-a-number",
+			storage:      &failingPolicyStorage{},
 			wantCode:     http.StatusBadRequest,
 			wantContains: "invalid_id",
 		},
 		{
-			name: "delete policy cache reload failure",
+			name:   "delete policy cache reload failure",
 			method: http.MethodDelete,
-			path: "/api/v1/admin/policies/1",
+			path:   "/api/v1/admin/policies/1",
 			storage: &failingPolicyStorage{
 				mockPolicyStorage: mockPolicyStorage{
 					policies: []*types.AccessPolicy{{
-						ID:        1,
-						Name:      "policy",
+						ID:         1,
+						Name:       "policy",
 						CallerTags: []string{"a"},
 						TargetTags: []string{"b"},
-						Action:    "allow",
-						Enabled:   true,
-						CreatedAt: now,
-						UpdatedAt: now,
+						Action:     "allow",
+						Enabled:    true,
+						CreatedAt:  now,
+						UpdatedAt:  now,
 					}},
 				},
 				getPoliciesErr: errors.New("reload failed"),
@@ -244,10 +262,10 @@ func TestAccessPolicyHandlers_ErrorBranches(t *testing.T) {
 			wantContains: "delete_failed",
 		},
 		{
-			name: "update policy cache reload failure after storage update",
+			name:   "update policy cache reload failure after storage update",
 			method: http.MethodPut,
-			path: "/api/v1/admin/policies/1",
-			body: `{"name":"updated","caller_tags":["a"],"target_tags":["b"],"action":"allow"}`,
+			path:   "/api/v1/admin/policies/1",
+			body:   `{"name":"updated","caller_tags":["a"],"target_tags":["b"],"action":"allow"}`,
 			storage: &failingPolicyStorage{
 				mockPolicyStorage: mockPolicyStorage{
 					policies: []*types.AccessPolicy{{
@@ -460,19 +478,39 @@ func TestTagApprovalHandlers_ApproveAndRevokeValidationBranches(t *testing.T) {
 
 // Trigger plugin system stubs — interface fillers for the test mock; not exercised.
 func (m *adminStorageMock) CreateTrigger(context.Context, *types.Trigger) error { return nil }
-func (m *adminStorageMock) GetTrigger(context.Context, string) (*types.Trigger, error) { return nil, nil }
-func (m *adminStorageMock) ListTriggers(context.Context, string, string) ([]*types.Trigger, error) { return nil, nil }
+func (m *adminStorageMock) GetTrigger(context.Context, string) (*types.Trigger, error) {
+	return nil, nil
+}
+func (m *adminStorageMock) ListTriggers(context.Context, string, string) ([]*types.Trigger, error) {
+	return nil, nil
+}
 func (m *adminStorageMock) UpdateTrigger(context.Context, *types.Trigger) error { return nil }
-func (m *adminStorageMock) DeleteTrigger(context.Context, string) error { return nil }
-func (m *adminStorageMock) UpsertCodeManagedTrigger(context.Context, *types.Trigger) (string, error) { return "", nil }
-func (m *adminStorageMock) MarkOrphanedTriggers(context.Context, string, []string) error { return nil }
-func (m *adminStorageMock) SetTriggerOverride(context.Context, string, bool, bool) error { return nil }
-func (m *adminStorageMock) ConvertTriggerToUIManaged(context.Context, string) error { return nil }
+func (m *adminStorageMock) DeleteTrigger(context.Context, string) error         { return nil }
+func (m *adminStorageMock) UpsertCodeManagedTrigger(context.Context, *types.Trigger) (string, error) {
+	return "", nil
+}
+func (m *adminStorageMock) MarkOrphanedTriggers(context.Context, string, []string) error  { return nil }
+func (m *adminStorageMock) SetTriggerOverride(context.Context, string, bool, bool) error  { return nil }
+func (m *adminStorageMock) ConvertTriggerToUIManaged(context.Context, string) error       { return nil }
 func (m *adminStorageMock) InsertInboundEvent(context.Context, *types.InboundEvent) error { return nil }
-func (m *adminStorageMock) InboundEventExistsByIdempotency(context.Context, string, string) (bool, error) { return false, nil }
-func (m *adminStorageMock) GetInboundEvent(context.Context, string) (*types.InboundEvent, error) { return nil, nil }
-func (m *adminStorageMock) ListInboundEvents(context.Context, string, int) ([]*types.InboundEvent, error) { return nil, nil }
-func (m *adminStorageMock) MarkInboundEventProcessed(context.Context, string, string, string, string) error { return nil }
-func (m *adminStorageMock) SetInboundEventDispatchedWorkflow(context.Context, string, string) error { return nil }
-func (m *adminStorageMock) GetInboundEventByWorkflowID(context.Context, string) (*types.InboundEvent, error) { return nil, nil }
-func (m *adminStorageMock) TriggerMetrics(context.Context) (*types.TriggerMetrics, error) { return &types.TriggerMetrics{}, nil }
+func (m *adminStorageMock) InboundEventExistsByIdempotency(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+func (m *adminStorageMock) GetInboundEvent(context.Context, string) (*types.InboundEvent, error) {
+	return nil, nil
+}
+func (m *adminStorageMock) ListInboundEvents(context.Context, string, int) ([]*types.InboundEvent, error) {
+	return nil, nil
+}
+func (m *adminStorageMock) MarkInboundEventProcessed(context.Context, string, string, string, string) error {
+	return nil
+}
+func (m *adminStorageMock) SetInboundEventDispatchedWorkflow(context.Context, string, string) error {
+	return nil
+}
+func (m *adminStorageMock) GetInboundEventByWorkflowID(context.Context, string) (*types.InboundEvent, error) {
+	return nil, nil
+}
+func (m *adminStorageMock) TriggerMetrics(context.Context) (*types.TriggerMetrics, error) {
+	return &types.TriggerMetrics{}, nil
+}
