@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.31] - 2026-12-17
+
+
+### Other
+
+- Receipt issuer follow-ups: one index build across replicas, a resumable sweep, legacy duplicates skipped, pending receipts say so (#1327)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (b0e5dd6)
+
 ## [0.1.148-rc.30] - 2026-12-17
 
 
