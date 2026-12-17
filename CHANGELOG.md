@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.34] - 2026-12-17
+
+
+### Documentation
+
+- Docs: older exports with mixed signers and the server-side check (#1338)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (6ebb2f6)
+
 ## [0.1.148-rc.33] - 2026-12-17
 
 
