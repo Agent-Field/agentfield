@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.30] - 2026-12-17
+
+
+### Other
+
+- Held calls survive the agent's approval: SDKs keep their lease while waiting, and calls are released to a ready instance (#1326)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (9293334)
+
 ## [0.1.148-rc.29] - 2026-12-17
 
 
