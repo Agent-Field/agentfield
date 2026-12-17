@@ -53,8 +53,9 @@ func TestVCService_GenerateExecutionVC_LogsWarnWhenEnsureAgentDIDFails(t *testin
 		AgentNodeID: node.ID,
 		ReasonerID:  "run",
 		NodeID:      node.ID,
-		Status:      types.ExecutionStatusRunning,
+		Status:      types.ExecutionStatusSucceeded,
 		StartedAt:   now,
+		CompletedAt: &now,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}))

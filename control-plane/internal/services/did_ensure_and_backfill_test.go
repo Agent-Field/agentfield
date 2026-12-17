@@ -68,8 +68,9 @@ func TestVCService_GenerateExecutionVC_EnsuresMissingNodeDID(t *testing.T) {
 		AgentNodeID: node.ID,
 		ReasonerID:  "run",
 		NodeID:      node.ID,
-		Status:      types.ExecutionStatusRunning,
+		Status:      types.ExecutionStatusSucceeded,
 		StartedAt:   now,
+		CompletedAt: &now,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}))
@@ -95,7 +96,7 @@ func TestVCService_GenerateExecutionVC_EnsuresMissingNodeDID(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, ensured.DID)
 	require.Equal(t, ensured.DID, vc.IssuerDID)
-	require.Equal(t, ensured.DID, vc.CallerDID)
+	require.Empty(t, vc.CallerDID, "execution with no recorded caller must not invent target agent as caller")
 }
 
 func TestDIDService_BackfillExistingNodes_DIDWebAndWarnCount(t *testing.T) {

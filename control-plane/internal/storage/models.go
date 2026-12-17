@@ -12,6 +12,7 @@ type ExecutionRecordModel struct {
 	RestartedAsExecutionID *string    `gorm:"column:restarted_as_execution_id"`
 	ReasonerID             string     `gorm:"column:reasoner_id;not null;index"`
 	NodeID                 string     `gorm:"column:node_id;not null;index"`
+	CallerDID              string     `gorm:"column:caller_did;not null;default:''"`
 	Status                 string     `gorm:"column:status;not null;index"`
 	StatusReason           *string    `gorm:"column:status_reason"`
 	InputPayload           []byte     `gorm:"column:input_payload"`
@@ -376,6 +377,7 @@ type ExecutionVCModel struct {
 	SourceName        *string   `gorm:"column:source_name"`
 	EventType         *string   `gorm:"column:event_type"`
 	EventID           *string   `gorm:"column:event_id;index"`
+	LegacyDuplicate   bool      `gorm:"column:legacy_duplicate;not null;default:false"`
 	CreatedAt         time.Time `gorm:"column:created_at;autoCreateTime;index"`
 	UpdatedAt         time.Time `gorm:"column:updated_at;autoUpdateTime"`
 }

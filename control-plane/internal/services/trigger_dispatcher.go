@@ -334,6 +334,16 @@ func (d *TriggerDispatcher) settle(ctx context.Context, eventID, executionID, pa
 		d.markFailed(ctx, eventID, msg)
 		return
 	}
+	// Record the trigger event VC ID on the inbound event before completing
+	// the execution so the control-plane receipt issuer immediately observes
+	// ev.VCID when the terminal execution hook fires.
+	if err := d.storage.MarkInboundEventProcessed(ctx, eventID, types.InboundEventStatusDispatched, "", parentVCID); err != nil {
+		logger.Logger.Warn().
+			Err(err).
+			Str("event_id", eventID).
+			Msg("failed to mark inbound event dispatched")
+	}
+
 	// 2xx other than 202 means the node handled the work synchronously, so
 	// we can close the execution out now. 202 Accepted means the node took
 	// the work and will report final status via a later async callback (the
@@ -341,13 +351,6 @@ func (d *TriggerDispatcher) settle(ctx context.Context, eventID, executionID, pa
 	// Running and let that path complete it.
 	if status != http.StatusAccepted {
 		d.completeDispatchExecution(ctx, executionID, respBody)
-	}
-
-	if err := d.storage.MarkInboundEventProcessed(ctx, eventID, types.InboundEventStatusDispatched, "", parentVCID); err != nil {
-		logger.Logger.Warn().
-			Err(err).
-			Str("event_id", eventID).
-			Msg("failed to mark inbound event dispatched")
 	}
 }
 

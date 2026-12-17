@@ -583,6 +583,9 @@ type LocalStorage struct {
 	executionLogEventBus       *events.EventBus[*types.ExecutionLogEntry]
 	ftsEnabled                 bool
 	pendingApprovalAdmissionMu sync.Mutex
+	terminalHooksMu            sync.RWMutex
+	terminalHooks              map[uint64]func(executionID string)
+	nextTerminalHookID         uint64
 }
 
 // NewLocalStorage creates a new instance of LocalStorage.
@@ -609,7 +612,11 @@ func (ls *LocalStorage) createSchema(ctx context.Context) error {
 		if err := ls.ensurePostgresIndexes(ctx); err != nil {
 			return err
 		}
+		if err := ls.ensureExecutionVCUniqueIndex(ctx); err != nil {
+			return err
+		}
 		ls.ensureRunActivityIndex(ctx)
+		ls.ensureReceiptSweepIndex(ctx)
 		if err := ls.runPostgresMigrations(ctx); err != nil {
 			return fmt.Errorf("failed to run postgres migrations: %w", err)
 		}
@@ -658,7 +665,11 @@ func (ls *LocalStorage) createSchema(ctx context.Context) error {
 	if err := ls.ensureSQLiteIndexes(); err != nil {
 		return err
 	}
+	if err := ls.ensureExecutionVCUniqueIndex(ctx); err != nil {
+		return err
+	}
 	ls.ensureRunActivityIndex(ctx)
+	ls.ensureReceiptSweepIndex(ctx)
 
 	if ls.vectorConfig.isEnabled() {
 		if err := ls.ensureVectorSchema(ctx); err != nil {
@@ -876,6 +887,34 @@ func (ls *LocalStorage) ensureRunActivityIndex(ctx context.Context) {
 	var invalid bool
 	if err := ls.db.QueryRowContext(ctx, postgresInvalidRunActivityIndexQuery).Scan(&invalid); err == nil && invalid {
 		logger.Logger.Warn().Msg("executions run activity index is invalid (an earlier build was interrupted); run `DROP INDEX CONCURRENTLY idx_executions_run_activity` and restart to rebuild it")
+	}
+}
+
+const receiptSweepIndexStatement = "CREATE INDEX IF NOT EXISTS idx_executions_receipt_sweep ON executions (status, (COALESCE(completed_at, updated_at)), execution_id)"
+const postgresReceiptSweepIndexStatement = "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_executions_receipt_sweep ON executions (status, (COALESCE(completed_at, updated_at)), execution_id)"
+
+const postgresInvalidReceiptSweepIndexQuery = `SELECT EXISTS (
+	SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+	WHERE c.relname = 'idx_executions_receipt_sweep' AND i.indrelid = 'executions'::regclass
+	AND NOT i.indisvalid)`
+
+// ensureReceiptSweepIndex creates the partial expression index that backs the
+// bounded-window receipt reconciler sweep on terminal executions.
+func (ls *LocalStorage) ensureReceiptSweepIndex(ctx context.Context) {
+	statement := receiptSweepIndexStatement
+	if ls.mode == "postgres" {
+		statement = postgresReceiptSweepIndexStatement
+	}
+	if _, err := ls.db.ExecContext(ctx, statement); err != nil {
+		logger.Logger.Warn().Err(err).Msg("failed to create executions receipt sweep index; receipt sweep will be slower")
+		return
+	}
+	if ls.mode != "postgres" {
+		return
+	}
+	var invalid bool
+	if err := ls.db.QueryRowContext(ctx, postgresInvalidReceiptSweepIndexQuery).Scan(&invalid); err == nil && invalid {
+		logger.Logger.Warn().Msg("executions receipt sweep index is invalid (an earlier build was interrupted); run `DROP INDEX CONCURRENTLY idx_executions_receipt_sweep` and restart to rebuild it")
 	}
 }
 
@@ -1151,6 +1190,7 @@ func buildExecutionVCTableSQL(tableName string, includeIfNotExists bool) string 
 		source_name TEXT,
 		event_type TEXT,
 		event_id TEXT,
+		legacy_duplicate BOOLEAN NOT NULL DEFAULT FALSE,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		FOREIGN KEY (parent_vc_id) REFERENCES %s(vc_id) ON DELETE SET NULL
@@ -6270,9 +6310,258 @@ func (ls *LocalStorage) executeReasonerHistoryQueryDirect(ctx context.Context, n
 	return history, nil
 }
 
+const executionVCReceiptUniqueIndexName = "idx_execution_vcs_execution_receipt_unique"
+
+// executionVCUniqueIndexExists performs a catalog-only check for the partial
+// unique index on execution receipts so steady-state boots never scan execution_vcs.
+func (ls *LocalStorage) executionVCUniqueIndexExists(ctx context.Context) (bool, error) {
+	if ls.mode == "postgres" {
+		var exists bool
+		err := ls.db.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM pg_index i
+				JOIN pg_class c ON c.oid = i.indexrelid
+				WHERE c.relname = ?
+				  AND i.indrelid = 'execution_vcs'::regclass
+				  AND i.indisvalid
+			)`, executionVCReceiptUniqueIndexName).Scan(&exists)
+		if err != nil {
+			return false, fmt.Errorf("check postgres execution_vcs unique index: %w", err)
+		}
+		return exists, nil
+	}
+
+	var count int
+	err := ls.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`,
+		executionVCReceiptUniqueIndexName,
+	).Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("check sqlite execution_vcs unique index: %w", err)
+	}
+	return count > 0, nil
+}
+
+// ensureExecutionVCUniqueIndex enforces at most one new execution receipt per
+// non-empty execution_id (kind = 'execution') on both SQLite and Postgres.
+//
+// Steady-state boots return immediately after a catalog check. When the index
+// is missing on an upgraded database, existing duplicate execution receipts are
+// found via a hashed GROUP BY aggregate, preserved untouched (never deleted),
+// and all rows after the earliest per execution_id are marked legacy_duplicate
+// so the partial unique index covers the earliest row and all future receipts
+// while leaving trigger-event credentials unrestricted.
+func (ls *LocalStorage) ensureExecutionVCUniqueIndex(ctx context.Context) error {
+	exists, err := ls.executionVCUniqueIndexExists(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+
+	dupExecIDs, err := ls.findDuplicateExecutionReceiptIDs(ctx)
+	if err != nil {
+		return err
+	}
+	if len(dupExecIDs) > 0 {
+		marked, err := ls.markLegacyDuplicateExecutionReceipts(ctx, dupExecIDs)
+		if err != nil {
+			return err
+		}
+		logger.Logger.Info().
+			Int("duplicate_executions", len(dupExecIDs)).
+			Int("excluded_legacy_rows", marked).
+			Msg("Excluded legacy duplicate execution receipts from unique index without deleting rows")
+	}
+
+	// Drop the legacy round-1 index name (which also covered trigger_event rows)
+	// and any invalid partial build before creating the scoped partial unique index.
+	if _, err := ls.db.ExecContext(ctx, `DROP INDEX IF EXISTS idx_execution_vcs_execution_id_kind`); err != nil {
+		return fmt.Errorf("drop legacy execution_vcs unique index: %w", err)
+	}
+	if ls.mode == "postgres" {
+		if _, err := ls.db.ExecContext(ctx, `DROP INDEX IF EXISTS `+executionVCReceiptUniqueIndexName); err != nil {
+			return fmt.Errorf("drop invalid execution_vcs unique index: %w", err)
+		}
+	}
+
+	indexSQL := `CREATE UNIQUE INDEX IF NOT EXISTS ` + executionVCReceiptUniqueIndexName + ` ON execution_vcs(execution_id) WHERE execution_id <> '' AND kind = 'execution' AND legacy_duplicate = FALSE`
+	if _, err := ls.db.ExecContext(ctx, indexSQL); err != nil {
+		return fmt.Errorf("create execution_vcs unique execution_id index: %w", err)
+	}
+	return nil
+}
+
+func (ls *LocalStorage) findDuplicateExecutionReceiptIDs(ctx context.Context) ([]string, error) {
+	rows, err := ls.db.QueryContext(ctx, `
+		SELECT execution_id
+		FROM execution_vcs
+		WHERE execution_id <> '' AND kind = 'execution' AND legacy_duplicate = FALSE
+		GROUP BY execution_id
+		HAVING COUNT(*) > 1`)
+	if err != nil {
+		return nil, fmt.Errorf("find duplicate execution_vcs by execution_id: %w", err)
+	}
+	defer rows.Close()
+
+	var dupIDs []string
+	for rows.Next() {
+		var execID string
+		if err := rows.Scan(&execID); err != nil {
+			return nil, fmt.Errorf("scan duplicate execution_id: %w", err)
+		}
+		dupIDs = append(dupIDs, execID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate duplicate execution_ids: %w", err)
+	}
+	return dupIDs, nil
+}
+
+func (ls *LocalStorage) markLegacyDuplicateExecutionReceipts(ctx context.Context, dupExecIDs []string) (int, error) {
+	const chunkSize = 500
+	var toMark []string
+
+	for start := 0; start < len(dupExecIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(dupExecIDs) {
+			end = len(dupExecIDs)
+		}
+		batch := dupExecIDs[start:end]
+		placeholders := make([]string, len(batch))
+		args := make([]interface{}, len(batch))
+		for idx, id := range batch {
+			placeholders[idx] = "?"
+			args[idx] = id
+		}
+
+		query := fmt.Sprintf(`
+			SELECT vc_id, execution_id
+			FROM execution_vcs
+			WHERE execution_id IN (%s)
+			  AND kind = 'execution'
+			  AND legacy_duplicate = FALSE
+			ORDER BY execution_id ASC, created_at ASC, vc_id ASC`, strings.Join(placeholders, ","))
+		rows, err := ls.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return 0, fmt.Errorf("load duplicate execution_vcs rows: %w", err)
+		}
+
+		seen := make(map[string]struct{}, len(batch))
+		for rows.Next() {
+			var vcID, execID string
+			if err := rows.Scan(&vcID, &execID); err != nil {
+				rows.Close()
+				return 0, fmt.Errorf("scan duplicate execution_vcs row: %w", err)
+			}
+			if _, kept := seen[execID]; !kept {
+				seen[execID] = struct{}{}
+				continue
+			}
+			toMark = append(toMark, vcID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("iterate duplicate execution_vcs rows: %w", err)
+		}
+		rows.Close()
+	}
+
+	if len(toMark) == 0 {
+		return 0, nil
+	}
+
+	tx, err := ls.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin mark legacy duplicate execution_vcs tx: %w", err)
+	}
+	defer rollbackTx(tx, "markLegacyDuplicateExecutionReceipts")
+
+	for start := 0; start < len(toMark); start += chunkSize {
+		end := start + chunkSize
+		if end > len(toMark) {
+			end = len(toMark)
+		}
+		batch := toMark[start:end]
+		placeholders := make([]string, len(batch))
+		args := make([]interface{}, len(batch))
+		for idx, vcID := range batch {
+			placeholders[idx] = "?"
+			args[idx] = vcID
+		}
+		updateSQL := fmt.Sprintf(
+			`UPDATE execution_vcs SET legacy_duplicate = TRUE WHERE vc_id IN (%s)`,
+			strings.Join(placeholders, ","),
+		)
+		if _, err := tx.ExecContext(ctx, updateSQL, args...); err != nil {
+			return 0, fmt.Errorf("mark legacy duplicate execution_vcs rows: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit mark legacy duplicate execution_vcs tx: %w", err)
+	}
+	return len(toMark), nil
+}
+
 // GetExecutionEventBus returns the execution event bus for real-time updates
 func (ls *LocalStorage) GetExecutionEventBus() *events.ExecutionEventBus {
 	return ls.eventBus
+}
+
+// RegisterExecutionTerminalHook registers a non-blocking callback invoked after
+// an execution record commits a transition into a terminal status. The returned
+// function removes the registration.
+func (ls *LocalStorage) RegisterExecutionTerminalHook(fn func(executionID string)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	ls.terminalHooksMu.Lock()
+	if ls.terminalHooks == nil {
+		ls.terminalHooks = make(map[uint64]func(executionID string))
+	}
+	ls.nextTerminalHookID++
+	id := ls.nextTerminalHookID
+	ls.terminalHooks[id] = fn
+	ls.terminalHooksMu.Unlock()
+
+	return func() {
+		ls.terminalHooksMu.Lock()
+		delete(ls.terminalHooks, id)
+		ls.terminalHooksMu.Unlock()
+	}
+}
+
+func (ls *LocalStorage) hasExecutionTerminalHooks() bool {
+	if ls == nil {
+		return false
+	}
+	ls.terminalHooksMu.RLock()
+	n := len(ls.terminalHooks)
+	ls.terminalHooksMu.RUnlock()
+	return n > 0
+}
+
+func (ls *LocalStorage) notifyExecutionTerminal(executionID string) {
+	if ls == nil || executionID == "" {
+		return
+	}
+	ls.terminalHooksMu.RLock()
+	if len(ls.terminalHooks) == 0 {
+		ls.terminalHooksMu.RUnlock()
+		return
+	}
+	hooks := make([]func(string), 0, len(ls.terminalHooks))
+	for _, fn := range ls.terminalHooks {
+		hooks = append(hooks, fn)
+	}
+	ls.terminalHooksMu.RUnlock()
+
+	for _, fn := range hooks {
+		fn(executionID)
+	}
 }
 
 // GetWorkflowExecutionEventBus returns the bus for workflow execution events.

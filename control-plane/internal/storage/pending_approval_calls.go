@@ -283,14 +283,14 @@ func (ls *LocalStorage) CreateExecutionWithPendingApprovalCall(
 	execInsert := `
 		INSERT INTO executions (
 			execution_id, run_id, parent_execution_id,
-			agent_node_id, instance_id, restarted_as_execution_id, reasoner_id, node_id,
+			agent_node_id, instance_id, restarted_as_execution_id, reasoner_id, node_id, caller_did,
 			status, status_reason, input_payload, result_payload, error_message,
 			input_uri, result_uri,
 			session_id, actor_id,
 			started_at, completed_at, duration_ms,
 			notes,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	if _, err := tx.ExecContext(
 		ctx,
@@ -303,6 +303,7 @@ func (ls *LocalStorage) CreateExecutionWithPendingApprovalCall(
 		exec.RestartedAsExecutionID,
 		exec.ReasonerID,
 		exec.NodeID,
+		exec.CallerDID,
 		exec.Status,
 		exec.StatusReason,
 		bytesOrNil(exec.InputPayload),

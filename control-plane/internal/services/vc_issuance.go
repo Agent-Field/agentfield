@@ -6,16 +6,27 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/ard"
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 )
 
 // GenerateExecutionVC generates a verifiable credential for an execution.
+// It is idempotent by execution_id: when a receipt is already persisted for
+// ctx.ExecutionID, the stored receipt is returned instead of creating a second one.
+//
+// When a persisted executions row exists for ctx.ExecutionID, all receipt facts
+// (status, caller, target, input/output hashes, error message, timing, and
+// trigger provenance) are read from the control plane's record, never from the
+// request body; if the execution is not terminal yet, nothing is persisted and
+// an unpersisted status placeholder is returned so the control-plane issuer
+// signs the run once it finishes. When no execution row exists (local,
+// non-routed calls), legacy body-based issuance is preserved.
 func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, outputData []byte, status string, errorMessage *string, durationMS int) (*types.ExecutionVC, error) {
-
 	if !s.config.Enabled {
 		return nil, fmt.Errorf("DID system is disabled")
 	}
@@ -24,40 +35,26 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 		return nil, nil
 	}
 
-	// Basic validation with consistent null handling
-	processedInputData := marshalDataOrNull(inputData)
-	processedOutputData := marshalDataOrNull(outputData)
+	bgCtx := context.Background()
 
-	// Simple error message handling
-	var processedErrorMessage *string
-	if errorMessage != nil {
-		// Basic length limit for error messages
-		msg := *errorMessage
-		if len(msg) > 500 {
-			msg = msg[:500] + "...[truncated]"
+	// Idempotent fast path: return the already-persisted receipt when one exists.
+	if ctx.ExecutionID != "" && s.ShouldPersistExecutionVC() && s.vcStorage != nil {
+		if existing, err := s.vcStorage.GetExecutionReceiptByExecutionIDWithContext(bgCtx, ctx.ExecutionID); err == nil && existing != nil {
+			return existing, nil
 		}
-		processedErrorMessage = &msg
 	}
 
+	// When the control plane has an execution record for this execution_id,
+	// take all receipt facts exclusively from control-plane state.
+	if ctx.ExecutionID != "" && s.vcStorage != nil && s.vcStorage.storageProvider != nil {
+		if rec, recErr := s.vcStorage.storageProvider.GetExecutionRecord(bgCtx, ctx.ExecutionID); recErr == nil && rec != nil {
+			return s.generateExecutionVCFromRecord(bgCtx, rec, strings.TrimSpace(ctx.CallerDID), strings.TrimSpace(ctx.TargetDID), false)
+		}
+	}
+
+	// Standalone / local non-routed call without a persisted execution row:
+	// preserve legacy body-based resolution.
 	execCtx := *ctx
-	if execCtx.AgentNodeDID == "" && execCtx.ExecutionID != "" && s.didService != nil && s.vcStorage != nil && s.vcStorage.storageProvider != nil {
-		bgCtx := context.Background()
-		if execRec, recErr := s.vcStorage.storageProvider.GetExecutionRecord(bgCtx, execCtx.ExecutionID); recErr == nil && execRec != nil && execRec.AgentNodeID != "" {
-			if node, nodeErr := s.vcStorage.storageProvider.GetAgent(bgCtx, execRec.AgentNodeID); nodeErr == nil && node != nil {
-				if ensured, ensureErr := s.didService.EnsureAgentDID(bgCtx, node.ID, node.Reasoners, node.Skills); ensureErr == nil && ensured != nil && ensured.DID != "" {
-					execCtx.AgentNodeDID = ensured.DID
-				} else if ensureErr != nil {
-					logger.Logger.Warn().
-						Err(ensureErr).
-						Str("execution_id", execCtx.ExecutionID).
-						Str("agent_node_id", node.ID).
-						Msg("Failed to ensure missing agent DID before execution VC issuance")
-				}
-			}
-		}
-	}
-
-	// Resolve caller DID — fall back to agent's own DID for anonymous/external callers
 	callerDID := execCtx.CallerDID
 	if callerDID == "" {
 		callerDID = execCtx.AgentNodeDID
@@ -71,64 +68,311 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 		return nil, fmt.Errorf("failed to resolve caller DID: %w", err)
 	}
 	callerDID = callerIdentity.DID
+	issuerIdentity := callerIdentity
 
-	// Handle optional target DID
 	var targetIdentity *types.DIDIdentity
 	if execCtx.TargetDID != "" && execCtx.TargetDID != "did:key:" {
 		targetIdentity, err = s.didService.ResolveDID(execCtx.TargetDID)
 		if err != nil {
-			// Target DID resolution failure is not critical - continue without target identity
 			targetIdentity = nil
 		}
 	}
+	targetFuncName := ""
+	if targetIdentity != nil && targetIdentity.FunctionName != "" {
+		targetFuncName = targetIdentity.FunctionName
+	}
 
-	// Generate hashes for processed data
+	return s.signAndStoreExecutionVC(
+		bgCtx,
+		&execCtx,
+		issuerIdentity,
+		callerDID,
+		callerIdentity,
+		targetIdentity,
+		targetFuncName,
+		nil,
+		inputData,
+		outputData,
+		status,
+		errorMessage,
+		durationMS,
+	)
+}
+
+// generateExecutionVCFromRecord constructs (and for terminal runs, signs and
+// persists) an execution receipt solely from the control plane's stored
+// execution record. Never uses request-body facts.
+func (s *VCService) generateExecutionVCFromRecord(
+	goCtx context.Context,
+	execRec *types.Execution,
+	requestedCallerDID string,
+	requestedTargetDID string,
+	failOnEnsureErr bool,
+) (*types.ExecutionVC, error) {
+	recordedCaller := strings.TrimSpace(execRec.CallerDID)
+	if requestedCallerDID != "" && requestedCallerDID != recordedCaller {
+		logger.Logger.Debug().
+			Str("execution_id", execRec.ExecutionID).
+			Str("request_caller_did", requestedCallerDID).
+			Str("recorded_caller_did", recordedCaller).
+			Msg("Request caller_did disagrees with execution's recorded caller; using recorded caller")
+	}
+
+	sessionID := ""
+	if execRec.SessionID != nil {
+		sessionID = *execRec.SessionID
+	}
+
+	isExternalARD := execRec.AgentNodeID == "external"
+
+	// Non-terminal execution: never persist or sign the request body's version;
+	// the control-plane issuer will sign and persist once the run reaches a
+	// terminal status. Return an unpersisted placeholder matching the SDK schema.
+	if !types.IsTerminalExecutionStatus(execRec.Status) {
+		targetDID := ""
+		if !isExternalARD && execRec.AgentNodeID != "" && s.didService != nil {
+			if existing, err := s.didService.GetExistingAgentDID(execRec.AgentNodeID); err == nil && existing != nil {
+				targetDID = targetDIDForExecution(existing, execRec.ReasonerID)
+			}
+		}
+		return &types.ExecutionVC{
+			VCID:         "",
+			ExecutionID:  execRec.ExecutionID,
+			WorkflowID:   execRec.RunID,
+			SessionID:    sessionID,
+			IssuerDID:    "",
+			TargetDID:    targetDID,
+			CallerDID:    recordedCaller,
+			VCDocument:   json.RawMessage(`{}`),
+			Signature:    "",
+			DocumentSize: 0,
+			InputHash:    s.hashData(marshalDataOrNull([]byte(execRec.InputPayload))),
+			OutputHash:   "",
+			Status:       types.NormalizeExecutionStatus(execRec.Status),
+			CreatedAt:    time.Now().UTC(),
+			Kind:         types.ExecutionVCKindExecution,
+		}, nil
+	}
+
+	ts := execRec.StartedAt
+	if execRec.CompletedAt != nil && !execRec.CompletedAt.IsZero() {
+		ts = execRec.CompletedAt.UTC()
+	} else if !ts.IsZero() {
+		ts = ts.UTC()
+	} else {
+		ts = time.Now().UTC()
+	}
+	durationMS := 0
+	if execRec.DurationMS != nil {
+		durationMS = int(*execRec.DurationMS)
+	} else if execRec.CompletedAt != nil && !execRec.StartedAt.IsZero() {
+		if d := int(execRec.CompletedAt.Sub(execRec.StartedAt).Milliseconds()); d > 0 {
+			durationMS = d
+		}
+	}
+
+	execCtx := types.ExecutionContext{
+		ExecutionID: execRec.ExecutionID,
+		WorkflowID:  execRec.RunID,
+		SessionID:   sessionID,
+		CallerDID:   recordedCaller,
+		Timestamp:   ts,
+		ParentVCID:  s.resolveParentVCIDForExecution(goCtx, execRec),
+	}
+
+	var (
+		callerDID      string
+		callerIdentity *types.DIDIdentity
+		issuerIdentity *types.DIDIdentity
+		targetIdentity *types.DIDIdentity
+		targetFuncName string
+		extraMetadata  map[string]interface{}
+		err            error
+	)
+
+	if isExternalARD {
+		cpDID, cpErr := s.didService.GetControlPlaneIssuerDID()
+		if cpErr != nil {
+			return nil, fmt.Errorf("failed to get control plane issuer DID for external ARD execution: %w", cpErr)
+		}
+		issuerIdentity, err = s.didService.ResolveDID(cpDID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve control plane issuer DID: %w", err)
+		}
+
+		callerDID = recordedCaller
+		if callerDID != "" {
+			if resolved, rErr := s.didService.ResolveDID(callerDID); rErr == nil && resolved != nil {
+				callerIdentity = resolved
+				callerDID = resolved.DID
+			}
+		}
+
+		ardTargetID := "external." + execRec.ReasonerID
+		ardTargetURL := s.resolveExternalARDTargetURL(goCtx, ardTargetID)
+		targetFuncName = ardTargetURL
+		if targetFuncName == "" {
+			targetFuncName = ardTargetID
+		}
+		execCtx.TargetDID = ""
+		execCtx.AgentNodeDID = ""
+
+		extraMetadata = map[string]interface{}{
+			"issuer_type":   "control_plane",
+			"external_ard":  true,
+			"ard_target_id": ardTargetID,
+		}
+		if ardTargetURL != "" {
+			extraMetadata["ard_target_url"] = ardTargetURL
+		}
+	} else {
+		if execRec.AgentNodeID != "" && s.didService != nil && s.vcStorage != nil && s.vcStorage.storageProvider != nil {
+			ensured, ensureErr := s.ensureNodeDIDForExecution(goCtx, execRec.AgentNodeID)
+			if ensureErr != nil {
+				if failOnEnsureErr {
+					return nil, fmt.Errorf("ensure agent DID for %s: %w", execRec.AgentNodeID, ensureErr)
+				}
+				logger.Logger.Warn().
+					Err(ensureErr).
+					Str("execution_id", execCtx.ExecutionID).
+					Str("agent_node_id", execRec.AgentNodeID).
+					Msg("Failed to ensure missing agent DID before execution VC issuance")
+			} else if ensured != nil && ensured.DID != "" {
+				execCtx.AgentNodeDID = ensured.DID
+				authoritativeTarget := targetDIDForExecution(ensured, execRec.ReasonerID)
+				if requestedTargetDID != "" && requestedTargetDID != authoritativeTarget {
+					logger.Logger.Debug().
+						Str("execution_id", execCtx.ExecutionID).
+						Str("request_target_did", requestedTargetDID).
+						Str("resolved_target_did", authoritativeTarget).
+						Msg("Request target_did disagrees with execution target node; using target node DID")
+				}
+				execCtx.TargetDID = authoritativeTarget
+			}
+		}
+
+		callerDID = recordedCaller
+		if callerDID != "" {
+			if resolved, rErr := s.didService.ResolveDID(callerDID); rErr == nil && resolved != nil {
+				callerIdentity = resolved
+				callerDID = resolved.DID
+			}
+		}
+		switch {
+		case callerIdentity != nil && requireSigningKey(callerIdentity) == nil:
+			issuerIdentity = callerIdentity
+		case execCtx.AgentNodeDID != "":
+			issuerIdentity, err = s.didService.ResolveDID(execCtx.AgentNodeDID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to resolve issuer DID: %w", err)
+			}
+		case execRec.AgentNodeID != "":
+			// EnsureAgentDID failed above and no usable signing DID exists.
+			return nil, nil
+		default:
+			cpDID, cpErr := s.didService.GetControlPlaneIssuerDID()
+			if cpErr != nil {
+				return nil, fmt.Errorf("failed to get control plane issuer DID: %w", cpErr)
+			}
+			issuerIdentity, err = s.didService.ResolveDID(cpDID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to resolve control plane issuer DID: %w", err)
+			}
+		}
+
+		if execCtx.TargetDID != "" && execCtx.TargetDID != "did:key:" {
+			targetIdentity, err = s.didService.ResolveDID(execCtx.TargetDID)
+			if err != nil {
+				targetIdentity = nil
+			}
+		}
+		if targetIdentity != nil && targetIdentity.FunctionName != "" {
+			targetFuncName = targetIdentity.FunctionName
+		} else {
+			targetFuncName = execRec.ReasonerID
+		}
+	}
+
+	return s.signAndStoreExecutionVC(
+		goCtx,
+		&execCtx,
+		issuerIdentity,
+		callerDID,
+		callerIdentity,
+		targetIdentity,
+		targetFuncName,
+		extraMetadata,
+		[]byte(execRec.InputPayload),
+		[]byte(execRec.ResultPayload),
+		execRec.Status,
+		execRec.ErrorMessage,
+		durationMS,
+	)
+}
+
+func (s *VCService) signAndStoreExecutionVC(
+	goCtx context.Context,
+	execCtx *types.ExecutionContext,
+	issuerIdentity *types.DIDIdentity,
+	callerDID string,
+	callerIdentity *types.DIDIdentity,
+	targetIdentity *types.DIDIdentity,
+	targetFuncName string,
+	extraMetadata map[string]interface{},
+	inputData, outputData []byte,
+	status string,
+	errorMessage *string,
+	durationMS int,
+) (*types.ExecutionVC, error) {
+	processedInputData := marshalDataOrNull(inputData)
+	processedOutputData := marshalDataOrNull(outputData)
+
+	var processedErrorMessage *string
+	if errorMessage != nil {
+		msg := *errorMessage
+		if len(msg) > 500 {
+			msg = msg[:500] + "...[truncated]"
+		}
+		processedErrorMessage = &msg
+	}
+
 	inputHash := s.hashData(processedInputData)
 	outputHash := s.hashData(processedOutputData)
 
-	// Create VC document with processed data
-	vcDoc := s.createVCDocument(&execCtx, callerIdentity, targetIdentity, inputHash, outputHash, status, processedErrorMessage, durationMS)
+	vcDoc := s.createVCDocument(execCtx, issuerIdentity, callerDID, callerIdentity, targetIdentity, targetFuncName, extraMetadata, inputHash, outputHash, status, processedErrorMessage, durationMS)
 
-	// Sign the VC
-	signature, err := s.signVC(vcDoc, callerIdentity)
+	signature, err := s.signVC(vcDoc, issuerIdentity)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign VC: %w", err)
 	}
 
-	// Add proof to VC document
 	vcDoc.Proof = types.VCProof{
 		Type:               "Ed25519Signature2020",
 		Created:            time.Now().UTC().Format(time.RFC3339),
-		VerificationMethod: fmt.Sprintf("%s#key-1", callerDID),
+		VerificationMethod: fmt.Sprintf("%s#key-1", issuerIdentity.DID),
 		ProofPurpose:       "assertionMethod",
 		ProofValue:         signature,
 	}
 
-	// Simple VC document serialization
 	vcDocBytes, err := json.Marshal(vcDoc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal VC document: %w", err)
 	}
 
-	// Persist canonical execution status for VC metadata
 	dbStatus := types.NormalizeExecutionStatus(status)
 
-	// Create execution VC. ParentVCID propagates a chain pointer when the
-	// caller (dispatcher, or an SDK that read X-Parent-VC-ID) passed one,
-	// so audit chains extend across system boundaries (e.g. trigger event VC
-	// → first reasoner's execution VC → downstream call VCs).
 	var parentPtr *string
-	if ctx.ParentVCID != "" {
-		p := ctx.ParentVCID
+	if execCtx.ParentVCID != "" {
+		p := execCtx.ParentVCID
 		parentPtr = &p
 	}
 	executionVC := &types.ExecutionVC{
 		VCID:         s.generateVCID(),
-		ExecutionID:  ctx.ExecutionID,
-		WorkflowID:   ctx.WorkflowID,
-		SessionID:    ctx.SessionID,
-		IssuerDID:    callerDID,
-		TargetDID:    ctx.TargetDID,
+		ExecutionID:  execCtx.ExecutionID,
+		WorkflowID:   execCtx.WorkflowID,
+		SessionID:    execCtx.SessionID,
+		IssuerDID:    issuerIdentity.DID,
+		TargetDID:    execCtx.TargetDID,
 		CallerDID:    callerDID,
 		VCDocument:   json.RawMessage(vcDocBytes),
 		Signature:    signature,
@@ -142,22 +386,30 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 		ParentVCID:   parentPtr,
 	}
 
-	// Store VC
 	if s.ShouldPersistExecutionVC() {
-		ctxBg := context.Background()
-		if err := s.vcStorage.StoreExecutionVC(ctxBg, executionVC); err != nil {
+		inserted, err := s.vcStorage.StoreExecutionVCIfAbsent(goCtx, executionVC)
+		if err != nil {
 			return nil, fmt.Errorf("failed to store execution VC: %w", err)
 		}
+		if !inserted {
+			if existing, loadErr := s.vcStorage.GetExecutionReceiptByExecutionIDWithContext(goCtx, executionVC.ExecutionID); loadErr == nil && existing != nil {
+				return existing, nil
+			}
+			return nil, fmt.Errorf("execution VC for %s already exists but could not be reloaded", executionVC.ExecutionID)
+		}
 	} else {
-		logger.Logger.Debug().Str("execution_id", ctx.ExecutionID).Msg("Execution VC persistence skipped by policy")
+		logger.Logger.Debug().Str("execution_id", execCtx.ExecutionID).Msg("Execution VC persistence skipped by policy")
 	}
 
 	subjectDID := executionVC.TargetDID
 	if subjectDID == "" {
-		subjectDID = ctx.AgentNodeDID
+		subjectDID = execCtx.AgentNodeDID
 	}
 	if subjectDID == "" {
 		subjectDID = executionVC.CallerDID
+	}
+	if subjectDID == "" {
+		subjectDID = executionVC.IssuerDID
 	}
 	events.PublishExecutionCredentialIssued(
 		executionVC.VCID,
@@ -169,6 +421,139 @@ func (s *VCService) GenerateExecutionVC(ctx *types.ExecutionContext, inputData, 
 	)
 
 	return executionVC, nil
+}
+
+// resolveParentVCIDForExecution links a trigger-dispatched run's root execution
+// receipt back to the inbound trigger_event VC so TriggerForExecution resolves
+// trigger provenance even when the control plane issues the receipt first.
+func (s *VCService) resolveParentVCIDForExecution(ctx context.Context, execRec *types.Execution) string {
+	if execRec == nil || s.vcStorage == nil || s.vcStorage.storageProvider == nil {
+		return ""
+	}
+	if execRec.ParentExecutionID != nil && strings.TrimSpace(*execRec.ParentExecutionID) != "" {
+		return ""
+	}
+	runID := strings.TrimSpace(execRec.RunID)
+	if runID == "" {
+		return ""
+	}
+
+	ev, err := s.vcStorage.storageProvider.GetInboundEventByWorkflowID(ctx, runID)
+	if err != nil || ev == nil {
+		return ""
+	}
+	if vcID := strings.TrimSpace(ev.VCID); vcID != "" {
+		return vcID
+	}
+	// Fallback when the trigger_event VC was persisted before MarkInboundEventProcessed
+	// wrote ev.VCID back onto inbound_events (or when the dispatch failed).
+	eventID := strings.TrimSpace(ev.ID)
+	if eventID == "" {
+		return ""
+	}
+	vcs, err := s.vcStorage.storageProvider.ListExecutionVCs(ctx, types.VCFilters{ExecutionID: &eventID})
+	if err != nil {
+		return ""
+	}
+	for _, vc := range vcs {
+		if vc != nil && vc.Kind == types.ExecutionVCKindTriggerEvent && strings.TrimSpace(vc.VCID) != "" {
+			return strings.TrimSpace(vc.VCID)
+		}
+	}
+	return ""
+}
+
+// IssueExecutionReceipt issues and persists an execution receipt for a terminal
+// execution directly from the control plane's stored execution record. It is
+// idempotent: if a receipt already exists for executionID, it returns it.
+func (s *VCService) IssueExecutionReceipt(ctx context.Context, executionID string) (*types.ExecutionVC, error) {
+	if s == nil || !s.IsExecutionVCEnabled() || !s.ShouldPersistExecutionVC() {
+		return nil, nil
+	}
+	executionID = strings.TrimSpace(executionID)
+	if executionID == "" {
+		return nil, nil
+	}
+	if s.vcStorage == nil || s.vcStorage.storageProvider == nil {
+		return nil, fmt.Errorf("storage provider not configured for execution receipt issuance")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if existing, err := s.vcStorage.GetExecutionReceiptByExecutionIDWithContext(ctx, executionID); err == nil && existing != nil {
+		return existing, nil
+	}
+
+	execRec, err := s.vcStorage.storageProvider.GetExecutionRecord(ctx, executionID)
+	if err != nil {
+		return nil, fmt.Errorf("load execution %s: %w", executionID, err)
+	}
+	if execRec == nil || !types.IsTerminalExecutionStatus(execRec.Status) {
+		return nil, nil
+	}
+
+	return s.generateExecutionVCFromRecord(ctx, execRec, "", "", true)
+}
+
+func (s *VCService) ensureNodeDIDForExecution(ctx context.Context, agentNodeID string) (*types.AgentDIDInfo, error) {
+	if s.didService == nil {
+		return nil, fmt.Errorf("DID service not configured")
+	}
+	var (
+		reasoners []types.ReasonerDefinition
+		skills    []types.SkillDefinition
+	)
+	if s.vcStorage != nil && s.vcStorage.storageProvider != nil {
+		if node, err := s.vcStorage.storageProvider.GetAgent(ctx, agentNodeID); err == nil && node != nil {
+			reasoners = node.Reasoners
+			skills = node.Skills
+		} else if versions, vErr := s.vcStorage.storageProvider.ListAgentVersions(ctx, agentNodeID); vErr == nil && len(versions) > 0 && versions[0] != nil {
+			reasoners = versions[0].Reasoners
+			skills = versions[0].Skills
+		}
+	}
+	return s.didService.EnsureAgentDID(ctx, agentNodeID, reasoners, skills)
+}
+
+func targetDIDForExecution(ensured *types.AgentDIDInfo, reasonerID string) string {
+	if ensured == nil {
+		return ""
+	}
+	if reasonerID != "" {
+		if comp, ok := ensured.Reasoners[reasonerID]; ok && comp.DID != "" {
+			return comp.DID
+		}
+		if comp, ok := ensured.Skills[reasonerID]; ok && comp.DID != "" {
+			return comp.DID
+		}
+	}
+	return ensured.DID
+}
+
+func (s *VCService) resolveExternalARDTargetURL(ctx context.Context, localTarget string) string {
+	if s.vcStorage == nil || s.vcStorage.storageProvider == nil {
+		return ""
+	}
+	reader, ok := s.vcStorage.storageProvider.(ard.StateReader)
+	if !ok {
+		return ""
+	}
+	state, err := ard.LoadStateReadOnly(ctx, reader)
+	if err != nil {
+		return ""
+	}
+	for entryID, binding := range state.Bindings {
+		if strings.TrimSpace(binding.LocalTarget) != localTarget {
+			continue
+		}
+		for i := range state.Imports {
+			if state.Imports[i].ID == entryID || state.Imports[i].ID == binding.ExternalEntryID {
+				return strings.TrimSpace(state.Imports[i].URL)
+			}
+		}
+	}
+	return ""
 }
 
 // CreateWorkflowVC creates a workflow-level VC that aggregates execution VCs.
@@ -231,27 +616,57 @@ func (s *VCService) CreateWorkflowVC(workflowID, sessionID string, executionVCID
 }
 
 // createVCDocument creates a VC document for an execution.
-func (s *VCService) createVCDocument(ctx *types.ExecutionContext, callerIdentity, targetIdentity *types.DIDIdentity, inputHash, outputHash, status string, errorMessage *string, durationMS int) *types.VCDocument {
+func (s *VCService) createVCDocument(
+	ctx *types.ExecutionContext,
+	issuerIdentity *types.DIDIdentity,
+	callerDID string,
+	callerIdentity, targetIdentity *types.DIDIdentity,
+	targetFunctionName string,
+	extraMetadata map[string]interface{},
+	inputHash, outputHash, status string,
+	errorMessage *string,
+	durationMS int,
+) *types.VCDocument {
 	vcID := s.generateVCID()
+
+	callerType := ""
+	callerAgentNodeDID := ""
+	if callerIdentity != nil {
+		callerType = callerIdentity.ComponentType
+		if callerIdentity.ComponentType == "agent" {
+			callerAgentNodeDID = callerIdentity.DID
+		} else {
+			callerAgentNodeDID = ctx.AgentNodeDID
+		}
+	} else if callerDID != "" {
+		callerType = "agent"
+	}
+
+	if targetFunctionName == "" && targetIdentity != nil {
+		targetFunctionName = targetIdentity.FunctionName
+	}
+
+	metadata := map[string]interface{}{
+		"agentfield_version": "1.0.0",
+		"vc_version":         "1.0",
+	}
+	for k, v := range extraMetadata {
+		metadata[k] = v
+	}
 
 	credentialSubject := types.VCCredentialSubject{
 		ExecutionID: ctx.ExecutionID,
 		WorkflowID:  ctx.WorkflowID,
 		SessionID:   ctx.SessionID,
 		Caller: types.VCCaller{
-			DID:          callerIdentity.DID,
-			Type:         callerIdentity.ComponentType,
-			AgentNodeDID: ctx.AgentNodeDID,
+			DID:          callerDID,
+			Type:         callerType,
+			AgentNodeDID: callerAgentNodeDID,
 		},
 		Target: types.VCTarget{
 			DID:          ctx.TargetDID,
 			AgentNodeDID: ctx.AgentNodeDID,
-			FunctionName: func() string {
-				if targetIdentity != nil {
-					return targetIdentity.FunctionName
-				}
-				return "" // No target for standalone/root/leaf executions
-			}(),
+			FunctionName: targetFunctionName,
 		},
 		Execution: types.VCExecution{
 			InputHash:  inputHash,
@@ -263,10 +678,7 @@ func (s *VCService) createVCDocument(ctx *types.ExecutionContext, callerIdentity
 		Audit: types.VCAudit{
 			InputDataHash:  inputHash,
 			OutputDataHash: outputHash,
-			Metadata: map[string]interface{}{
-				"agentfield_version": "1.0.0",
-				"vc_version":         "1.0",
-			},
+			Metadata:       metadata,
 		},
 	}
 
@@ -284,7 +696,7 @@ func (s *VCService) createVCDocument(ctx *types.ExecutionContext, callerIdentity
 			"AgentFieldExecutionCredential",
 		},
 		ID:                fmt.Sprintf("urn:agentfield:vc:%s", vcID),
-		Issuer:            callerIdentity.DID,
+		Issuer:            issuerIdentity.DID,
 		IssuanceDate:      formatVCDateTime(time.Now()),
 		CredentialSubject: credentialSubject,
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/ard"
+	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
 	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/utils"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
@@ -87,6 +88,7 @@ func (c *executionController) tryHandleExternalARDCall(ctx *gin.Context) bool {
 		AgentNodeID:       "external",
 		ReasonerID:        externalReasonerID,
 		NodeID:            "external",
+		CallerDID:         strings.TrimSpace(middleware.GetVerifiedCallerDID(ctx)),
 		Status:            types.ExecutionStatusRunning,
 		InputPayload:      json.RawMessage(storedPayload),
 		InputURI:          c.savePayload(ctx.Request.Context(), storedPayload),

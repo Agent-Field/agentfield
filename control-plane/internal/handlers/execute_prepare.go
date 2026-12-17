@@ -351,6 +351,7 @@ func (c *executionController) prepareExecutionForTargetWithAdmissionAndStatus(ct
 		InstanceID:        agent.InstanceID,
 		ReasonerID:        target.TargetName,
 		NodeID:            target.NodeID,
+		CallerDID:         strings.TrimSpace(callerDID),
 		Status:            initialStatus,
 		StatusReason:      statusReason,
 		InputPayload:      json.RawMessage(storedPayload),

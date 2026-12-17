@@ -230,9 +230,13 @@ func (c *executionController) startRestart(ctx context.Context, sourceExec *type
 		}
 	}()
 
+	callerDID := strings.TrimSpace(restartExec.CallerDID)
+	if callerDID == "" {
+		callerDID = strings.TrimSpace(sourceExec.CallerDID)
+	}
 	plan, err := c.prepareExecutionForTargetWithAdmission(ctx, target, ExecuteRequest{
 		Input: input, Context: contextPayload, Webhook: opts.Webhook,
-	}, headers, "", "", true)
+	}, headers, callerDID, "", true)
 	if err != nil {
 		return nil, err
 	}
