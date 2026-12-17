@@ -203,6 +203,24 @@ func (s *nodeRESTStorageStub) UpdateAgentHeartbeat(ctx context.Context, id, vers
 	return nil
 }
 
+func (s *nodeRESTStorageStub) heartbeatCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.heartbeats)
+}
+
+func (s *nodeRESTStorageStub) lastHeartbeatSnapshot() (string, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastHeartbeatID, s.lastVersion
+}
+
+func (s *nodeRESTStorageStub) healthUpdateSnapshot() []types.HealthStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]types.HealthStatus(nil), s.healthUpdates...)
+}
+
 func (s *nodeRESTStorageStub) UpdateAgentHealth(ctx context.Context, id string, status types.HealthStatus) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -300,7 +318,6 @@ func newExecution(executionID, runID, agentID, reasonerID, status string, starte
 
 func TestRespondErrorHelpers(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
 		name       string
@@ -385,7 +402,6 @@ func TestConcurrencyLimiterInitializationAndPreconditions(t *testing.T) {
 
 func TestGetEventHistoryHandler_SuccessAndFailure(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	since := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	successStub := &eventHistoryStub{
@@ -426,7 +442,6 @@ func TestGetEventHistoryHandler_SuccessAndFailure(t *testing.T) {
 
 func TestCleanupWorkflowHandler_MapsErrorsAndSupportsBodyOverride(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
 		name         string
@@ -704,7 +719,6 @@ func TestNodeRESTHandlers_SuccessPaths(t *testing.T) {
 
 func TestVerifyAuditBundleAndDIDRoutes(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("empty and oversized audit bodies", func(t *testing.T) {
 		router := gin.New()

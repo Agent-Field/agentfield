@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.23] - 2026-12-17
+
+
+### Other
+
+- Handler tests pass under -race; Hub.Close waits for link handlers before storage closes (#1319)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (b831e37)
+
 ## [0.1.148-rc.22] - 2026-12-17
 
 
