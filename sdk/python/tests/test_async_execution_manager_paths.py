@@ -213,3 +213,40 @@ async def test_update_execution_from_status_normalizes_whitespace():
 
     assert execution.status == ExecutionStatus.SUCCEEDED
     assert execution.result == {"ok": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "base_url",
+    ["https://host/agentfield", "https://host/agentfield/", "https://host"],
+)
+async def test_urls_keep_base_url_path_prefix(base_url):
+    cfg = AsyncConfig(enable_async_execution=True)
+    manager = AsyncExecutionManager(base_url, cfg)
+    root = base_url.rstrip("/")
+    requested = []
+
+    @asynccontextmanager
+    async def get_session():
+        def capture(url, **kwargs):
+            requested.append(url)
+            manager._shutdown_event.set()  # lets the event stream loop exit
+            raise RuntimeError("stop after capturing the URL")
+
+        yield SimpleNamespace(get=capture, post=AsyncMock(side_effect=capture))
+
+    manager.connection_manager = SimpleNamespace(get_session=get_session)
+    manager._shutdown_event = asyncio.Event()
+    manager._polling_task = object()  # submit_execution only checks it is set
+
+    with pytest.raises(RuntimeError):
+        await manager.submit_execution("node.skill", {})
+
+    manager._shutdown_event.clear()
+    await manager._event_stream_loop()
+
+    assert requested == [
+        f"{root}/api/v1/execute/async/node.skill",
+        f"{root}/api/ui/v1/executions/events",
+    ]
+    assert manager._execution_status_url("x") == f"{root}/api/v1/executions/x"
