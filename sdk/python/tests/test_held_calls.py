@@ -1141,6 +1141,39 @@ async def test_wait_for_approval_rejection_message_without_reason(monkeypatch):
     assert handler.registration_stopped is True
 
 
+async def test_wait_for_approval_rejection_message_names_tags_without_reason(monkeypatch):
+    # The admin gave no reason, but the control plane still lists the tags.
+    handler = _approval_wait_agent(
+        monkeypatch,
+        node_payload={"lifecycle_status": "offline", "rejected_tags": ["root"]},
+    )
+
+    with pytest.raises(RegistrationError) as exc_info:
+        await handler._wait_for_approval(timeout=60)
+
+    assert str(exc_info.value) == (
+        "Agent 'rejected-node' was rejected by the control plane: "
+        "(no reason given) (rejected tags: root)"
+    )
+
+
+def test_tag_rejection_from_node_tolerates_missing_and_non_string_reason():
+    assert handler_module.tag_rejection_from_node({}) == handler_module.TagRejection(
+        reason=None, tags=[]
+    )
+    assert handler_module.tag_rejection_from_node(None).reason is None
+    assert (
+        handler_module.tag_rejection_from_node(
+            {"tag_rejection_reason": 7, "rejected_tags": ["a"]}
+        ).tags
+        == ["a"]
+    )
+    assert (
+        handler_module.tag_rejection_from_node({"tag_rejection_reason": "  "}).reason
+        is None
+    )
+
+
 class _FakeUvicornServerLoggingLifespanError:
     """Drives the real lifespan the way uvicorn does and, when it raises, logs
     the failure through the ``uvicorn.error`` logger exactly as uvicorn +

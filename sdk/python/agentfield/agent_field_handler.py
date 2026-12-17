@@ -65,10 +65,8 @@ def tag_rejection_from_node(data: Optional[Dict[str, Any]]) -> TagRejection:
     ``GET /api/v1/nodes/:id`` response. Both are absent when the admin gave no
     reason or the control plane predates the fields."""
     data = data or {}
-    reason = data.get("tag_rejection_reason")
-    if not isinstance(reason, str):
-        reason = None
-    reason = reason.strip() or None
+    raw_reason = data.get("tag_rejection_reason")
+    reason = raw_reason.strip() or None if isinstance(raw_reason, str) else None
     raw_tags = data.get("rejected_tags")
     tags: List[str] = []
     if isinstance(raw_tags, list):
