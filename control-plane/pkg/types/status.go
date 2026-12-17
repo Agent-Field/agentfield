@@ -105,7 +105,33 @@ const (
 	// ExecutionReasonAgentRemoved marks an execution failed because its target
 	// agent was removed before tag approval completed.
 	ExecutionReasonAgentRemoved = "agent_removed"
+
+	// ExecutionReasonAwaitingChild is written to a parent execution's
+	// status_reason while it is in WAITING only because its app.call() is
+	// blocked on a child that is itself WAITING (the awaiter-status cascade).
+	// It describes the wait, not the outcome: a terminal record that still
+	// carries it says "awaiting_child" about an execution that has finished.
+	ExecutionReasonAwaitingChild = "awaiting_child"
 )
+
+// ClearAwaitingChildReasonOnTerminalStatus drops an execution's status_reason
+// when the execution has reached a terminal status and the reason is only the
+// awaiter-cascade marker. Any other reason - a failure category, a caller's
+// cancellation reason - describes the outcome and is left untouched.
+//
+// It is the single place that enforces this, so every writer that moves an
+// execution to a terminal status (the status callback, cancellation, the
+// completion and failure paths, the stale-timeout sweeps) gets the same
+// result without each having to remember it.
+func ClearAwaitingChildReasonOnTerminalStatus(status string, reason *string) *string {
+	if reason == nil || *reason != ExecutionReasonAwaitingChild {
+		return reason
+	}
+	if !IsTerminalExecutionStatus(status) {
+		return reason
+	}
+	return nil
+}
 
 var canonicalExecutionStatuses = map[ExecutionStatus]struct{}{
 	ExecutionStatusUnknown:   {},

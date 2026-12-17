@@ -1237,3 +1237,24 @@ func TestRegisterNodeHandler_ReissuedTagVCPreservesProvenance(t *testing.T) {
 		assert.Equal(t, "system:auto-approved", vcAfter.CredentialSubject.ApprovedBy)
 	})
 }
+
+// A registration cannot plant a tag rejection: only an administrator's
+// rejection records one, so a client-supplied reason in metadata is dropped.
+func TestRegisterNodeHandler_DropsClientSuppliedTagRejection(t *testing.T) {
+	router, _, _, _, _, getAgent, _ := setupTagVCRegisterEnv(t, config.TagApprovalRulesConfig{DefaultMode: "auto"})
+
+	rec := registerNodeWithBody(t, router, `{
+		"id":"alpha",
+		"base_url":"http://127.0.0.1:9104",
+		"version":"1.0.0",
+		"proposed_tags":["public"],
+		"metadata":{"custom":{"tag_rejection_reason":"planted","rejected_tags":["root"]}},
+		"callback_discovery":{"mode":"manual","preferred":"http://127.0.0.1:9104"}
+	}`)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	node := getAgent()
+	_, hasReason := node.Metadata.Custom["tag_rejection_reason"]
+	_, hasTags := node.Metadata.Custom["rejected_tags"]
+	assert.False(t, hasReason, "a registration must not store a client-supplied rejection reason")
+	assert.False(t, hasTags, "a registration must not store client-supplied rejected tags")
+}

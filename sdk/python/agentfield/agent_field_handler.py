@@ -5,7 +5,7 @@ import signal
 import threading
 from datetime import datetime
 from time import monotonic
-from typing import Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 import requests
 from agentfield.types import AgentStatus, HeartbeatData
@@ -51,6 +51,46 @@ async def report_instance_offline(agent) -> None:
             log_warn("Could not report the instance offline during shutdown")
     except Exception as exc:
         log_warn(f"Failed to report instance offline: {type(exc).__name__}")
+
+
+class TagRejection(NamedTuple):
+    """What the control plane recorded when it rejected this node's tags."""
+
+    reason: Optional[str]
+    tags: List[str]
+
+
+def tag_rejection_from_node(data: Optional[Dict[str, Any]]) -> TagRejection:
+    """Read the optional ``tag_rejection_reason`` / ``rejected_tags`` fields of a
+    ``GET /api/v1/nodes/:id`` response. Both are absent when the admin gave no
+    reason or the control plane predates the fields."""
+    data = data or {}
+    raw_reason = data.get("tag_rejection_reason")
+    reason = raw_reason.strip() or None if isinstance(raw_reason, str) else None
+    raw_tags = data.get("rejected_tags")
+    tags: List[str] = []
+    if isinstance(raw_tags, list):
+        tags = [t.strip() for t in raw_tags if isinstance(t, str) and t.strip()]
+    return TagRejection(reason=reason, tags=tags)
+
+
+def _reported(exc: RegistrationError) -> RegistrationError:
+    """Mark ``exc`` as already explained to the user on the console, so the
+    script entry point (``Agent.serve``) does not log the same line twice."""
+    exc.reported = True  # type: ignore[attr-defined]
+    return exc
+
+
+def format_tag_rejection(node_id: str, rejection: Optional[TagRejection]) -> str:
+    """One clear line for a rejected agent, naming the admin's reason and tags."""
+    rejection = rejection or TagRejection(reason=None, tags=[])
+    msg = (
+        f"Agent '{node_id}' was rejected by the control plane: "
+        f"{rejection.reason or '(no reason given)'}"
+    )
+    if rejection.tags:
+        msg += f" (rejected tags: {', '.join(rejection.tags)})"
+    return msg
 
 
 class AgentFieldHandler:
@@ -281,6 +321,7 @@ class AgentFieldHandler:
             await asyncio.sleep(poll_interval)
             elapsed += poll_interval
             status = ""
+            rejection: Optional[TagRejection] = None
             try:
                 resp = await self.agent.client._async_request(
                     "GET",
@@ -291,17 +332,16 @@ class AgentFieldHandler:
                 if resp.status_code == 200:
                     data = resp.json()
                     status = (data.get("lifecycle_status") or "").strip().lower()
+                    if status == "offline":
+                        rejection = tag_rejection_from_node(data)
             except Exception as e:
                 log_debug(f"Polling for approval status failed: {e}")
 
             if status == "offline":
-                msg = (
-                    f"Agent '{self.agent.node_id}' tag approval was rejected "
-                    "(node lifecycle_status is 'offline')"
-                )
+                msg = format_tag_rejection(self.agent.node_id, rejection)
                 log_error(msg)
                 self.registration_stopped = True
-                raise RegistrationError(msg)
+                raise _reported(RegistrationError(msg))
 
             if status and status != "pending_approval":
                 return

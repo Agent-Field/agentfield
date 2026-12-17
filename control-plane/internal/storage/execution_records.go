@@ -266,6 +266,9 @@ func (ls *LocalStorage) UpdateExecutionRecord(ctx context.Context, executionID s
 		return current, nil
 	}
 	updated.UpdatedAt = time.Now().UTC()
+	// A terminal row must not keep the awaiter-cascade marker (it described
+	// the wait, not the outcome). Done here so every completion path gets it.
+	updated.StatusReason = types.ClearAwaitingChildReasonOnTerminalStatus(updated.Status, updated.StatusReason)
 
 	// Serialize notes to JSON
 	var notesJSON []byte
@@ -1567,7 +1570,8 @@ func (ls *LocalStorage) markStaleExecutions(ctx context.Context, staleAfter time
 
 	updateStmt, err := tx.PrepareContext(ctx, `
 		UPDATE executions AS e
-		SET status = ?, error_message = ?, completed_at = ?, duration_ms = ?, updated_at = ?
+		SET status = ?, error_message = ?, completed_at = ?, duration_ms = ?, updated_at = ?,
+		    status_reason = CASE WHEN status_reason = '`+types.ExecutionReasonAwaitingChild+`' THEN NULL ELSE status_reason END
 		WHERE e.execution_id = ?
 		  AND e.status IN ('running', 'pending', 'queued')
 		  AND `+executionUpdateTSExpr+` <= `+cutoffExpr+`
@@ -1733,7 +1737,8 @@ func (ls *LocalStorage) markStaleWorkflowExecutions(ctx context.Context, staleAf
 
 	updateStmt, err := tx.PrepareContext(ctx, `
 		UPDATE workflow_executions AS w
-		SET status = ?, error_message = ?, completed_at = ?, duration_ms = ?, updated_at = ?
+		SET status = ?, error_message = ?, completed_at = ?, duration_ms = ?, updated_at = ?,
+		    status_reason = CASE WHEN status_reason = '`+types.ExecutionReasonAwaitingChild+`' THEN NULL ELSE status_reason END
 		WHERE w.execution_id = ?
 		  AND w.status IN ('running', 'pending', 'queued', 'waiting')
 		  AND `+workflowTSExpr+` <= `+cutoffExpr+`
@@ -1768,7 +1773,8 @@ func (ls *LocalStorage) markStaleWorkflowExecutions(ctx context.Context, staleAf
 	// Also sync the executions table so both tables stay consistent.
 	syncExecStmt, err := tx.PrepareContext(ctx, `
 		UPDATE executions
-		SET status = ?, error_message = ?, completed_at = ?, duration_ms = ?, updated_at = ?
+		SET status = ?, error_message = ?, completed_at = ?, duration_ms = ?, updated_at = ?,
+		    status_reason = CASE WHEN status_reason = '`+types.ExecutionReasonAwaitingChild+`' THEN NULL ELSE status_reason END
 		WHERE execution_id = ? AND status IN ('running', 'pending', 'queued', 'waiting')`)
 	if err != nil {
 		return 0, fmt.Errorf("prepare stale execution sync update: %w", err)

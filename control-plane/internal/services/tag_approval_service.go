@@ -27,7 +27,64 @@ const postCommitVCRevokeTimeout = 5 * time.Second
 const (
 	pendingApprovalSourceKey          = "pending_approval_source"
 	pendingApprovalSourceRegistration = "registration"
+
+	// tagRejectionReasonKey and rejectedTagsKey hold, in the node's existing
+	// Metadata.Custom blob, the administrator's tag-rejection reason and the
+	// tags that were rejected, so GET /api/v1/nodes/:id can surface them.
+	tagRejectionReasonKey = "tag_rejection_reason"
+	rejectedTagsKey       = "rejected_tags"
 )
+
+// RecordTagRejection stores the rejection reason and rejected tags on the agent's
+// metadata. Called inside the agent row update so no extra write is needed.
+func RecordTagRejection(agent *types.AgentNode, reason string, rejectedTags []string) {
+	if agent == nil {
+		return
+	}
+	if agent.Metadata.Custom == nil {
+		agent.Metadata.Custom = map[string]interface{}{}
+	}
+	agent.Metadata.Custom[tagRejectionReasonKey] = strings.TrimSpace(reason)
+	if len(rejectedTags) > 0 {
+		agent.Metadata.Custom[rejectedTagsKey] = append([]string(nil), rejectedTags...)
+	} else {
+		delete(agent.Metadata.Custom, rejectedTagsKey)
+	}
+}
+
+// ClearTagRejection removes any stored tag-rejection reason and tags from the
+// agent's metadata, used when the agent moves on to another approval state.
+func ClearTagRejection(agent *types.AgentNode) {
+	if agent == nil || agent.Metadata.Custom == nil {
+		return
+	}
+	delete(agent.Metadata.Custom, tagRejectionReasonKey)
+	delete(agent.Metadata.Custom, rejectedTagsKey)
+}
+
+// TagRejectionFromMetadata reads a stored tag rejection (if any) from the
+// agent's metadata onto its wire-facing fields.
+func TagRejectionFromMetadata(agent *types.AgentNode) {
+	if agent == nil {
+		return
+	}
+	reason, _ := agent.Metadata.Custom[tagRejectionReasonKey].(string)
+	agent.TagRejectionReason = reason
+	if raw, ok := agent.Metadata.Custom[rejectedTagsKey]; ok {
+		if tags, ok := raw.([]string); ok {
+			agent.RejectedTags = append([]string(nil), tags...)
+		} else if anys, ok := raw.([]interface{}); ok {
+			for _, a := range anys {
+				if s, ok := a.(string); ok {
+					agent.RejectedTags = append(agent.RejectedTags, s)
+				}
+			}
+		}
+	}
+	if len(agent.RejectedTags) == 0 {
+		agent.RejectedTags = nil
+	}
+}
 
 // IsRegistrationPendingApproval reports whether an agent's pending_approval
 // state originated from registration tag evaluation rather than an explicit
@@ -323,6 +380,7 @@ func (s *TagApprovalService) ApproveAgentTags(ctx context.Context, agentID strin
 		agent.ApprovedTags = approvedTags
 		agent.LifecycleStatus = types.AgentStatusStarting
 		ClearPendingApprovalSource(agent)
+		ClearTagRejection(agent)
 
 		// Set approved tags on each reasoner, skill, and session
 		approvedSet := make(map[string]struct{})
@@ -483,6 +541,7 @@ func (s *TagApprovalService) RejectAgentTags(ctx context.Context, agentID string
 			agent.Sessions[i].ApprovedTags = nil
 		}
 		types.SyncAgentSessionsToMetadata(agent)
+		RecordTagRejection(agent, reason, tags)
 
 		rejectedTags = tags
 		return agent, nil
@@ -538,6 +597,7 @@ func (s *TagApprovalService) RevokeAgentTags(ctx context.Context, agentID string
 		types.SyncAgentSessionsToMetadata(agent)
 		agent.LifecycleStatus = types.AgentStatusPendingApproval
 		ClearPendingApprovalSource(agent)
+		ClearTagRejection(agent)
 
 		revokedTags = tags
 		return agent, nil

@@ -2151,6 +2151,9 @@ func (ls *LocalStorage) attemptWorkflowExecutionUpdate(ctx context.Context, exec
 	if updatedExecution.ExecutionID != executionID {
 		return fmt.Errorf("update function cannot change execution ID: expected %s, got %s", executionID, updatedExecution.ExecutionID)
 	}
+	// A terminal row must not keep the awaiter-cascade marker (it described
+	// the wait, not the outcome). Done here so every completion path gets it.
+	updatedExecution.StatusReason = types.ClearAwaitingChildReasonOnTerminalStatus(updatedExecution.Status, updatedExecution.StatusReason)
 
 	// Store the updated execution using the existing transaction-aware method
 	if err := ls.executeWorkflowInsert(txCtx, tx, updatedExecution); err != nil {

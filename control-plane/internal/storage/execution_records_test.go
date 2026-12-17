@@ -10,6 +10,7 @@ import (
 
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -768,4 +769,102 @@ func TestGetExecutionRecordsBatch(t *testing.T) {
 	}
 	_, err = ls.GetExecutionRecordsBatch(ctx, oversized)
 	require.Error(t, err)
+}
+
+// A parent marked awaiting_child (the awaiter-status cascade) must not keep
+// that marker once a completion writer moves it to a terminal status. The
+// completion paths set Status without touching StatusReason, so the clear
+// lives in UpdateExecutionRecord itself rather than at each call site.
+func TestUpdateExecutionRecordClearsAwaitingChildReasonOnTerminalStatus(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	now := time.Now().UTC()
+	reason := types.ExecutionReasonAwaitingChild
+	require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID: "exec-awaiter-parent", RunID: "run-awaiter", AgentNodeID: "node",
+		NodeID: "node", ReasonerID: "reasoner", Status: types.ExecutionStatusRunning,
+		StatusReason: &reason, StartedAt: now, CreatedAt: now, UpdatedAt: now,
+	}))
+
+	// The shape of completeExecution: terminal status, StatusReason untouched.
+	updated, err := ls.UpdateExecutionRecord(ctx, "exec-awaiter-parent", func(current *types.Execution) (*types.Execution, error) {
+		current.Status = types.ExecutionStatusSucceeded
+		return current, nil
+	})
+	require.NoError(t, err)
+	assert.Nil(t, updated.StatusReason, "the returned record must not carry the awaiter marker")
+	exec, err := ls.GetExecutionRecord(ctx, "exec-awaiter-parent")
+	require.NoError(t, err)
+	assert.Equal(t, types.ExecutionStatusSucceeded, exec.Status)
+	assert.Nil(t, exec.StatusReason, "the persisted row must not carry the awaiter marker")
+}
+
+// The workflow-execution mirror is marked by the same awaiter handler and has
+// its own RMW seam; it must clear the marker the same way.
+func TestUpdateWorkflowExecutionClearsAwaitingChildReasonOnTerminalStatus(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	now := time.Now().UTC()
+	reason := types.ExecutionReasonAwaitingChild
+	// Seeded RUNNING with the marker still set: the awaiter's RUNNING flip
+	// clears the executions row, but a writer that mirrors the row without
+	// the reason (e.g. shutdown reconciliation) can leave the marker here.
+	require.NoError(t, ls.StoreWorkflowExecution(ctx, &types.WorkflowExecution{
+		WorkflowID: "wf-awaiter", ExecutionID: "exec-awaiter-wf", AgentNodeID: "node",
+		RunID: ptrString("run-awaiter"), Status: string(types.ExecutionStatusRunning),
+		StatusReason: &reason, StartedAt: now, CreatedAt: now, UpdatedAt: now,
+	}))
+
+	// The shape of updateWorkflowExecutionFinalState: terminal status, reason untouched.
+	require.NoError(t, ls.UpdateWorkflowExecution(ctx, "exec-awaiter-wf", func(current *types.WorkflowExecution) (*types.WorkflowExecution, error) {
+		current.Status = string(types.ExecutionStatusSucceeded)
+		return current, nil
+	}))
+	wf, err := ls.GetWorkflowExecution(ctx, "exec-awaiter-wf")
+	require.NoError(t, err)
+	require.NotNil(t, wf)
+	assert.Equal(t, string(types.ExecutionStatusSucceeded), wf.Status)
+	assert.Nil(t, wf.StatusReason, "the workflow-execution mirror must not carry the awaiter marker")
+}
+
+func TestUpdateExecutionRecordKeepsAwaitingChildReasonWhileNonTerminal(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	now := time.Now().UTC()
+	reason := types.ExecutionReasonAwaitingChild
+	require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID: "exec-awaiter-live", RunID: "run-awaiter", AgentNodeID: "node",
+		NodeID: "node", ReasonerID: "reasoner", Status: types.ExecutionStatusWaiting,
+		StatusReason: &reason, StartedAt: now, CreatedAt: now, UpdatedAt: now,
+	}))
+
+	// A non-terminal write must leave the marker alone: the parent is still
+	// waiting, and the awaiter handler's RUNNING flip keys off this value.
+	_, err := ls.UpdateExecutionRecord(ctx, "exec-awaiter-live", func(current *types.Execution) (*types.Execution, error) {
+		current.Status = types.ExecutionStatusWaiting
+		return current, nil
+	})
+	require.NoError(t, err)
+	exec, err := ls.GetExecutionRecord(ctx, "exec-awaiter-live")
+	require.NoError(t, err)
+	require.NotNil(t, exec.StatusReason)
+	assert.Equal(t, types.ExecutionReasonAwaitingChild, *exec.StatusReason)
+}
+
+func TestUpdateExecutionRecordKeepsOwnReasonOnTerminalStatus(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	now := time.Now().UTC()
+	own := "child_call_failed"
+	require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+		ExecutionID: "exec-own-reason", RunID: "run-awaiter", AgentNodeID: "node",
+		NodeID: "node", ReasonerID: "reasoner", Status: types.ExecutionStatusRunning,
+		StatusReason: &own, StartedAt: now, CreatedAt: now, UpdatedAt: now,
+	}))
+
+	_, err := ls.UpdateExecutionRecord(ctx, "exec-own-reason", func(current *types.Execution) (*types.Execution, error) {
+		current.Status = types.ExecutionStatusFailed
+		return current, nil
+	})
+	require.NoError(t, err)
+	exec, err := ls.GetExecutionRecord(ctx, "exec-own-reason")
+	require.NoError(t, err)
+	require.NotNil(t, exec.StatusReason, "a reason that describes the outcome must be kept")
+	assert.Equal(t, own, *exec.StatusReason)
 }

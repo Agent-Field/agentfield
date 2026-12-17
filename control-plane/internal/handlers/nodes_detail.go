@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/services"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
@@ -30,6 +31,10 @@ func GetNodeHandler(storageProvider storage.StorageProvider) gin.HandlerFunc {
 			c.JSON(http.StatusNotFound, gin.H{"error": "node not found"})
 			return
 		}
+
+		// Surface a stored tag rejection (written by RejectAgentTags into the
+		// node's metadata) as top-level response fields.
+		services.TagRejectionFromMetadata(node)
 
 		c.JSON(http.StatusOK, node)
 	}

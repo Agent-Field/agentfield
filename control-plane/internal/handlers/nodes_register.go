@@ -615,8 +615,10 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		// The health monitor will determine the actual status based on heartbeats
 		newNode.HealthStatus = types.HealthStatusUnknown
 
-		// Never trust a client-supplied pending_approval_source marker.
+		// Never trust a client-supplied pending_approval_source marker, or a
+		// client-supplied tag rejection: only an administrator records one.
 		services.ClearPendingApprovalSource(&newNode)
+		services.ClearTagRejection(&newNode)
 
 		if newNode.Metadata.Custom == nil {
 			newNode.Metadata.Custom = map[string]interface{}{}

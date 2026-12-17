@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import logging
 import os
 import signal
 import urllib.parse
@@ -43,6 +44,37 @@ def parse_shutdown_timeout(
     except (TypeError, ValueError):
         log_warn(f"Invalid AGENTFIELD_SHUTDOWN_TIMEOUT={value!r}; using {default:g}s")
         return default
+
+
+class _SilenceRegistrationTraceback(logging.Filter):
+    """Drop uvicorn's traceback for a ``RegistrationError`` raised in the lifespan.
+
+    When the lifespan raises ``RegistrationError`` (tag approval rejected) the
+    SDK has already logged the one clear line explaining the rejection, so the
+    traceback uvicorn prints for the failed startup is noise for a script user.
+    It reaches the ``uvicorn.error`` logger in one of two forms, both dropped
+    here; every other uvicorn record is kept:
+
+    * ``logger.error("Exception in 'lifespan' protocol", exc_info=exc)``;
+    * starlette's ``Router.lifespan`` pre-formats the traceback and sends it as
+      the ``lifespan.startup.failed`` message, which uvicorn logs as a plain
+      string ending in ``RegistrationError: <message>``.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc_info = record.exc_info
+        if exc_info:
+            return not isinstance(exc_info[1], RegistrationError)
+        if record.levelno >= logging.ERROR:
+            msg = record.getMessage()
+            if msg.startswith("Traceback (most recent call last)"):
+                # format_exc() ends with "<module>.<Exception>: <message>".
+                last_line = msg.rstrip().rsplit("\n", 1)[-1]
+                if last_line.startswith(
+                    f"{RegistrationError.__module__}.{RegistrationError.__name__}: "
+                ):
+                    return False
+        return True
 
 
 class AgentServer:
@@ -1139,11 +1171,17 @@ class AgentServer:
             for key, value in config_display.items():
                 log_debug(f"  {key}: {value}")
 
+        uvicorn_error_logger = logging.getLogger("uvicorn.error")
+        registration_filter = _SilenceRegistrationTraceback()
         try:
             # Start FastAPI server with production-ready configuration
             config = uvicorn.Config(self.agent, **uvicorn_config)
             server = uvicorn.Server(config)
             self._uvicorn_server = server
+            # uvicorn.Config(...) applies uvicorn's dictConfig above; add the
+            # filter afterwards so it survives (dictConfig keeps filters, but
+            # being explicit costs nothing and makes the ordering obvious).
+            uvicorn_error_logger.addFilter(registration_filter)
             server.run()
             if startup_error is not None:
                 raise startup_error
@@ -1172,6 +1210,7 @@ class AgentServer:
             log_error(f"Unexpected server error: {e}")
             raise
         finally:
+            uvicorn_error_logger.removeFilter(registration_filter)
             # Phase 5: Graceful shutdown - stop heartbeat
             if self.agent.dev_mode:
                 log_info("Agent shutdown initiated...")

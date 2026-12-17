@@ -194,6 +194,13 @@ type AgentNode struct {
 
 	// Suspension is populated when the node is administratively suspended.
 	Suspension *NodeSuspensionInfo `json:"suspension,omitempty" db:"-"`
+
+	// TagRejectionReason and RejectedTags are populated in detail responses when
+	// an administrator rejected the agent's proposed tags. The values live in
+	// Metadata.Custom (written by TagApprovalService.RejectAgentTags) and are
+	// lifted onto these fields for the wire; they are not columns of their own.
+	TagRejectionReason string   `json:"tag_rejection_reason,omitempty" db:"-"`
+	RejectedTags       []string `json:"rejected_tags,omitempty" db:"-"`
 }
 
 // NodeSuspensionInfo describes an active suspension on a node in detail/list responses.
