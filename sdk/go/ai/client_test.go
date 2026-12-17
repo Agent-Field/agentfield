@@ -595,6 +595,52 @@ func TestStreamComplete(t *testing.T) {
 	}
 }
 
+func TestStreamCompletePreservesCallerOptions(t *testing.T) {
+	var requests []Request
+	transport := &roundTripFunc{fn: func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		var body Request
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		requests = append(requests, body)
+		if req.Header.Get("Accept") == "text/event-stream" {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+			}, nil
+		}
+		return testCompletionResponse(), nil
+	}}
+	client, err := NewClient(&Config{
+		APIKey:  "test-key",
+		BaseURL: "https://api.example.com/v1",
+		Model:   "gpt-4o",
+	}, WithTransport(transport))
+	require.NoError(t, err)
+
+	options := []Option{
+		func(req *Request) error {
+			req.Stream = false
+			return nil
+		},
+		WithModel("gpt-4o-mini"),
+	}
+
+	ctx := context.Background()
+	chunks, errs := client.StreamComplete(ctx, "hello", options[:1]...)
+	_, err = collectStream(chunks, errs)
+	require.NoError(t, err)
+
+	_, err = client.Complete(ctx, "hello", options...)
+	require.NoError(t, err)
+	require.Len(t, requests, 2)
+	assert.True(t, requests[0].Stream)
+	assert.Equal(t, "gpt-4o", requests[0].Model)
+	assert.False(t, requests[1].Stream)
+	assert.Equal(t, "gpt-4o-mini", requests[1].Model)
+}
+
 func TestStreamComplete_ErrorHandling(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
