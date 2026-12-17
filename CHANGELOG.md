@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.19] - 2026-12-17
+
+
+### Other
+
+- DID system and execution receipts on by default in every control-plane entry point; every agent gets a DID (#1312)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (78ffc71)
+
 ## [0.1.148-rc.18] - 2026-12-17
 
 
