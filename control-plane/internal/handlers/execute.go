@@ -164,6 +164,7 @@ type asyncExecutionJob struct {
 }
 
 type asyncWorkerPool struct {
+	workerCount   int
 	queue         chan asyncExecutionJob
 	reservations  chan struct{}
 	workerCtx     context.Context

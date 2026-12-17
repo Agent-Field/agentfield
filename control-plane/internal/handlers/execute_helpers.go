@@ -1052,6 +1052,7 @@ func newAsyncWorkerPool(workerCount, queueCapacity int) *asyncWorkerPool {
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	admissionCapacity := workerCount + queueCapacity
 	pool := &asyncWorkerPool{
+		workerCount:   workerCount,
 		queue:         make(chan asyncExecutionJob, admissionCapacity),
 		reservations:  make(chan struct{}, admissionCapacity),
 		workerCtx:     workerCtx,

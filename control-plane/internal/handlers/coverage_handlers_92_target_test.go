@@ -371,7 +371,6 @@ func TestLookupWorkflowIssuerDID(t *testing.T) {
 
 func TestIsLightweightRequestQueryVariants(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
 		target string
@@ -435,7 +434,6 @@ func TestDiscoveryLoggingIncludesOptionalRequestID(t *testing.T) {
 
 func TestNodeRESTHandlersAdditionalBranches(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("status lease respects pending approval", func(t *testing.T) {
 		store := &nodeRESTStorageStub{
@@ -531,7 +529,6 @@ func TestNodeRESTHandlersAdditionalBranches(t *testing.T) {
 
 func TestCancelExecutionHandlerAdditionalErrorPaths(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("invalid json returns bad request", func(t *testing.T) {
 		router := gin.New()
@@ -595,7 +592,6 @@ func TestCancelExecutionHandlerAdditionalErrorPaths(t *testing.T) {
 
 func TestCleanupWorkflowHandlerAdditionalBranches(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("missing workflow id is rejected", func(t *testing.T) {
 		store := &cleanupStorageStub{}
@@ -632,7 +628,6 @@ func TestCleanupWorkflowHandlerAdditionalBranches(t *testing.T) {
 
 func TestWorkflowExecutionEventHandlerAdditionalBranches(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("invalid payload returns 400", func(t *testing.T) {
 		router := gin.New()
@@ -734,7 +729,6 @@ func TestWorkflowExecutionEventHandlerAdditionalBranches(t *testing.T) {
 
 func TestWorkflowDAGAdditionalBranches(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("dag error and not found", func(t *testing.T) {
 		errStore := &workflowDAGStorageStub{queryErr: errors.New("query failed")}
@@ -848,7 +842,6 @@ func TestCheckLLMEndpointHealthAdditionalBranches(t *testing.T) {
 
 func TestNodeHandlerAdditionalErrorBranches(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	t.Run("list nodes surfaces storage error", func(t *testing.T) {
 		store := &nodeRESTStorageStub{listAgentsErr: errors.New("list failed")}
