@@ -294,6 +294,86 @@ func lockInstanceRegistration(node string) func() {
 	return func() { once.Do(mu.Unlock) }
 }
 
+// intersectTags returns the elements of source whose trimmed, lowercased value
+// appears in allowed, preserving order and deduplicating by normalized value.
+func intersectTags(source, allowed []string) []string {
+	if len(source) == 0 || len(allowed) == 0 {
+		return nil
+	}
+	allowedSet := make(map[string]struct{}, len(allowed))
+	for _, t := range allowed {
+		if norm := strings.ToLower(strings.TrimSpace(t)); norm != "" {
+			allowedSet[norm] = struct{}{}
+		}
+	}
+	seen := make(map[string]struct{}, len(source))
+	var out []string
+	for _, t := range source {
+		norm := strings.ToLower(strings.TrimSpace(t))
+		if norm == "" {
+			continue
+		}
+		if _, ok := allowedSet[norm]; !ok {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, t)
+	}
+	return out
+}
+
+// carryOverApprovedTags retains only previously approved tags that the agent
+// still proposes across its node-level tags, reasoners, skills, and sessions.
+func carryOverApprovedTags(node *types.AgentNode, existingApproved []string) {
+	retained := intersectTags(existingApproved, services.CollectAllProposedTags(node))
+	node.ApprovedTags = retained
+
+	for i := range node.Reasoners {
+		proposed := node.Reasoners[i].ProposedTags
+		if len(proposed) == 0 {
+			proposed = node.Reasoners[i].Tags
+		}
+		node.Reasoners[i].ApprovedTags = intersectTags(proposed, retained)
+	}
+	for i := range node.Skills {
+		proposed := node.Skills[i].ProposedTags
+		if len(proposed) == 0 {
+			proposed = node.Skills[i].Tags
+		}
+		node.Skills[i].ApprovedTags = intersectTags(proposed, retained)
+	}
+	for i := range node.Sessions {
+		proposed := node.Sessions[i].ProposedTags
+		if len(proposed) == 0 {
+			proposed = node.Sessions[i].Tags
+		}
+		node.Sessions[i].ApprovedTags = intersectTags(proposed, retained)
+	}
+	types.SyncAgentSessionsToMetadata(node)
+}
+
+// approvedTagsShrank reports whether any previously approved tag is no longer
+// present in current (case-insensitive, trimmed).
+func approvedTagsShrank(previous, current []string) bool {
+	if len(previous) == 0 {
+		return false
+	}
+	return len(intersectTags(previous, current)) < len(intersectTags(previous, previous))
+}
+
+// isAdminRevoked reports whether an existing agent row reflects an explicit
+// admin revocation (pending_approval with no approved tags and not parked by
+// registration evaluation).
+func isAdminRevoked(existing *types.AgentNode) bool {
+	return existing != nil &&
+		existing.LifecycleStatus == types.AgentStatusPendingApproval &&
+		len(existing.ApprovedTags) == 0 &&
+		!services.IsRegistrationPendingApproval(existing)
+}
+
 // RegisterNodeHandler handles the registration of a new agent node.
 func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *services.UIService, didService *services.DIDService, presenceManager *services.PresenceManager, didWebService *services.DIDWebService, tagApprovalService *services.TagApprovalService, resumeDependencies ...InterruptedRunResumeDependencies) gin.HandlerFunc {
 	var resumeController *executionController
@@ -478,21 +558,26 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		// The health monitor will determine the actual status based on heartbeats
 		newNode.HealthStatus = types.HealthStatusUnknown
 
+		// Never trust a client-supplied pending_approval_source marker.
+		services.ClearPendingApprovalSource(&newNode)
+
 		// Handle lifecycle status for re-registrations vs new registrations.
+		adminRevoked := false
 		if isReRegistration {
 			// Detect admin revocation: pending_approval with nil/empty approved tags
-			// means an admin explicitly revoked this agent's tags. In that case,
-			// force the agent to stay in pending_approval until re-approved.
-			adminRevoked := existingNode.LifecycleStatus == types.AgentStatusPendingApproval &&
-				len(existingNode.ApprovedTags) == 0
+			// (and not parked by registration evaluation) means an admin explicitly
+			// revoked this agent's tags. Force it to stay pending_approval until re-approved.
+			adminRevoked = isAdminRevoked(existingNode)
 
 			if adminRevoked {
 				newNode.LifecycleStatus = types.AgentStatusPendingApproval
+				carryOverApprovedTags(&newNode, nil)
 			} else {
-				// Preserve existing approval state from the database.
+				// Preserve only previously approved tags the agent still proposes now.
 				// The SDK never sends approved_tags (only proposed_tags), so without
 				// this the UPSERT would overwrite approved_tags with an empty array,
-				// forcing re-approval after every CP restart or re-registration.
+				// forcing re-approval after every CP restart or re-registration, while
+				// intersecting ensures dropped tags do not retain authority.
 				//
 				// IMPORTANT: We deliberately do NOT preserve existingNode.LifecycleStatus
 				// here. The lifecycle state machine owns that field — a stale terminal
@@ -503,55 +588,7 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 				// docs-quick-start execution webhook contract test). The fallback
 				// below resets empty/offline to AgentStatusStarting, and the state
 				// machine takes it from there.
-				newNode.ApprovedTags = existingNode.ApprovedTags
-
-				// Carry over per-reasoner and per-skill approved tags.
-				if len(existingNode.ApprovedTags) > 0 {
-					approvedSet := make(map[string]struct{})
-					for _, t := range existingNode.ApprovedTags {
-						approvedSet[strings.ToLower(strings.TrimSpace(t))] = struct{}{}
-					}
-					for i := range newNode.Reasoners {
-						var approved []string
-						proposed := newNode.Reasoners[i].ProposedTags
-						if len(proposed) == 0 {
-							proposed = newNode.Reasoners[i].Tags
-						}
-						for _, t := range proposed {
-							if _, ok := approvedSet[strings.ToLower(strings.TrimSpace(t))]; ok {
-								approved = append(approved, t)
-							}
-						}
-						newNode.Reasoners[i].ApprovedTags = approved
-					}
-					for i := range newNode.Skills {
-						var approved []string
-						proposed := newNode.Skills[i].ProposedTags
-						if len(proposed) == 0 {
-							proposed = newNode.Skills[i].Tags
-						}
-						for _, t := range proposed {
-							if _, ok := approvedSet[strings.ToLower(strings.TrimSpace(t))]; ok {
-								approved = append(approved, t)
-							}
-						}
-						newNode.Skills[i].ApprovedTags = approved
-					}
-					for i := range newNode.Sessions {
-						var approved []string
-						proposed := newNode.Sessions[i].ProposedTags
-						if len(proposed) == 0 {
-							proposed = newNode.Sessions[i].Tags
-						}
-						for _, t := range proposed {
-							if _, ok := approvedSet[strings.ToLower(strings.TrimSpace(t))]; ok {
-								approved = append(approved, t)
-							}
-						}
-						newNode.Sessions[i].ApprovedTags = approved
-					}
-					types.SyncAgentSessionsToMetadata(&newNode)
-				}
+				carryOverApprovedTags(&newNode, existingNode.ApprovedTags)
 
 				// If lifecycle was offline or empty, reset to starting so the
 				// agent can go through normal startup.
@@ -560,6 +597,9 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 				}
 			}
 		} else {
+			// Never trust client-supplied approved_tags on a fresh registration
+			// (including a new version string for an existing agent ID).
+			carryOverApprovedTags(&newNode, nil)
 			// For new registrations, use provided status or default to starting
 			if newNode.LifecycleStatus == "" {
 				newNode.LifecycleStatus = types.AgentStatusStarting
@@ -582,7 +622,14 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 		// approved_tags unset and no way to approve them later.
 		var tagApprovalResult *services.TagApprovalResult
 		if tagApprovalService != nil {
-			result := tagApprovalService.ProcessRegistrationTags(&newNode)
+			var result services.TagApprovalResult
+			if adminRevoked {
+				allProposed := services.CollectAllProposedTags(&newNode)
+				newNode.ProposedTags = allProposed
+				result = tagApprovalService.EvaluateTags(allProposed)
+			} else {
+				result = tagApprovalService.ProcessRegistrationTags(&newNode)
+			}
 			tagApprovalResult = &result
 			if len(result.Forbidden) > 0 {
 				c.JSON(http.StatusForbidden, gin.H{
@@ -591,6 +638,9 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 					"forbidden_tags": result.Forbidden,
 				})
 				return
+			}
+			if !adminRevoked && newNode.LifecycleStatus == types.AgentStatusPendingApproval {
+				services.MarkRegistrationPendingApproval(&newNode)
 			}
 			if !result.AllAutoApproved {
 				logger.Logger.Info().
@@ -637,6 +687,30 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			// from claiming work created after the replacement registered; the
 			// stale-execution sweep remains the backstop for missed old work.
 			reapCreatedBefore = time.Now().UTC()
+		}
+
+		// When re-registration shrinks approved tags, revoke any active Tag VC
+		// BEFORE persisting the narrowed row so dropped tags fail closed even if
+		// DID registration fails or a storage error aborts the write (returning
+		// 500 keeps the previous row intact so retries still observe the shrink).
+		shrank := isReRegistration && !adminRevoked && approvedTagsShrank(existingNode.ApprovedTags, newNode.ApprovedTags)
+		var prevTagVCProvenance *services.TagVCProvenance
+		if shrank {
+			if tagApprovalService != nil && len(newNode.ApprovedTags) > 0 {
+				prevTagVCProvenance = tagApprovalService.CaptureActiveTagVCProvenance(ctx, newNode.ID)
+			}
+			if err := storageProvider.RevokeAgentTagVC(ctx, newNode.ID); err != nil {
+				if errors.Is(err, storage.ErrNoActiveAgentTagVC) {
+					logger.Logger.Debug().Err(err).Str("agent_id", newNode.ID).Msg("No active agent tag VC to revoke before persisting shrunk approvals")
+				} else {
+					logger.Logger.Warn().Err(err).Str("agent_id", newNode.ID).Msg("Failed to revoke stale agent tag VC before persisting shrunk approvals")
+					c.JSON(http.StatusInternalServerError, gin.H{
+						"error":   "Failed to revoke stale tag credential",
+						"details": err.Error(),
+					})
+					return
+				}
+			}
 		}
 
 		// Store the new node
@@ -768,11 +842,19 @@ func RegisterNodeHandler(storageProvider storage.StorageProvider, uiService *ser
 			}
 		}
 
-		// Issue Tag VC for auto-approved agents now that agent + DID are stored.
+		// Issue or reconcile Tag VC now that agent + DID are stored.
 		// This must happen AFTER RegisterAgent + DID registration so that
 		// issueTagVC can look up the agent's DID from storage.
-		if tagApprovalResult != nil && tagApprovalResult.AllAutoApproved && len(tagApprovalResult.AutoApproved) > 0 && tagApprovalService != nil {
-			tagApprovalService.IssueAutoApprovedTagsVC(ctx, newNode.ID, tagApprovalResult.AutoApproved)
+		if !adminRevoked && tagApprovalService != nil {
+			if isReRegistration {
+				defaultApprovedBy := "system:reregistration"
+				if tagApprovalResult != nil && tagApprovalResult.AllAutoApproved {
+					defaultApprovedBy = "system:auto-approved"
+				}
+				tagApprovalService.ReconcileAgentTagVC(ctx, newNode.ID, newNode.ApprovedTags, defaultApprovedBy, prevTagVCProvenance)
+			} else if tagApprovalResult != nil && tagApprovalResult.AllAutoApproved && len(newNode.ApprovedTags) > 0 {
+				tagApprovalService.IssueAutoApprovedTagsVC(ctx, newNode.ID, newNode.ApprovedTags)
+			}
 		}
 
 		// If the agent was previously pending_approval and re-registration auto-approved it,
@@ -1028,12 +1110,11 @@ func RegisterServerlessAgentHandler(storageProvider storage.StorageProvider, uiS
 
 		// Check if node already exists
 		existingNode, err := storageProvider.GetAgent(ctx, newNode.ID)
+		serverlessTagsShrank := false
 		if err == nil && existingNode != nil {
 			logger.Logger.Warn().Msgf("⚠️ Serverless agent %s already registered, updating...", newNode.ID)
 
-			adminRevoked := existingNode.LifecycleStatus == types.AgentStatusPendingApproval &&
-				len(existingNode.ApprovedTags) == 0
-			if adminRevoked {
+			if existingNode.LifecycleStatus == types.AgentStatusPendingApproval {
 				logger.Logger.Warn().Msgf("⏸️ Rejecting serverless re-registration for node %s: agent is pending_approval (admin action required)", newNode.ID)
 				c.JSON(http.StatusServiceUnavailable, gin.H{
 					"error":   "agent_pending_approval",
@@ -1042,8 +1123,8 @@ func RegisterServerlessAgentHandler(storageProvider storage.StorageProvider, uiS
 				return
 			}
 
-			// Preserve existing approval state so re-registration does not clear
-			// approved tags during the UPSERT.
+			// Preserve only previously approved tags the serverless agent still
+			// declares on re-registration.
 			//
 			// IMPORTANT: We deliberately do NOT preserve existingNode.LifecycleStatus
 			// here. The serverless node is constructed above with
@@ -1051,32 +1132,8 @@ func RegisterServerlessAgentHandler(storageProvider storage.StorageProvider, uiS
 			// serverless agent that just completed discovery. Overwriting with a
 			// stale terminal status from a previous row would break downstream
 			// status inference (webhook event type, health monitoring, etc.).
-			newNode.ApprovedTags = existingNode.ApprovedTags
-
-			if len(existingNode.ApprovedTags) > 0 {
-				approvedSet := make(map[string]struct{})
-				for _, t := range existingNode.ApprovedTags {
-					approvedSet[strings.ToLower(strings.TrimSpace(t))] = struct{}{}
-				}
-				for i := range newNode.Reasoners {
-					var approved []string
-					for _, t := range newNode.Reasoners[i].Tags {
-						if _, ok := approvedSet[strings.ToLower(strings.TrimSpace(t))]; ok {
-							approved = append(approved, t)
-						}
-					}
-					newNode.Reasoners[i].ApprovedTags = approved
-				}
-				for i := range newNode.Skills {
-					var approved []string
-					for _, t := range newNode.Skills[i].Tags {
-						if _, ok := approvedSet[strings.ToLower(strings.TrimSpace(t))]; ok {
-							approved = append(approved, t)
-						}
-					}
-					newNode.Skills[i].ApprovedTags = approved
-				}
-			}
+			carryOverApprovedTags(&newNode, existingNode.ApprovedTags)
+			serverlessTagsShrank = approvedTagsShrank(existingNode.ApprovedTags, newNode.ApprovedTags)
 		}
 
 		// Register with DID service BEFORE persisting the node row, so a DID
@@ -1116,6 +1173,23 @@ func RegisterServerlessAgentHandler(storageProvider storage.StorageProvider, uiS
 
 			agentDID = didResponse.IdentityPackage.AgentDID.DID
 			logger.Logger.Info().Msgf("✅ Serverless agent %s registered with DID: %s", newNode.ID, agentDID)
+		}
+
+		// Fail closed: revoke any stale Tag VC BEFORE persisting shrunk serverless
+		// approvals so a real storage error aborts before the row is updated.
+		if serverlessTagsShrank {
+			if err := storageProvider.RevokeAgentTagVC(ctx, newNode.ID); err != nil {
+				if errors.Is(err, storage.ErrNoActiveAgentTagVC) {
+					logger.Logger.Debug().Err(err).Str("agent_id", newNode.ID).Msg("No active agent tag VC to revoke after serverless approved tags shrank")
+				} else {
+					logger.Logger.Warn().Err(err).Str("agent_id", newNode.ID).Msg("Failed to revoke stale agent tag VC before persisting shrunk serverless approvals")
+					c.JSON(http.StatusInternalServerError, gin.H{
+						"error":   "Failed to revoke stale tag credential",
+						"details": err.Error(),
+					})
+					return
+				}
+			}
 		}
 
 		// Register the node
