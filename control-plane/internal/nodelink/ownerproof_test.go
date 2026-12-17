@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -126,6 +127,10 @@ func TestOwnerProofSecretContractA11(t *testing.T) {
 	// A regular file cannot contain a signing key even when run by root.
 	impossibleDir := filepath.Join(dir, "run_owner_proof.key")
 	logs := captureOwnerWarnings(t)
+	// The fallback key is process-wide; give this test a fresh one so the warning is checked on every run.
+	saved := processProofSecret
+	processProofSecret = sync.OnceValue(newProcessProofSecret)
+	t.Cleanup(func() { processProofSecret = saved })
 	key, source, err = LoadProofSecret("", impossibleDir)
 	require.NoError(t, err)
 	require.Equal(t, "process", source)

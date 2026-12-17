@@ -18,7 +18,12 @@ import (
 	_ "github.com/Agent-Field/agentfield/control-plane/internal/sources/all"
 )
 
+// sourceManagerTestLoop is registered once in the global source registry
+// (sources.Register panics on duplicate names, and the registry is shared by
+// every test run in the process). Each run arms it with its own "ran"
+// channel via arm(), so -count=N gets a fresh signal per iteration.
 type sourceManagerTestLoop struct {
+	mu  sync.Mutex
 	ran chan struct{}
 }
 
@@ -32,12 +37,29 @@ func (s *sourceManagerTestLoop) Run(ctx context.Context, cfg json.RawMessage, se
 		Type:           "tick",
 		IdempotencyKey: "loop-once",
 	})
-	close(s.ran)
+	s.mu.Lock()
+	ran := s.ran
+	s.mu.Unlock()
+	if ran != nil {
+		close(ran)
+	}
 	<-ctx.Done()
 	return ctx.Err()
 }
 
-var registerSourceManagerTestLoop sync.Once
+// arm installs a fresh "ran" channel for one test iteration and returns it.
+func (s *sourceManagerTestLoop) arm() chan struct{} {
+	ch := make(chan struct{})
+	s.mu.Lock()
+	s.ran = ch
+	s.mu.Unlock()
+	return ch
+}
+
+var (
+	sourceManagerLoop             = &sourceManagerTestLoop{}
+	registerSourceManagerTestLoop sync.Once
+)
 
 func setupSourceManagerStorage(t *testing.T) (*storage.LocalStorage, context.Context) {
 	t.Helper()
@@ -62,8 +84,8 @@ func setupSourceManagerStorage(t *testing.T) (*storage.LocalStorage, context.Con
 }
 
 func TestSourceManagerLifecycleAndEmitCoverage(t *testing.T) {
-	loop := &sourceManagerTestLoop{ran: make(chan struct{})}
-	registerSourceManagerTestLoop.Do(func() { sources.Register(loop) })
+	registerSourceManagerTestLoop.Do(func() { sources.Register(sourceManagerLoop) })
+	ran := sourceManagerLoop.arm()
 
 	store, ctx := setupSourceManagerStorage(t)
 	dispatcher := NewTriggerDispatcher(store, nil)
@@ -76,7 +98,7 @@ func TestSourceManagerLifecycleAndEmitCoverage(t *testing.T) {
 
 	loopTrigger := &types.Trigger{
 		ID:             "loop-trigger",
-		SourceName:     loop.Name(),
+		SourceName:     sourceManagerLoop.Name(),
 		Config:         json.RawMessage(`{}`),
 		TargetNodeID:   "missing-node",
 		TargetReasoner: "handle",
@@ -89,7 +111,7 @@ func TestSourceManagerLifecycleAndEmitCoverage(t *testing.T) {
 	require.NoError(t, manager.LoadAll(ctx))
 
 	select {
-	case <-loop.ran:
+	case <-ran:
 	case <-time.After(2 * time.Second):
 		t.Fatal("loop source did not run")
 	}
@@ -103,18 +125,18 @@ func TestSourceManagerLifecycleAndEmitCoverage(t *testing.T) {
 	require.JSONEq(t, `{}`, string(events[0].RawPayload))
 	require.Equal(t, types.InboundEventStatusFailed, events[0].Status)
 
-	manager.handleEmit(ctx, loopTrigger.ID, loop.Name(), sources.Event{Type: "tick", IdempotencyKey: "loop-once"})
+	manager.handleEmit(ctx, loopTrigger.ID, sourceManagerLoop.Name(), sources.Event{Type: "tick", IdempotencyKey: "loop-once"})
 	events, err = store.ListInboundEvents(ctx, loopTrigger.ID, 10)
 	require.NoError(t, err)
 	require.Len(t, events, 1, "duplicate idempotency key should not insert a second event")
 
 	require.NoError(t, store.SetTriggerOverride(ctx, loopTrigger.ID, false, false))
-	manager.handleEmit(ctx, loopTrigger.ID, loop.Name(), sources.Event{Type: "tick", IdempotencyKey: "disabled"})
+	manager.handleEmit(ctx, loopTrigger.ID, sourceManagerLoop.Name(), sources.Event{Type: "tick", IdempotencyKey: "disabled"})
 	events, err = store.ListInboundEvents(ctx, loopTrigger.ID, 10)
 	require.NoError(t, err)
 	require.Len(t, events, 1, "disabled trigger should not insert events")
 
-	manager.handleEmit(ctx, "missing-trigger", loop.Name(), sources.Event{Type: "tick"})
+	manager.handleEmit(ctx, "missing-trigger", sourceManagerLoop.Name(), sources.Event{Type: "tick"})
 }
 
 func TestSourceManagerLoadAllListError(t *testing.T) {

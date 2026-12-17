@@ -5,8 +5,12 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 
 from agentfield.agent import Agent
+from agentfield.agent_serverless import _AgentServerlessMixin
+from agentfield.logger import AgentFieldLogger
 
 
 # ---------------------------------------------------------------------------
@@ -314,3 +318,66 @@ class TestServerlessRealRegistration:
         })
 
         assert result["statusCode"] == 404
+
+
+# ---------------------------------------------------------------------------
+# auto_register on an execution event (dead auto-register block regression)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingHandler:
+    """Stand-in for ``AgentFieldHandler`` that records every attribute lookup.
+
+    The real handler has no ``_register_agent`` method, so like the real object
+    this raises ``AttributeError`` for it -- but it also leaves a record of the
+    lookup behind, so a swallowed call cannot go unnoticed.
+    """
+
+    def __init__(self) -> None:
+        self.accessed: list[str] = []
+
+    def __getattr__(self, name: str):
+        self.accessed.append(name)
+        raise AttributeError(name)
+
+
+class TestHandleServerlessAutoRegister:
+    """``auto_register=True`` must not register anything on an execution event.
+
+    Serverless agents are registered by the control plane through the
+    ``/discover`` request; the execution path has no way to register itself.
+    """
+
+    @pytest.mark.parametrize(
+        "impl",
+        [
+            pytest.param(Agent.handle_serverless, id="agent"),
+            pytest.param(_AgentServerlessMixin.handle_serverless, id="mixin"),
+        ],
+    )
+    def test_auto_register_execution_never_touches_handler_or_warns(self, impl):
+        agent = _make_agent()
+
+        @agent.reasoner("ping")
+        def ping() -> dict:
+            return {"pong": True}
+
+        handler = _RecordingHandler()
+        agent.agentfield_handler = handler
+        agent.auto_register = True
+
+        # Preconditions: the removed auto-register block would have run.
+        assert agent.dev_mode is True
+        assert agent.auto_register is True
+        assert agent.agentfield_connected is False
+
+        # Every SDK warning funnels through AgentFieldLogger.warn, whichever name a
+        # module imported it under.
+        with patch.object(AgentFieldLogger, "warn", autospec=True) as warn:
+            result = impl(agent, {"reasoner": "ping", "input": {}})
+
+        assert result["statusCode"] == 200
+        assert result["body"] == {"pong": True}
+        assert handler.accessed == []
+        warn.assert_not_called()
+        assert agent.agentfield_connected is True

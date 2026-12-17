@@ -159,12 +159,15 @@ func (s *ProofSigner) Verify(token, owner, scope, run string) error {
 	return nil
 }
 
-var processProofSecret = sync.OnceValue(func() []byte {
+// newProcessProofSecret makes the process-wide fallback key and says once that it will not survive a restart.
+func newProcessProofSecret() []byte {
 	logger.Logger.Warn().Msg("run owner proofs will not survive a restart because the signing key could not be persisted")
 	key := make([]byte, proofKeySize)
 	rand.Read(key)
 	return key
-})
+}
+
+var processProofSecret = sync.OnceValue(newProcessProofSecret)
 
 // LoadProofSecret uses the configured key verbatim, or keeps a generated key
 // in the data directory so existing proofs can survive a restart.
