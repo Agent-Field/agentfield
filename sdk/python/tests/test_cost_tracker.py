@@ -66,3 +66,12 @@ class TestCostTracker:
             reasoner_name="evaluate_claim",
         )
         assert entry.reasoner_name == "evaluate_claim"
+
+    def test_missing_total_tokens_falls_back_to_prompt_plus_completion(self):
+        tracker = CostTracker()
+        tracker.record(model="gpt-4", prompt_tokens=10, completion_tokens=5)
+        assert tracker.serialize()["total_tokens"] == 15
+        assert tracker.total_tokens == 15
+        summary = tracker.summary()
+        assert summary["total_tokens"] == 15
+        assert summary["by_model"]["gpt-4"]["tokens"] == 15
