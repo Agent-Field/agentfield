@@ -616,6 +616,9 @@ func (ls *LocalStorage) createSchema(ctx context.Context) error {
 		if err := ls.ensureExecutionVCUniqueIndex(ctx); err != nil {
 			return err
 		}
+		if err := ls.ensureInboundEventIdempotencyIndex(ctx); err != nil {
+			return err
+		}
 		ls.ensureRunActivityIndex(ctx)
 		ls.ensureReceiptSweepIndex(ctx)
 		if err := ls.runPostgresMigrations(ctx); err != nil {
@@ -667,6 +670,9 @@ func (ls *LocalStorage) createSchema(ctx context.Context) error {
 		return err
 	}
 	if err := ls.ensureExecutionVCUniqueIndex(ctx); err != nil {
+		return err
+	}
+	if err := ls.ensureInboundEventIdempotencyIndex(ctx); err != nil {
 		return err
 	}
 	ls.ensureRunActivityIndex(ctx)
