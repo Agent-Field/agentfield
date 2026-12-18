@@ -267,3 +267,45 @@ observability:
 		require.Equal(t, 1, cfg.Observability.Webhook.GetAutoRedriveMaxRetries())
 	})
 }
+
+// A negative interval that arrives through YAML (where no env parser runs and
+// so envErr stays nil) must be rejected by Validate itself, naming the field.
+func TestObservabilityWebhookConfig_NegativeIntervalRejectedViaYAML(t *testing.T) {
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "negative_interval.yaml")
+	require.NoError(t, os.WriteFile(yamlPath, []byte(`
+observability:
+  webhook:
+    url: "https://yaml.example.test/hook"
+    auto_redrive_interval: "-30s"
+`), 0o600))
+	t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_URL", "")
+	t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET", "")
+	t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS", "")
+	t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED", "")
+	t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE", "")
+	t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_INTERVAL", "")
+	t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_MAX_RETRIES", "")
+
+	_, err := LoadConfig(yamlPath)
+	require.Error(t, err, "negative auto_redrive_interval must be refused")
+	require.Contains(t, err.Error(), "auto_redrive_interval must be positive")
+	require.Contains(t, err.Error(), "-30s")
+
+	// Validate is the gate: a struct carrying a negative interval and no env
+	// error must surface the field error, not nil.
+	direct := ObservabilityWebhookConfig{AutoRedriveInterval: -time.Second}
+	err = direct.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "observability.webhook.auto_redrive_interval must be positive")
+	require.Contains(t, err.Error(), "-1s")
+
+	// Zero is allowed (it means "use the default") ...
+	require.NoError(t, ObservabilityWebhookConfig{}.Validate())
+	require.NoError(t, ObservabilityWebhookConfig{AutoRedriveInterval: time.Second}.Validate())
+	// ... and the max-retries check still runs after a valid interval.
+	zero := 0
+	err = ObservabilityWebhookConfig{AutoRedriveInterval: time.Second, AutoRedriveMaxRetries: &zero}.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "auto_redrive_max_retries must be >= 1")
+}

@@ -2,13 +2,18 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
+	sqlite3 "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -727,4 +732,336 @@ func TestDeadLetterQueue_KindFiltering(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "dispatch error", inboundErrMsg)
 	require.Equal(t, 0, inboundRetries)
+}
+
+// --- Error-branch coverage: every branch below must surface the failure to the
+// caller as a wrapped error, and leave the queue unchanged. ---
+
+// closedObservabilityStorage returns a storage whose SQL handle has been closed.
+// Close keeps ls.db non-nil, so requireSQLDB still returns it and every query
+// fails with "sql: database is closed" instead of panicking.
+func closedObservabilityStorage(t *testing.T) (*LocalStorage, context.Context) {
+	t.Helper()
+	ls, ctx := setupObservabilityTestStorage(t)
+	require.NoError(t, ls.Close(ctx))
+	return ls, ctx
+}
+
+func deadLetterTestEvents(n int) []types.ObservabilityEvent {
+	events := make([]types.ObservabilityEvent, n)
+	for i := range events {
+		events[i] = types.ObservabilityEvent{
+			EventID:     fmt.Sprintf("ev-err-%02d", i),
+			EventType:   "execution_failed",
+			EventSource: "execution",
+			Timestamp:   time.Now().UTC().Format(time.RFC3339Nano),
+			Data:        map[string]interface{}{"seq": i},
+		}
+	}
+	return events
+}
+
+func TestDeadLetterQueue_AddBatch_BeginTxFailsOnClosedDB(t *testing.T) {
+	ls, ctx := closedObservabilityStorage(t)
+
+	err := ls.AddBatchToDeadLetterQueue(ctx, deadLetterTestEvents(2), "down", 0)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "begin dead letter batch tx")
+	// The wrapped driver error must be visible to the caller.
+	var closeErr error
+	closeErr = err
+	require.Contains(t, closeErr.Error(), "database is closed")
+}
+
+func TestDeadLetterQueue_AddBatch_MarshalErrorRollsBackWholeBatch(t *testing.T) {
+	ls, ctx := setupObservabilityTestStorage(t)
+
+	// A channel cannot be JSON-marshalled; place it after a valid event so the
+	// first insert has already happened inside the transaction and rollback is
+	// what keeps it out of the queue.
+	batch := deadLetterTestEvents(1)
+	batch = append(batch, types.ObservabilityEvent{
+		EventID:     "ev-unmarshalable",
+		EventType:   "execution_failed",
+		EventSource: "execution",
+		Timestamp:   time.Now().UTC().Format(time.RFC3339),
+		Data:        map[string]interface{}{"bad": make(chan int)},
+	})
+
+	err := ls.AddBatchToDeadLetterQueue(ctx, batch, "down", 0)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "marshal event payload")
+	require.Contains(t, err.Error(), "unsupported type")
+
+	count, err := ls.GetDeadLetterQueueCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), count, "no event from a failed batch may be persisted")
+}
+
+func TestDeadLetterQueue_AddBatch_InvalidTimestampFallsBackToNow(t *testing.T) {
+	ls, ctx := setupObservabilityTestStorage(t)
+
+	before := time.Now().UTC().Add(-time.Second)
+	batch := deadLetterTestEvents(1)
+	batch[0].Timestamp = "not-a-timestamp"
+
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, batch, "down", 0))
+
+	entries, err := ls.GetDeadLetterQueue(ctx, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.False(t, entries[0].EventTimestamp.Before(before), "unparseable timestamp must fall back to now, got %v", entries[0].EventTimestamp)
+	require.True(t, entries[0].EventTimestamp.Before(before.Add(10*time.Second)))
+}
+
+// interceptingObservabilityStorage returns an observability store whose SQL
+// handle is wrapped by the query hook from relay_table_race_test, so individual
+// statements can be failed deterministically while the rest keep working.
+func interceptingObservabilityStorage(t *testing.T) (*LocalStorage, *interceptingConnector, context.Context) {
+	t.Helper()
+	ctx := context.Background()
+	dsn := fmt.Sprintf("%s?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=60000&_txlock=immediate",
+		filepath.Join(t.TempDir(), "intercepted-observability.db"))
+	conn := &interceptingConnector{dsn: dsn}
+	rawDB := sql.OpenDB(conn)
+	rawDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = rawDB.Close() })
+	hooked := &LocalStorage{db: newSQLDatabase(rawDB, "local"), mode: "local"}
+	// Mirror the DLQ table (migrations 017 + 029) into the hooked file.
+	_, err := hooked.requireSQLDB().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS observability_dead_letter_queue (
+		id INTEGER PRIMARY KEY,
+		event_id TEXT NOT NULL DEFAULT '',
+		event_type TEXT NOT NULL,
+		event_source TEXT NOT NULL,
+		event_timestamp TEXT NOT NULL,
+		payload TEXT NOT NULL,
+		error_message TEXT NOT NULL,
+		retry_count INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		kind TEXT NOT NULL DEFAULT 'observability'
+	)`)
+	require.NoError(t, err)
+	return hooked, conn, ctx
+}
+
+func TestDeadLetterQueue_AddBatch_InsertFailsAndRollsBack(t *testing.T) {
+	ls, conn, ctx := interceptingObservabilityStorage(t)
+
+	// Fail the per-row INSERT after BeginTx has already succeeded, so the
+	// "insert to dead letter queue" branch is the one that fires.
+	conn.setHook(func(_ driver.Conn, query string) error {
+		if strings.Contains(query, "INSERT INTO observability_dead_letter_queue") {
+			return errors.New("disk I/O error")
+		}
+		return nil
+	})
+	defer conn.setHook(nil)
+
+	err := ls.AddBatchToDeadLetterQueue(ctx, deadLetterTestEvents(2), "down", 0)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "insert to dead letter queue")
+	require.Contains(t, err.Error(), "disk I/O error")
+
+	conn.setHook(nil)
+	count, err := ls.GetDeadLetterQueueCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), count, "a failed insert must roll back the whole batch")
+}
+
+func TestDeadLetterQueue_AddBatch_CommitFailsWhenContextCancelledAfterInsert(t *testing.T) {
+	ls, conn, ctx := interceptingObservabilityStorage(t)
+
+	// Cancelling the context once the last INSERT has been prepared makes Commit
+	// the failing call. database/sql reports either context.Canceled (ctx seen
+	// done before the commit) or sql.ErrTxDone (tx already finished by the
+	// cancelled row); the caller must see one of those sentinels wrapped behind
+	// the "commit dead letter batch tx" prefix.
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	const rows = 3
+	seen := 0
+	conn.setHook(func(_ driver.Conn, query string) error {
+		if strings.Contains(query, "INSERT INTO observability_dead_letter_queue") {
+			seen++
+			if seen == rows {
+				// Last row prepared: the insert itself still succeeds, and the
+				// cancellation is first observed by Commit.
+				cancel()
+			}
+		}
+		return nil
+	})
+
+	err := ls.AddBatchToDeadLetterQueue(cancelled, deadLetterTestEvents(rows), "down", 0)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "commit dead letter batch tx")
+	require.True(t, errors.Is(err, context.Canceled) || errors.Is(err, sql.ErrTxDone),
+		"caller must be able to unwrap to context.Canceled or sql.ErrTxDone, got %v", err)
+
+	conn.setHook(nil)
+	count, err := ls.GetDeadLetterQueueCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), count, "rows from an uncommitted batch must not be visible")
+}
+
+func TestDeadLetterQueue_Counts_FailOnClosedDB(t *testing.T) {
+	ls, ctx := closedObservabilityStorage(t)
+
+	_, err := ls.GetDeadLetterQueueEligibleCount(ctx, 3)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "count eligible dead letter queue")
+
+	_, err = ls.GetDeadLetterQueueParkedCount(ctx, 3)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "count parked dead letter queue")
+}
+
+func TestDeadLetterQueue_EligibleDefaultPaginationClampsArguments(t *testing.T) {
+	ls, ctx := setupObservabilityTestStorage(t)
+
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, deadLetterTestEvents(3), "down", 0))
+	parked := deadLetterTestEvents(2)
+	for i := range parked {
+		parked[i].EventID = fmt.Sprintf("ev-parked-%02d", i)
+	}
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, parked, "down", 5))
+
+	// limit <= 0 becomes 100 and offset < 0 becomes 0, so every eligible row is
+	// returned in insertion order and no row is skipped; the parked rows stay
+	// excluded because the retry filter still applies.
+	eligible, err := ls.GetDeadLetterQueueEligible(ctx, 3, 0, -7)
+	require.NoError(t, err)
+	require.Len(t, eligible, 3)
+	for i := 0; i < 3; i++ {
+		require.Equal(t, fmt.Sprintf("ev-err-%02d", i), eligible[i].EventID)
+	}
+}
+
+func TestDeadLetterQueue_Eligible_QueryFailsOnClosedDB(t *testing.T) {
+	ls, ctx := closedObservabilityStorage(t)
+
+	_, err := ls.GetDeadLetterQueueEligible(ctx, 10, 10, 0)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "query eligible dead letter queue")
+}
+
+func TestDeadLetterQueue_RecordFailure_FailsOnClosedDB(t *testing.T) {
+	ls, ctx := closedObservabilityStorage(t)
+
+	err := ls.RecordDeadLetterFailure(ctx, 1, "boom")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "update dead letter queue failure")
+}
+
+func TestDeadLetterQueue_AddBatch_EmptyBatchIsNoop(t *testing.T) {
+	ls, ctx := closedObservabilityStorage(t)
+	// Even with a closed DB an empty batch must succeed without touching storage.
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, nil, "down", 0))
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, []types.ObservabilityEvent{}, "down", 0))
+}
+
+// A row whose retry_count column holds a non-integer must fail the scan of that
+// entry and surface the "scan eligible dead letter queue entry" error rather
+// than being silently skipped or returned half-populated.
+func TestDeadLetterQueue_Eligible_ScanErrorOnCorruptRow(t *testing.T) {
+	ls, ctx := setupObservabilityTestStorage(t)
+	db := ls.requireSQLDB()
+
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, deadLetterTestEvents(1), "down", 0))
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO observability_dead_letter_queue
+		(kind, event_id, event_type, event_source, event_timestamp, payload, error_message, retry_count, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"observability", "ev-corrupt", "execution_failed", "execution",
+		time.Now().UTC(), `{"corrupt":true}`, "bad row", 1.5, time.Now().UTC())
+	require.NoError(t, err)
+
+	// 1.5 < 10 passes the eligibility filter, but a REAL does not scan into int.
+	entries, err := ls.GetDeadLetterQueueEligible(ctx, 10, 100, 0)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "scan eligible dead letter queue entry")
+	require.Nil(t, entries, "a scan failure must not return a partial page")
+}
+
+// failingRows wraps the real driver rows and makes the second Next call fail,
+// so the production loop observes rows.Err() after a successful first row.
+type failingRows struct {
+	driver.Rows
+	failed bool
+}
+
+func (r *failingRows) Next(dest []driver.Value) error {
+	err := r.Rows.Next(dest)
+	if errors.Is(err, io.EOF) {
+		return err // a real end of the result set is not a failure
+	}
+	if err != nil {
+		return err
+	}
+	if r.failed {
+		return errors.New("sqlite: step interrupted") // second real row: fail
+	}
+	r.failed = true
+	return nil
+}
+
+func (r *failingRows) Close() error { return r.Rows.Close() }
+
+// failingRowsConn wraps a connection so every query's rows fail on the second Next.
+type failingRowsConn struct {
+	driver.Conn
+}
+
+func (c *failingRowsConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	rows, err := c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+	if err != nil {
+		return nil, err
+	}
+	return &failingRows{Rows: rows}, nil
+}
+
+type failingRowsConnector struct {
+	dsn string
+}
+
+func (c *failingRowsConnector) Driver() driver.Driver { return &sqlite3.SQLiteDriver{} }
+
+func (c *failingRowsConnector) Connect(context.Context) (driver.Conn, error) {
+	raw, err := (&sqlite3.SQLiteDriver{}).Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &failingRowsConn{Conn: raw}, nil
+}
+
+// When the driver fails part-way through iterating a page, the loop stops and
+// rows.Err() surfaces "iterate eligible dead letter queue" instead of returning
+// a silently truncated page.
+func TestDeadLetterQueue_Eligible_IterationErrorMidPage(t *testing.T) {
+	ls, ctx := setupObservabilityTestStorage(t)
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, deadLetterTestEvents(3), "down", 0))
+
+	// Point a second LocalStorage at the same SQLite file through a connector
+	// whose rows fail on the second Next.
+	dbPath := ls.config.DatabasePath
+	require.NotEmpty(t, dbPath)
+	failing := &LocalStorage{
+		db:   newSQLDatabase(sql.OpenDB(&failingRowsConnector{dsn: dbPath}), "local"),
+		mode: "local",
+	}
+	t.Cleanup(func() { _ = failing.db.Close() })
+
+	entries, err := failing.GetDeadLetterQueueEligible(ctx, 10, 100, 0)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "iterate eligible dead letter queue")
+	require.Contains(t, err.Error(), "step interrupted")
+	require.Nil(t, entries, "an interrupted iteration must not return a partial page")
+
+	// The same wrapper must leave single-row pages untouched: with one row the
+	// failing Next is the one that ends the loop normally.
+	require.NoError(t, ls.ClearDeadLetterQueue(ctx))
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, deadLetterTestEvents(1), "down", 0))
+	entries, err = failing.GetDeadLetterQueueEligible(ctx, 10, 100, 0)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
 }
