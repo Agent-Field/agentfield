@@ -502,17 +502,19 @@ type TriggerModel struct {
 
 func (TriggerModel) TableName() string { return "triggers" }
 
-// InboundEventModel persists one delivery from a Source. The unique index on
-// (source_name, idempotency_key) is enforced at the SQL level via the
-// migration; here we let GORM auto-create the indexes used for browsing.
+// InboundEventModel persists one delivery from a Source. The partial unique
+// index idx_inbound_events_idempotency on (source_name, idempotency_key) WHERE
+// idempotency_key <> '' is managed outside GORM AutoMigrate via
+// ensureInboundEventIdempotencyIndex (and 029_create_triggers.sql) so GORM
+// does not create a colliding non-unique index with the same name.
 type InboundEventModel struct {
 	ID                string     `gorm:"column:id;primaryKey"`
 	TriggerID         string     `gorm:"column:trigger_id;not null;index"`
-	SourceName        string     `gorm:"column:source_name;not null;index:idx_inbound_events_idempotency,priority:1"`
+	SourceName        string     `gorm:"column:source_name;not null"`
 	EventType         string     `gorm:"column:event_type;not null;default:''"`
 	RawPayload        string     `gorm:"column:raw_payload;not null;default:''"`
 	NormalizedPayload string     `gorm:"column:normalized_payload;not null;default:''"`
-	IdempotencyKey    string     `gorm:"column:idempotency_key;not null;default:'';index:idx_inbound_events_idempotency,priority:2"`
+	IdempotencyKey    string     `gorm:"column:idempotency_key;not null;default:''"`
 	VCID              string     `gorm:"column:vc_id;not null;default:''"`
 	Status            string     `gorm:"column:status;not null;default:'received'"`
 	ErrorMessage      string     `gorm:"column:error_message;not null;default:''"`
