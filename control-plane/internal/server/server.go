@@ -513,6 +513,8 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 		return nil, fmt.Errorf("invalid observability webhook configuration: %w", err)
 	}
 
+	autoRedrive := cfg.Observability.Webhook.IsAutoRedriveEnabled()
+
 	// Initialize observability forwarder for external webhook integration
 	observabilityForwarder := services.NewObservabilityForwarder(storageProvider, services.ObservabilityForwarderConfig{
 		BatchSize:             10,
@@ -524,6 +526,9 @@ func NewAgentFieldServer(cfg *config.Config) (*AgentFieldServer, error) {
 		WorkerCount:           2,
 		QueueSize:             1000,
 		ConfigRefreshInterval: 15 * time.Second,
+		AutoRedrive:           &autoRedrive,
+		AutoRedriveInterval:   cfg.Observability.Webhook.GetAutoRedriveInterval(),
+		AutoRedriveMaxRetries: cfg.Observability.Webhook.GetAutoRedriveMaxRetries(),
 		StaticConfig:          cfg.Observability.Webhook.ToTypesConfig(),
 	})
 	if err := observabilityForwarder.Start(context.Background()); err != nil {

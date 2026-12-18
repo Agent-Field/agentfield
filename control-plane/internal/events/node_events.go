@@ -66,10 +66,18 @@ func NewNodeEventBus() *NodeEventBus {
 
 // Subscribe adds a new subscriber to the event bus
 func (bus *NodeEventBus) Subscribe(subscriberID string) chan NodeEvent {
+	return bus.SubscribeWithBuffer(subscriberID, 100)
+}
+
+// SubscribeWithBuffer adds a new subscriber with a custom channel buffer size.
+func (bus *NodeEventBus) SubscribeWithBuffer(subscriberID string, bufferSize int) chan NodeEvent {
+	if bufferSize <= 0 {
+		bufferSize = 100
+	}
 	bus.mutex.Lock()
 	defer bus.mutex.Unlock()
 
-	ch := make(chan NodeEvent, 100) // Buffer to prevent blocking
+	ch := make(chan NodeEvent, bufferSize) // Buffer to prevent blocking
 	bus.subscribers[subscriberID] = ch
 
 	logger.Logger.Debug().Msgf("[NodeEventBus] Subscriber %s added, total subscribers: %d", subscriberID, len(bus.subscribers))

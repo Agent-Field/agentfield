@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,8 +53,8 @@ func TestObservabilityWebhook_SetAndGet(t *testing.T) {
 	// Set webhook config
 	secret := "test-secret-123"
 	inputConfig := &types.ObservabilityWebhookConfig{
-		ID:  "global",
-		URL: "https://example.com/webhook",
+		ID:     "global",
+		URL:    "https://example.com/webhook",
 		Secret: &secret,
 		Headers: map[string]string{
 			"X-Custom-Header": "custom-value",
@@ -583,4 +584,147 @@ func TestDeadLetterQueue_MultipleEventTypes(t *testing.T) {
 	for _, eventType := range eventTypes {
 		require.True(t, foundTypes[eventType], "expected event type %s to be present", eventType)
 	}
+}
+
+func TestDeadLetterQueue_AddBatchAndDeterministicOrder(t *testing.T) {
+	ls, ctx := setupObservabilityTestStorage(t)
+
+	const total = 25
+	batch := make([]types.ObservabilityEvent, total)
+	for i := 0; i < total; i++ {
+		batch[i] = types.ObservabilityEvent{
+			EventID:     fmt.Sprintf("ev-%03d", i),
+			EventType:   "execution_completed",
+			EventSource: "execution",
+			Timestamp:   time.Now().UTC().Format(time.RFC3339Nano),
+			Data:        map[string]interface{}{"seq": i},
+		}
+	}
+
+	require.NoError(t, ls.AddBatchToDeadLetterQueue(ctx, batch, "receiver down", 0))
+
+	count, err := ls.GetDeadLetterQueueCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(total), count)
+
+	// Paginate through all entries and verify strict insertion order even when
+	// created_at timestamps are identical.
+	var got []string
+	for offset := 0; offset < total; offset += 7 {
+		page, err := ls.GetDeadLetterQueue(ctx, 7, offset)
+		require.NoError(t, err)
+		for _, entry := range page {
+			got = append(got, entry.EventID)
+		}
+	}
+	require.Len(t, got, total)
+	for i := 0; i < total; i++ {
+		require.Equal(t, fmt.Sprintf("ev-%03d", i), got[i])
+	}
+}
+
+func TestDeadLetterQueue_KindFiltering(t *testing.T) {
+	ls, ctx := setupObservabilityTestStorage(t)
+	db := ls.requireSQLDB()
+
+	// Insert two inbound_dispatch rows that share the observability_dead_letter_queue table:
+	// one with low retry_count (0) and one with high retry_count (25) so both eligible
+	// and parked queries are forced to filter by kind = 'observability'.
+	res, err := db.ExecContext(ctx, `
+		INSERT INTO observability_dead_letter_queue
+		(kind, event_id, event_type, event_source, event_timestamp, payload, error_message, retry_count, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"inbound_dispatch", "inbound-ev-1", "trigger_dispatch", "trigger",
+		time.Now().UTC(), `{"trigger":"t1"}`, "dispatch error", 0, time.Now().UTC())
+	require.NoError(t, err)
+	inboundID, err := res.LastInsertId()
+	require.NoError(t, err)
+
+	res2, err := db.ExecContext(ctx, `
+		INSERT INTO observability_dead_letter_queue
+		(kind, event_id, event_type, event_source, event_timestamp, payload, error_message, retry_count, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"inbound_dispatch", "inbound-ev-high-retry", "trigger_dispatch", "trigger",
+		time.Now().UTC(), `{"trigger":"t2"}`, "dispatch permanent error", 25, time.Now().UTC())
+	require.NoError(t, err)
+	inboundHighRetryID, err := res2.LastInsertId()
+	require.NoError(t, err)
+
+	// Insert 3 observability rows (2 eligible, 1 parked at retry_count=10).
+	for i := 0; i < 2; i++ {
+		require.NoError(t, ls.AddToDeadLetterQueue(ctx, &types.ObservabilityEvent{
+			EventID:     fmt.Sprintf("obs-eligible-%d", i),
+			EventType:   "execution_completed",
+			EventSource: "execution",
+			Timestamp:   time.Now().UTC().Format(time.RFC3339Nano),
+			Data:        map[string]interface{}{"seq": i},
+		}, "outage", 1))
+	}
+	require.NoError(t, ls.AddToDeadLetterQueue(ctx, &types.ObservabilityEvent{
+		EventID:     "obs-parked",
+		EventType:   "execution_completed",
+		EventSource: "execution",
+		Timestamp:   time.Now().UTC().Format(time.RFC3339Nano),
+		Data:        map[string]interface{}{"parked": true},
+	}, "non-2xx response: 400", 10))
+
+	// Counts and reads must only see kind = 'observability'.
+	count, err := ls.GetDeadLetterQueueCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), count)
+
+	eligibleCount, err := ls.GetDeadLetterQueueEligibleCount(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), eligibleCount)
+
+	parkedCount, err := ls.GetDeadLetterQueueParkedCount(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), parkedCount)
+
+	entries, err := ls.GetDeadLetterQueue(ctx, 100, 0)
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	for _, entry := range entries {
+		require.NotEqual(t, "inbound-ev-1", entry.EventID)
+		require.NotEqual(t, "inbound-ev-high-retry", entry.EventID)
+	}
+
+	eligible, err := ls.GetDeadLetterQueueEligible(ctx, 10, 100, 0)
+	require.NoError(t, err)
+	require.Len(t, eligible, 2)
+	for _, entry := range eligible {
+		require.NotEqual(t, "inbound-ev-1", entry.EventID)
+		require.NotEqual(t, "inbound-ev-high-retry", entry.EventID)
+		require.NotEqual(t, "obs-parked", entry.EventID)
+	}
+
+	// RecordDeadLetterFailure and DeleteFromDeadLetterQueue must not touch inbound_dispatch.
+	require.NoError(t, ls.RecordDeadLetterFailure(ctx, inboundID, "should not overwrite"))
+	require.NoError(t, ls.DeleteFromDeadLetterQueue(ctx, []int64{inboundID, inboundHighRetryID}))
+	require.NoError(t, ls.ClearDeadLetterQueue(ctx))
+
+	// Observability rows are cleared, while both inbound_dispatch rows remain untouched.
+	count, err = ls.GetDeadLetterQueueCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), count)
+
+	parkedCount, err = ls.GetDeadLetterQueueParkedCount(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), parkedCount)
+
+	var inboundCount int64
+	var inboundErrMsg string
+	var inboundRetries int
+	err = db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM observability_dead_letter_queue WHERE kind = 'inbound_dispatch'`).
+		Scan(&inboundCount)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), inboundCount)
+
+	err = db.QueryRowContext(ctx,
+		`SELECT error_message, retry_count FROM observability_dead_letter_queue WHERE id = ?`, inboundID).
+		Scan(&inboundErrMsg, &inboundRetries)
+	require.NoError(t, err)
+	require.Equal(t, "dispatch error", inboundErrMsg)
+	require.Equal(t, 0, inboundRetries)
 }

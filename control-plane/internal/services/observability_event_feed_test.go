@@ -158,6 +158,7 @@ func TestObservabilityForwarder_EventIDStableAcrossDLQRedrive(t *testing.T) {
 		Enabled: true,
 	}))
 
+	autoRedrive := false
 	fwd := NewObservabilityForwarder(realStorage, ObservabilityForwarderConfig{
 		BatchSize:             1,
 		BatchTimeout:          20 * time.Millisecond,
@@ -168,6 +169,7 @@ func TestObservabilityForwarder_EventIDStableAcrossDLQRedrive(t *testing.T) {
 		WorkerCount:           1,
 		SnapshotInterval:      -1,
 		ConfigRefreshInterval: -1,
+		AutoRedrive:           &autoRedrive,
 		HTTPClient:            testHTTPClient(),
 	})
 	require.NoError(t, fwd.Start(ctx))
@@ -711,11 +713,13 @@ func TestObservabilityForwarder_LegacyDLQRowStableEventID(t *testing.T) {
 		CreatedAt:      time.Now().UTC(),
 	})
 
+	autoRedrive := false
 	fwd := NewObservabilityForwarder(store, ObservabilityForwarderConfig{
 		MaxAttempts:           1,
 		SnapshotInterval:      -1,
 		ConfigRefreshInterval: -1,
 		DropWarningInterval:   -1,
+		AutoRedrive:           &autoRedrive,
 		HTTPClient:            testHTTPClient(),
 	})
 	require.NoError(t, fwd.Start(context.Background()))

@@ -307,6 +307,9 @@ func loadConfig(configFile string) (*config.Config, error) {
 	_ = viper.BindEnv("observability.webhook.url", "AGENTFIELD_OBSERVABILITY_WEBHOOK_URL")
 	_ = viper.BindEnv("observability.webhook.secret", "AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET")
 	_ = viper.BindEnv("observability.webhook.enabled", "AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED")
+	_ = viper.BindEnv("observability.webhook.auto_redrive", "AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE")
+	_ = viper.BindEnv("observability.webhook.auto_redrive_interval", "AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_INTERVAL")
+	_ = viper.BindEnv("observability.webhook.auto_redrive_max_retries", "AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_MAX_RETRIES")
 
 	// Skip config file reading if explicitly set to /dev/null or empty
 	if configFile == "" {

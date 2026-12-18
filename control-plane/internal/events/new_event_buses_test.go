@@ -191,3 +191,31 @@ func TestPublishAccessDecision_TruncatesOversizedStrings(t *testing.T) {
 	ev3 := <-ch
 	require.Equal(t, exact, ev3.Reason)
 }
+
+func TestEventBus_SubscribeWithBufferAndExecutionDroppedCount(t *testing.T) {
+	accessBus := NewEventBus[AccessEvent]()
+	ch := accessBus.SubscribeWithBuffer("sub-1", 250)
+	defer accessBus.Unsubscribe("sub-1")
+	require.Equal(t, 250, cap(ch))
+
+	execBus := NewExecutionEventBus()
+	execCh := execBus.SubscribeWithBuffer("exec-sub", 16)
+	defer execBus.Unsubscribe("exec-sub")
+	require.Equal(t, 16, cap(execCh))
+
+	for i := 0; i < 25; i++ {
+		execBus.Publish(ExecutionEvent{Type: ExecutionStarted, ExecutionID: "e"})
+	}
+	require.Equal(t, int64(9), execBus.DroppedCount())
+	require.Len(t, execCh, 16)
+
+	nodeBus := NewNodeEventBus()
+	nodeCh := nodeBus.SubscribeWithBuffer("node-sub", 32)
+	defer nodeBus.Unsubscribe("node-sub")
+	require.Equal(t, 32, cap(nodeCh))
+
+	reasonerBus := NewReasonerEventBus()
+	reasonerCh := reasonerBus.SubscribeWithBuffer("reasoner-sub", 64)
+	defer reasonerBus.Unsubscribe("reasoner-sub")
+	require.Equal(t, 64, cap(reasonerCh))
+}
