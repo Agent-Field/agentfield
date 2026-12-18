@@ -23,10 +23,19 @@ func NewEventBus[T any]() *EventBus[T] {
 
 // Subscribe registers a subscriber and returns a channel to receive events.
 func (bus *EventBus[T]) Subscribe(subscriberID string) chan T {
+	return bus.SubscribeWithBuffer(subscriberID, bus.bufferSize)
+}
+
+// SubscribeWithBuffer registers a subscriber with a custom channel buffer size.
+// Falls back to the bus default buffer size when bufferSize <= 0.
+func (bus *EventBus[T]) SubscribeWithBuffer(subscriberID string, bufferSize int) chan T {
+	if bufferSize <= 0 {
+		bufferSize = bus.bufferSize
+	}
 	bus.mutex.Lock()
 	defer bus.mutex.Unlock()
 
-	ch := make(chan T, bus.bufferSize)
+	ch := make(chan T, bufferSize)
 	bus.subscribers[subscriberID] = ch
 	return ch
 }

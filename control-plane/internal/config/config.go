@@ -39,17 +39,29 @@ type ObservabilityConfig struct {
 // from YAML or environment variables. When URL is set, the webhook is managed by
 // server configuration and API mutations are rejected with 409 Conflict.
 type ObservabilityWebhookConfig struct {
-	Enabled *bool             `yaml:"enabled" mapstructure:"enabled"`
-	URL     string            `yaml:"url" mapstructure:"url"`
-	Secret  string            `yaml:"secret" mapstructure:"secret"`
-	Headers map[string]string `yaml:"headers" mapstructure:"headers"`
-	envErr  error             `yaml:"-" mapstructure:"-"`
+	Enabled               *bool             `yaml:"enabled" mapstructure:"enabled"`
+	URL                   string            `yaml:"url" mapstructure:"url"`
+	Secret                string            `yaml:"secret" mapstructure:"secret"`
+	Headers               map[string]string `yaml:"headers" mapstructure:"headers"`
+	AutoRedrive           *bool             `yaml:"auto_redrive" mapstructure:"auto_redrive"`
+	AutoRedriveInterval   time.Duration     `yaml:"auto_redrive_interval" mapstructure:"auto_redrive_interval"`
+	AutoRedriveMaxRetries *int              `yaml:"auto_redrive_max_retries" mapstructure:"auto_redrive_max_retries"`
+	envErr                error             `yaml:"-" mapstructure:"-"`
 }
 
 // Validate returns any configuration error recorded while parsing observability
 // webhook settings (such as malformed headers JSON or invalid enabled value).
 func (c ObservabilityWebhookConfig) Validate() error {
-	return c.envErr
+	if c.envErr != nil {
+		return c.envErr
+	}
+	if c.AutoRedriveInterval < 0 {
+		return fmt.Errorf("observability.webhook.auto_redrive_interval must be positive, got %v", c.AutoRedriveInterval)
+	}
+	if c.AutoRedriveMaxRetries != nil && *c.AutoRedriveMaxRetries < 1 {
+		return fmt.Errorf("observability.webhook.auto_redrive_max_retries must be >= 1, got %d", *c.AutoRedriveMaxRetries)
+	}
+	return nil
 }
 
 // IsConfigured reports whether the observability webhook is configured via YAML/env.
@@ -64,6 +76,31 @@ func (c ObservabilityWebhookConfig) IsEnabled() bool {
 		return false
 	}
 	return c.Enabled == nil || *c.Enabled
+}
+
+// IsAutoRedriveEnabled reports whether dead-lettered events are automatically
+// redriven when the webhook receiver recovers. Defaults to true.
+func (c ObservabilityWebhookConfig) IsAutoRedriveEnabled() bool {
+	return c.AutoRedrive == nil || *c.AutoRedrive
+}
+
+// GetAutoRedriveInterval returns the periodic DLQ sweep interval for automatic
+// redrive. Defaults to 1 minute when unset or zero.
+func (c ObservabilityWebhookConfig) GetAutoRedriveInterval() time.Duration {
+	if c.AutoRedriveInterval > 0 {
+		return c.AutoRedriveInterval
+	}
+	return time.Minute
+}
+
+// GetAutoRedriveMaxRetries returns the maximum automatic redrive attempts
+// (beyond initial delivery attempts) before automatic redrive parks a rejected
+// row. Defaults to 10 when unset.
+func (c ObservabilityWebhookConfig) GetAutoRedriveMaxRetries() int {
+	if c.AutoRedriveMaxRetries != nil && *c.AutoRedriveMaxRetries >= 1 {
+		return *c.AutoRedriveMaxRetries
+	}
+	return 10
 }
 
 // ToTypesConfig converts a config-managed webhook into the runtime webhook config.
@@ -1644,6 +1681,36 @@ func ApplyEnvOverrides(cfg *Config) {
 			}
 		} else {
 			cfg.Observability.Webhook.Enabled = &b
+		}
+	}
+	if val := os.Getenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE"); val != "" {
+		b, err := parseStrictBoolEnv(val)
+		if err != nil {
+			if cfg.Observability.Webhook.envErr == nil {
+				cfg.Observability.Webhook.envErr = fmt.Errorf("invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE=%q: %w", val, err)
+			}
+		} else {
+			cfg.Observability.Webhook.AutoRedrive = &b
+		}
+	}
+	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_INTERVAL")); val != "" {
+		d, err := time.ParseDuration(val)
+		if err != nil || d <= 0 {
+			if cfg.Observability.Webhook.envErr == nil {
+				cfg.Observability.Webhook.envErr = fmt.Errorf("invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_INTERVAL=%q: must be a positive duration", val)
+			}
+		} else {
+			cfg.Observability.Webhook.AutoRedriveInterval = d
+		}
+	}
+	if val := strings.TrimSpace(os.Getenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_MAX_RETRIES")); val != "" {
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 1 {
+			if cfg.Observability.Webhook.envErr == nil {
+				cfg.Observability.Webhook.envErr = fmt.Errorf("invalid AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_MAX_RETRIES=%q: must be an integer >= 1", val)
+			}
+		} else {
+			cfg.Observability.Webhook.AutoRedriveMaxRetries = &n
 		}
 	}
 }

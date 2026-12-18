@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
@@ -60,5 +61,53 @@ func TestLoadConfig_ObservabilityWebhookInvalidEnvErrors(t *testing.T) {
 		_, err := loadConfig("")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS")
+	})
+
+	t.Run("auto_redrive env var parsed and invalid value rejected", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+
+		t.Setenv("AGENTFIELD_HOME", t.TempDir())
+		t.Setenv("AGENTFIELD_CONFIG_FILE", "/dev/null")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_URL", "https://events.example.test/ingest")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED", "")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS", "")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE", "false")
+
+		cfg, err := loadConfig("")
+		require.NoError(t, err)
+		require.False(t, cfg.Observability.Webhook.IsAutoRedriveEnabled())
+
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE", "invalid")
+		_, err = loadConfig("")
+		require.Error(t, err)
+	})
+
+	t.Run("auto_redrive_interval and auto_redrive_max_retries env vars parsed and validated", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+
+		t.Setenv("AGENTFIELD_HOME", t.TempDir())
+		t.Setenv("AGENTFIELD_CONFIG_FILE", "/dev/null")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_URL", "https://events.example.test/ingest")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED", "")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS", "")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE", "true")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_INTERVAL", "30s")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_MAX_RETRIES", "5")
+
+		cfg, err := loadConfig("")
+		require.NoError(t, err)
+		require.Equal(t, 30*time.Second, cfg.Observability.Webhook.GetAutoRedriveInterval())
+		require.Equal(t, 5, cfg.Observability.Webhook.GetAutoRedriveMaxRetries())
+
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_INTERVAL", "not-a-duration")
+		_, err = loadConfig("")
+		require.Error(t, err)
+
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_INTERVAL", "30s")
+		t.Setenv("AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_MAX_RETRIES", "0")
+		_, err = loadConfig("")
+		require.Error(t, err)
 	})
 }

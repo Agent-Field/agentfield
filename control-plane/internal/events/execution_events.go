@@ -3,6 +3,7 @@ package events
 import (
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
@@ -42,6 +43,7 @@ type ExecutionEvent struct {
 type ExecutionEventBus struct {
 	subscribers map[string]chan ExecutionEvent
 	mutex       sync.RWMutex
+	dropped     atomic.Int64
 }
 
 // NewExecutionEventBus creates a new execution event bus
@@ -53,10 +55,18 @@ func NewExecutionEventBus() *ExecutionEventBus {
 
 // Subscribe adds a new subscriber to the event bus
 func (bus *ExecutionEventBus) Subscribe(subscriberID string) chan ExecutionEvent {
+	return bus.SubscribeWithBuffer(subscriberID, 100)
+}
+
+// SubscribeWithBuffer adds a new subscriber with a custom channel buffer size.
+func (bus *ExecutionEventBus) SubscribeWithBuffer(subscriberID string, bufferSize int) chan ExecutionEvent {
+	if bufferSize <= 0 {
+		bufferSize = 100
+	}
 	bus.mutex.Lock()
 	defer bus.mutex.Unlock()
 
-	ch := make(chan ExecutionEvent, 100) // Buffer to prevent blocking
+	ch := make(chan ExecutionEvent, bufferSize) // Buffer to prevent blocking
 	bus.subscribers[subscriberID] = ch
 
 	logger.Logger.Debug().Msgf("[ExecutionEventBus] Subscriber %s added, total subscribers: %d", subscriberID, len(bus.subscribers))
@@ -89,9 +99,15 @@ func (bus *ExecutionEventBus) Publish(event ExecutionEvent) {
 			// Event sent successfully
 		default:
 			// Channel is full, skip this subscriber to prevent blocking
+			bus.dropped.Add(1)
 			logger.Logger.Warn().Msgf("[ExecutionEventBus] Warning: Channel full for subscriber %s, skipping event", subscriberID)
 		}
 	}
+}
+
+// DroppedCount returns the total number of execution events dropped due to full subscriber channels.
+func (bus *ExecutionEventBus) DroppedCount() int64 {
+	return bus.dropped.Load()
 }
 
 // GetSubscriberCount returns the number of active subscribers

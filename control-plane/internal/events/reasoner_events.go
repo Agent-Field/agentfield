@@ -43,10 +43,18 @@ func NewReasonerEventBus() *ReasonerEventBus {
 
 // Subscribe adds a new subscriber to the event bus
 func (bus *ReasonerEventBus) Subscribe(subscriberID string) chan ReasonerEvent {
+	return bus.SubscribeWithBuffer(subscriberID, 100)
+}
+
+// SubscribeWithBuffer adds a new subscriber with a custom channel buffer size.
+func (bus *ReasonerEventBus) SubscribeWithBuffer(subscriberID string, bufferSize int) chan ReasonerEvent {
+	if bufferSize <= 0 {
+		bufferSize = 100
+	}
 	bus.mutex.Lock()
 	defer bus.mutex.Unlock()
 
-	ch := make(chan ReasonerEvent, 100) // Buffer to prevent blocking
+	ch := make(chan ReasonerEvent, bufferSize) // Buffer to prevent blocking
 	bus.subscribers[subscriberID] = ch
 
 	return ch

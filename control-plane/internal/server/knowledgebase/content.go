@@ -523,6 +523,9 @@ observability:
     secret: "optional-hmac-secret"
     headers:
       Authorization: "Bearer token"
+    auto_redrive: true
+    auto_redrive_interval: "1m"
+    auto_redrive_max_retries: 10
 ` + "```" + `
 
 Environment variables (work even with ` + "`AGENTFIELD_CONFIG_FILE=/dev/null`" + `):
@@ -530,6 +533,9 @@ Environment variables (work even with ` + "`AGENTFIELD_CONFIG_FILE=/dev/null`" +
 - AGENTFIELD_OBSERVABILITY_WEBHOOK_SECRET — Optional HMAC-SHA256 signing secret
 - AGENTFIELD_OBSERVABILITY_WEBHOOK_HEADERS — Optional JSON object of custom headers
 - AGENTFIELD_OBSERVABILITY_WEBHOOK_ENABLED — Defaults to true when a URL is set
+- AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE — Automatically redrive eligible DLQ rows (default: true)
+- AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_INTERVAL — Periodic DLQ sweep interval while healthy (default: 1m)
+- AGENTFIELD_OBSERVABILITY_WEBHOOK_AUTO_REDRIVE_MAX_RETRIES — Max auto-redrive attempts beyond initial delivery attempts before parking rejected rows (default: 10, min: 1)
 
 When configured via YAML or environment variables, the webhook is managed by
 config: GET /api/v1/settings/observability-webhook returns
@@ -563,6 +569,24 @@ request body, keyed by the secret.
 
 Every event object in a batch carries a unique UUID "event_id" that remains
 stable across delivery retries and dead-letter queue redrives.
+
+## Outage Delivery and Dead-Letter Queue
+While the webhook receiver is down, events are written straight to the
+dead-letter queue so nothing is dropped; an in-memory spill buffer bounded by
+event count absorbs short bursts, and graceful shutdown flushes queued events
+to the DLQ for up to 5 s. When the webhook receiver answers again (as well as
+on startup, any webhook config change, and periodic sweeps), eligible rows in
+the dead-letter queue are resent automatically (oldest first, preserving each
+event_id) unless auto_redrive is turned off; receiver-wide errors (401, 403,
+404, 407, 408, 429, 5xx, timeouts, network errors) are treated as outages and
+drain automatically on recovery, while payload-level 4xx rejections (400, 413,
+422, etc.) are parked once retry_count reaches MaxAttempts +
+auto_redrive_max_retries, and manual redrive via
+POST /api/v1/settings/observability-webhook/redrive remains available for every
+row. Outage events can arrive after newer live
+events, and with several replicas sharing one PostgreSQL DLQ each replica may
+redrive the same rows, so the webhook receiver must accept out-of-order and
+duplicate delivery and deduplicate by event_id.
 
 ## Events
 - event_source: "execution" — execution_created, execution_started,
