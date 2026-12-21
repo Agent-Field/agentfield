@@ -175,6 +175,11 @@ export class StatelessRateLimiter {
           if (!Number.isNaN(parsed)) {
             return parsed;
           }
+          // An already-passed date is no hint: fall through to the attributes.
+          const wait = secondsUntilHttpDate(String(value), this._now());
+          if (wait !== undefined && wait > 0) {
+            return wait;
+          }
         }
       }
     }
@@ -299,6 +304,16 @@ export class StatelessRateLimiter {
 function unwrapRetryError(error: unknown): unknown {
   const wrapper = error as { name?: string; lastError?: unknown } | null | undefined;
   return wrapper?.name === 'AI_RetryError' && wrapper.lastError ? wrapper.lastError : error;
+}
+
+/** The HTTP-date form of Retry-After, as seconds from `now`. */
+function secondsUntilHttpDate(value: string, now: number): number | undefined {
+  const text = value.trim();
+  // Date.parse accepts almost anything, so require the leading weekday.
+  if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/.test(text)) return undefined;
+  // The obsolete asctime form omits the timezone, but HTTP dates are always GMT.
+  const parsed = Date.parse(text.endsWith('GMT') ? text : `${text} GMT`);
+  return Number.isNaN(parsed) ? undefined : parsed / 1000 - now;
 }
 
 function toError(error: unknown): Error {
