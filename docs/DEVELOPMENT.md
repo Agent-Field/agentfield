@@ -6,6 +6,7 @@ This document provides instructions for working on the AgentField monorepo local
 
 - **Go** ≥ 1.23
 - **Node.js** ≥ 20 (for the control plane web UI)
+- See the [desktop prerequisites](../desktop/README.md#prerequisites) for the desktop app's Node.js versions.
 - **Python** ≥ 3.10
 - **Docker** (optional, for running the full stack)
 
