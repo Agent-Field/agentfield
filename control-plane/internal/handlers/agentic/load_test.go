@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"runtime"
 	"testing"
@@ -17,14 +18,26 @@ import (
 )
 
 // fakeLoadStore is a minimal LoadStore that records calls and returns canned data.
+// QueryRunSummaries mirrors LocalStorage's pagination contract so the load
+// provider's paging loop is exercised against realistic behavior: a Limit of
+// zero or less defaults to 20, the page is clamped at 1000 (storage's
+// maxRunSummaryLimit), Offset is honored, and the second return value is the
+// total number of matching runs.
 type fakeLoadStore struct {
 	agents       []*types.AgentNode
 	agentsErr    error
 	summaries    []*storage.RunSummaryAggregation
 	summariesErr error
 
+	// summariesErrAfter fails QueryRunSummaries once summaryCalls exceeds it;
+	// 0 fails every call when summariesErr is set. Lets tests put the error on
+	// a later page of a paged walk.
+	summariesErrAfter int
+
 	listAgentsCalls int
+	summaryCalls    int
 	lastFilter      types.ExecutionFilter
+	filters         []types.ExecutionFilter
 }
 
 func (f *fakeLoadStore) ListAgents(_ context.Context, _ types.AgentFilters) ([]*types.AgentNode, error) {
@@ -33,8 +46,28 @@ func (f *fakeLoadStore) ListAgents(_ context.Context, _ types.AgentFilters) ([]*
 }
 
 func (f *fakeLoadStore) QueryRunSummaries(_ context.Context, filter types.ExecutionFilter) ([]*storage.RunSummaryAggregation, int, error) {
+	f.summaryCalls++
 	f.lastFilter = filter
-	return f.summaries, len(f.summaries), f.summariesErr
+	f.filters = append(f.filters, filter)
+	if f.summariesErr != nil && f.summaryCalls > f.summariesErrAfter {
+		return nil, 0, f.summariesErr
+	}
+	total := len(f.summaries)
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if filter.Offset >= total {
+		return []*storage.RunSummaryAggregation{}, total, nil
+	}
+	end := filter.Offset + limit
+	if end > total {
+		end = total
+	}
+	return f.summaries[filter.Offset:end], total, nil
 }
 
 func TestRecommendedMaxConcurrent(t *testing.T) {
@@ -287,6 +320,78 @@ func TestComputeStorageLoad_RunSummariesErrorLeavesActiveAtZero(t *testing.T) {
 	assert.Equal(t, 1, info.RunningAgents)
 	assert.Equal(t, 1, info.TotalAgents)
 	assert.Equal(t, 0, info.ActiveExecutions)
+}
+
+// TestComputeStorageLoad_CountsAllActiveRunsBeyondTwenty pins issue #1274:
+// QueryRunSummaries defaults an unpaged call to 20 runs, so an ActiveOnly
+// summary query silently drops every active run past the 20th. The fake
+// mirrors that default, so this test is red on the pre-fix single-shot call
+// and green once the provider pages to exhaustion.
+func TestComputeStorageLoad_CountsAllActiveRunsBeyondTwenty(t *testing.T) {
+	var summaries []*storage.RunSummaryAggregation
+	for i := 0; i < 25; i++ {
+		summaries = append(summaries, &storage.RunSummaryAggregation{
+			RunID:        fmt.Sprintf("run-%d", i),
+			StatusCounts: map[string]int{"running": 1},
+		})
+	}
+	store := &fakeLoadStore{summaries: summaries}
+
+	info, err := computeStorageLoad(store)
+	require.NoError(t, err)
+	require.NotNil(t, info)
+	assert.Equal(t, 25, info.ActiveExecutions, "every active run must be counted, not just the first 20")
+}
+
+// TestComputeStorageLoad_PagesPastMaxRunSummaryLimit exercises the multi-page
+// loop: QueryRunSummaries clamps page size at 1000 (maxRunSummaryLimit), so 1200
+// active runs need a second page. A Limit-only fix that stopped at one page
+// would still undercount at 1000 and stay red here.
+func TestComputeStorageLoad_PagesPastMaxRunSummaryLimit(t *testing.T) {
+	var summaries []*storage.RunSummaryAggregation
+	for i := 0; i < 1200; i++ {
+		summaries = append(summaries, &storage.RunSummaryAggregation{
+			RunID:        fmt.Sprintf("run-%d", i),
+			StatusCounts: map[string]int{"running": 1},
+		})
+	}
+	store := &fakeLoadStore{summaries: summaries}
+
+	info, err := computeStorageLoad(store)
+	require.NoError(t, err)
+	require.NotNil(t, info)
+	assert.Equal(t, 1200, info.ActiveExecutions)
+
+	require.Len(t, store.filters, 2, "1200 runs should require two summary pages")
+	assert.Equal(t, 0, store.filters[0].Offset)
+	assert.Equal(t, 1000, store.filters[1].Offset, "second page must continue where the first left off")
+	for _, f := range store.filters {
+		assert.True(t, f.ActiveOnly, "every page must stay an ActiveOnly query")
+	}
+}
+
+// TestComputeStorageLoad_KeepsCountWhenLaterPageFails pins the best-effort
+// contract across pages: a failure on the first page leaves active_executions
+// at zero, but a failure on a later page must keep the runs already counted
+// instead of discarding them or failing the snapshot.
+func TestComputeStorageLoad_KeepsCountWhenLaterPageFails(t *testing.T) {
+	var summaries []*storage.RunSummaryAggregation
+	for i := 0; i < 1001; i++ {
+		summaries = append(summaries, &storage.RunSummaryAggregation{
+			RunID:        fmt.Sprintf("run-%d", i),
+			StatusCounts: map[string]int{"running": 1},
+		})
+	}
+	store := &fakeLoadStore{
+		summaries:         summaries,
+		summariesErr:      errors.New("summaries unavailable"),
+		summariesErrAfter: 1, // first page succeeds, later pages fail
+	}
+
+	info, err := computeStorageLoad(store)
+	require.NoError(t, err, "a later-page failure must not fail the snapshot")
+	require.NotNil(t, info)
+	assert.Equal(t, 1000, info.ActiveExecutions, "runs counted before the failed page must be kept")
 }
 
 func TestNewStorageLoadProvider_ServesCachedSnapshotWithinTTL(t *testing.T) {
