@@ -459,7 +459,7 @@ class AgentAI:
             MediaRouter: Configured router with registered media providers
         """
         if self._media_router_instance is None:
-            from agentfield.media_providers import LiteLLMProvider
+            from agentfield.media_providers import LiteLLMProvider, YirProvider
             from agentfield.media_router import MediaRouter
 
             router = MediaRouter()
@@ -468,6 +468,10 @@ class AgentAI:
             router.register("minimax/", self._minimax_provider)
             router.register("openrouter/", self._openrouter_provider)
             router.register("wavespeed/", self._wavespeed_provider)
+            key = getattr(self.agent.ai_config, "yir_api_key", None)
+            router.register(
+                "yir/", YirProvider(api_key=key if isinstance(key, str) else None)
+            )
             router.register("", LiteLLMProvider())  # catch-all fallback
             self._media_router_instance = router
         return self._media_router_instance
