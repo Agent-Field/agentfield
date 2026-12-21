@@ -104,7 +104,9 @@ class CostTracker:
                     routing_provider=routing_provider,
                     prompt_tokens=prompt_tokens or 0,
                     completion_tokens=completion_tokens or 0,
-                    total_tokens=total_tokens or 0,
+                    # Providers can omit total_tokens; derive it so every reader agrees.
+                    total_tokens=total_tokens
+                    or (prompt_tokens or 0) + (completion_tokens or 0),
                     cost_usd=cost_usd,
                     reasoner_name=reasoner_name,
                     source=source,
