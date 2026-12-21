@@ -1,10 +1,12 @@
 package storage
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -235,6 +237,9 @@ func TestEnsureInboundEventIdempotencyIndex_RollsBackOnExistingDuplicates(t *tes
 	require.Error(t, err)
 	require.ErrorContains(t, err, "create inbound_events idempotency unique index")
 
+	require.ErrorContains(t, err, "resolve duplicate deliveries before restarting")
+	require.ErrorContains(t, err, "HAVING COUNT(*) > 1")
+
 	// Both pre-existing rows remain untouched.
 	events, err := ls.ListInboundEvents(ctx, trig.ID, 10)
 	require.NoError(t, err)
@@ -245,6 +250,43 @@ func TestEnsureInboundEventIdempotencyIndex_RollsBackOnExistingDuplicates(t *tes
 	require.NoError(t, err)
 	require.True(t, exists, "legacy index must remain intact after rollback")
 	require.False(t, valid)
+}
+
+func TestEnsureInboundEventIdempotencyIndex_PostgresUpgrade(t *testing.T) {
+	dsn := os.Getenv("POSTGRES_TEST_URL")
+	if dsn == "" {
+		t.Skip("POSTGRES_TEST_URL not set")
+	}
+	ctx := t.Context()
+	db, err := sql.Open("pgx", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	// Keep all operations on the same session and isolate the fixture from public tables.
+	db.SetMaxOpenConns(1)
+	ls := &LocalStorage{db: newSQLDatabase(db, "postgres"), mode: "postgres"}
+	exec := func(query string) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, query)
+		require.NoError(t, err)
+	}
+	exec("SET search_path TO pg_temp")
+	exec("CREATE TEMP TABLE inbound_events (id int PRIMARY KEY, source_name text, idempotency_key text)")
+	exec("CREATE INDEX idx_inbound_events_idempotency ON inbound_events(source_name, idempotency_key)")
+	exec("INSERT INTO inbound_events VALUES (1, 'github', 'abc'), (2, 'github', 'abc')")
+
+	err = ls.ensureInboundEventIdempotencyIndex(ctx)
+	require.ErrorContains(t, err, "resolve duplicate deliveries before restarting")
+	exists, valid, err := ls.inboundEventIdempotencyIndexStatus(ctx, ls.db)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.False(t, valid)
+
+	exec("DELETE FROM inbound_events WHERE id = 2")
+	require.NoError(t, ls.ensureInboundEventIdempotencyIndex(ctx))
+	require.NoError(t, ls.ensureInboundEventIdempotencyIndex(ctx))
+	exec("INSERT INTO inbound_events VALUES (3, 'stripe', 'abc'), (4, 'github', ''), (5, 'github', '')")
+	_, err = db.ExecContext(ctx, "INSERT INTO inbound_events VALUES (6, 'github', 'abc')")
+	require.ErrorContains(t, err, "idx_inbound_events_idempotency")
 }
 
 func TestEnsureInboundEventIdempotencyIndex_PostgresAndErrors(t *testing.T) {

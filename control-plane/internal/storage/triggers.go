@@ -13,6 +13,7 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -366,6 +367,14 @@ func (ls *LocalStorage) ensureInboundEventIdempotencyIndex(ctx context.Context) 
 	}
 
 	if _, err := tx.ExecContext(ctx, inboundEventIdempotencyIndexDDL); err != nil {
+		var pgErr *pgconn.PgError
+		if (errors.As(err, &pgErr) && pgErr.Code == "23505") ||
+			strings.Contains(err.Error(), "UNIQUE constraint failed: inbound_events.") {
+			return fmt.Errorf("create inbound_events idempotency unique index: %w. "+
+				"Back up the database and resolve duplicate deliveries before restarting. "+
+				"Find them with: SELECT source_name, idempotency_key, COUNT(*) FROM inbound_events "+
+				"WHERE idempotency_key <> '' GROUP BY source_name, idempotency_key HAVING COUNT(*) > 1", err)
+		}
 		return fmt.Errorf("create inbound_events idempotency unique index: %w", err)
 	}
 
