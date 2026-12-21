@@ -48,7 +48,7 @@ func GinLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		path := c.Request.URL.Path
-		raw := redactOwnerProofQuery(c.Request.URL.RawQuery)
+		raw := redactSensitiveQuery(c.Request.URL.RawQuery)
 
 		c.Next()
 
@@ -74,12 +74,21 @@ func GinLogger() gin.HandlerFunc {
 }
 
 var ownerProofToken = regexp.MustCompile(`afo1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
-var ownerProofHeaderLine = regexp.MustCompile(`(?mi)^(X-AgentField-Run-Owner-Proof:[ \t]*)[^\r\n]*`)
+var sensitiveHeaderLine = regexp.MustCompile(`(?mi)^((?:X-AgentField-Run-Owner-Proof|X-API-Key|X-Admin-Token|X-Connector-Token|Authorization):[ \t]*)[^\r\n]*`)
+var queryFieldInDump = regexp.MustCompile(`[?&][^?&=\s]+=[^&\s]*`)
 
-// redactOwnerProofQuery keeps a misplaced proof out of request logs. The
-// query is retained verbatim apart from the credential's value.
-func redactOwnerProofQuery(raw string) string {
-	const header = "X-AgentField-Run-Owner-Proof"
+func isSensitiveQueryKey(key string) bool {
+	return strings.EqualFold(key, "api_key") ||
+		strings.EqualFold(key, "X-AgentField-Run-Owner-Proof") ||
+		strings.EqualFold(key, "X-API-Key") ||
+		strings.EqualFold(key, "X-Admin-Token") ||
+		strings.EqualFold(key, "X-Connector-Token")
+}
+
+// redactSensitiveQuery keeps API keys, auth credentials, and owner proofs out
+// of request logs. The query is retained verbatim apart from each sensitive
+// credential's value.
+func redactSensitiveQuery(raw string) string {
 	if raw == "" {
 		return ""
 	}
@@ -89,30 +98,40 @@ func redactOwnerProofQuery(raw string) string {
 		if !hasValue || value == "" {
 			continue
 		}
-		decodedKey, _ := url.QueryUnescape(key)
-		decodedValue, _ := url.QueryUnescape(value)
-		if strings.EqualFold(decodedKey, header) || ownerProofToken.MatchString(decodedValue) {
+		decodedKey, err := url.QueryUnescape(key)
+		if err != nil {
+			decodedKey = key
+		}
+		decodedValue, err := url.QueryUnescape(value)
+		if err != nil {
+			decodedValue = value
+		}
+		if isSensitiveQueryKey(decodedKey) || ownerProofToken.MatchString(decodedValue) {
 			fields[i] = key + "=REDACTED"
 		}
 	}
 	return strings.Join(fields, "&")
 }
 
-// GinRecovery keeps Gin's recovery behavior while redacting proofs from the
-// request dump it can include with a panic.
+// GinRecovery keeps Gin's recovery behavior while redacting API keys, auth
+// headers, and owner proofs from the request dump it can include with a panic.
 func GinRecovery() gin.HandlerFunc {
 	if gin.DefaultErrorWriter == nil {
 		return gin.Recovery()
 	}
-	return gin.RecoveryWithWriter(ownerProofLogWriter{gin.DefaultErrorWriter})
+	return gin.RecoveryWithWriter(sensitiveLogWriter{gin.DefaultErrorWriter})
 }
 
-type ownerProofLogWriter struct {
+type sensitiveLogWriter struct {
 	dest io.Writer
 }
 
-func (w ownerProofLogWriter) Write(p []byte) (int, error) {
-	safe := ownerProofHeaderLine.ReplaceAll(p, []byte("${1}REDACTED"))
+func (w sensitiveLogWriter) Write(p []byte) (int, error) {
+	safe := sensitiveHeaderLine.ReplaceAll(p, []byte("${1}REDACTED"))
+	safe = queryFieldInDump.ReplaceAllFunc(safe, func(field []byte) []byte {
+		// Preserve the leading ? or & and apply the same decoding rules as GinLogger.
+		return []byte(string(field[:1]) + redactSensitiveQuery(string(field[1:])))
+	})
 	safe = ownerProofToken.ReplaceAll(safe, []byte("REDACTED"))
 	n, err := w.dest.Write(safe)
 	if err == nil && n != len(safe) {

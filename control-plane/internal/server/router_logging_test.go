@@ -256,3 +256,32 @@ func TestRouterRedactsOwnerProofContractA14(t *testing.T) {
 	}
 	require.Contains(t, ginOut.String(), "REDACTED")
 }
+
+func TestRouterRedactsAPIKeyInAccessAndRecoveryLogs(t *testing.T) {
+	previousMode := gin.Mode()
+	gin.SetMode(gin.DebugMode)
+	t.Cleanup(func() { gin.SetMode(previousMode) })
+
+	ginOut := captureGinWriters(t)
+	logOut := captureServerLogger(t, zerolog.DebugLevel)
+
+	router := newRouter()
+	router.GET("/api/v1/executions/:execution_id/events", func(ctx *gin.Context) {
+		panic("unexpected failure")
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/executions/exec-1/events?api_key=sse-secret-value&%61pi_key=encoded-secret&cursor=7", nil)
+	req.Header.Set("X-API-Key", "header-secret-value")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	for _, output := range []string{ginOut.String(), logOut.String()} {
+		require.NotContains(t, output, "sse-secret-value")
+		require.NotContains(t, output, "encoded-secret")
+		require.Contains(t, output, "%61pi_key=REDACTED")
+		require.NotContains(t, output, "header-secret-value")
+		require.Contains(t, output, "REDACTED")
+		require.Contains(t, output, "cursor=7")
+	}
+}
