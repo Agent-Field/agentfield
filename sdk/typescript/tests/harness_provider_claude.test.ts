@@ -364,6 +364,25 @@ describe('ClaudeCodeProvider', () => {
     expect(raw.errorMessage).toBe('Claude Code execution failed');
   });
 
+  it('falls back to the API error status when there is no error text', async () => {
+    vi.doMock(
+      '@anthropic-ai/claude-agent-sdk',
+      () => ({
+        query: () =>
+          (async function* stream() {
+            yield { type: 'result', subtype: 'success', is_error: true, api_error_status: 503 };
+          })(),
+      }),
+      { virtual: true }
+    );
+
+    const { ClaudeCodeProvider } = await import('../src/harness/providers/claude.js');
+    const raw = await new ClaudeCodeProvider().execute('hello', {});
+
+    expect(raw.isError).toBe(true);
+    expect(raw.errorMessage).toBe('API error (HTTP 503)');
+  });
+
   it('lets a later successful result clear an earlier error result', async () => {
     vi.doMock(
       '@anthropic-ai/claude-agent-sdk',
