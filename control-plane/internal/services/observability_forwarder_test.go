@@ -83,7 +83,9 @@ func (m *mockObservabilityStore) GetDeadLetterQueue(ctx context.Context, limit, 
 		end = len(m.dlqEntries)
 	}
 
-	return m.dlqEntries[offset:end], nil
+	out := make([]types.ObservabilityDeadLetterEntry, end-offset)
+	copy(out, m.dlqEntries[offset:end])
+	return out, nil
 }
 
 func (m *mockObservabilityStore) DeleteFromDeadLetterQueue(ctx context.Context, ids []int64) error {
@@ -110,6 +112,65 @@ func (m *mockObservabilityStore) ClearDeadLetterQueue(ctx context.Context) error
 	defer m.mu.Unlock()
 	m.dlqEntries = make([]types.ObservabilityDeadLetterEntry, 0)
 	return nil
+}
+
+func (m *mockObservabilityStore) RecordDeadLetterFailure(ctx context.Context, id int64, errorMessage string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.dlqEntries {
+		if m.dlqEntries[i].ID == id {
+			m.dlqEntries[i].RetryCount++
+			m.dlqEntries[i].ErrorMessage = errorMessage
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *mockObservabilityStore) GetDeadLetterQueueEligible(ctx context.Context, maxRetries, limit, offset int) ([]types.ObservabilityDeadLetterEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	eligible := make([]types.ObservabilityDeadLetterEntry, 0, len(m.dlqEntries))
+	for _, entry := range m.dlqEntries {
+		if entry.RetryCount < maxRetries {
+			eligible = append(eligible, entry)
+		}
+	}
+	if offset >= len(eligible) {
+		return []types.ObservabilityDeadLetterEntry{}, nil
+	}
+	end := offset + limit
+	if end > len(eligible) {
+		end = len(eligible)
+	}
+	out := make([]types.ObservabilityDeadLetterEntry, end-offset)
+	copy(out, eligible[offset:end])
+	return out, nil
+}
+
+func (m *mockObservabilityStore) GetDeadLetterQueueEligibleCount(ctx context.Context, maxRetries int) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var count int64
+	for _, entry := range m.dlqEntries {
+		if entry.RetryCount < maxRetries {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (m *mockObservabilityStore) GetDeadLetterQueueParkedCount(ctx context.Context, maxRetries int) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var count int64
+	for _, entry := range m.dlqEntries {
+		if entry.RetryCount >= maxRetries {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (m *mockObservabilityStore) ListAgents(ctx context.Context, filters types.AgentFilters) ([]*types.AgentNode, error) {
@@ -775,9 +836,10 @@ func TestObservabilityForwarder_DeadLetterQueueOnFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, count, int64(0), "events should be in DLQ after failures")
 
-	// Verify metrics
+	// Verify metrics: events in the DLQ are counted under dead_lettered, not dropped.
 	status := forwarder.GetStatus()
-	require.Greater(t, status.EventsDropped, int64(0))
+	require.Equal(t, int64(0), status.EventsDropped)
+	require.Greater(t, status.DeadLettered, int64(0))
 	require.NotNil(t, status.LastError)
 }
 
@@ -813,9 +875,11 @@ func TestObservabilityForwarder_Redrive(t *testing.T) {
 	count, _ := store.GetDeadLetterQueueCount(context.Background())
 	require.Equal(t, int64(3), count)
 
+	autoRedrive := false
 	cfg := ObservabilityForwarderConfig{
 		MaxAttempts:  2,
 		RetryBackoff: 10 * time.Millisecond,
+		AutoRedrive:  &autoRedrive,
 		HTTPClient:   testHTTPClient(),
 	}
 
@@ -894,9 +958,11 @@ func TestObservabilityForwarder_RedrivePartialFailure(t *testing.T) {
 		require.NoError(t, store.AddToDeadLetterQueue(context.Background(), event, "previous failure", 3))
 	}
 
+	autoRedrive := false
 	cfg := ObservabilityForwarderConfig{
 		MaxAttempts:  1, // Single attempt per entry
 		RetryBackoff: 10 * time.Millisecond,
+		AutoRedrive:  &autoRedrive,
 		HTTPClient:   testHTTPClient(),
 	}
 

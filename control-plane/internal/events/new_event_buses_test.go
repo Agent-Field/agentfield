@@ -191,3 +191,74 @@ func TestPublishAccessDecision_TruncatesOversizedStrings(t *testing.T) {
 	ev3 := <-ch
 	require.Equal(t, exact, ev3.Reason)
 }
+
+func TestEventBus_SubscribeWithBufferAndExecutionDroppedCount(t *testing.T) {
+	accessBus := NewEventBus[AccessEvent]()
+	ch := accessBus.SubscribeWithBuffer("sub-1", 250)
+	defer accessBus.Unsubscribe("sub-1")
+	require.Equal(t, 250, cap(ch))
+
+	execBus := NewExecutionEventBus()
+	execCh := execBus.SubscribeWithBuffer("exec-sub", 16)
+	defer execBus.Unsubscribe("exec-sub")
+	require.Equal(t, 16, cap(execCh))
+
+	for i := 0; i < 25; i++ {
+		execBus.Publish(ExecutionEvent{Type: ExecutionStarted, ExecutionID: "e"})
+	}
+	require.Equal(t, int64(9), execBus.DroppedCount())
+	require.Len(t, execCh, 16)
+
+	nodeBus := NewNodeEventBus()
+	nodeCh := nodeBus.SubscribeWithBuffer("node-sub", 32)
+	defer nodeBus.Unsubscribe("node-sub")
+	require.Equal(t, 32, cap(nodeCh))
+
+	reasonerBus := NewReasonerEventBus()
+	reasonerCh := reasonerBus.SubscribeWithBuffer("reasoner-sub", 64)
+	defer reasonerBus.Unsubscribe("reasoner-sub")
+	require.Equal(t, 64, cap(reasonerCh))
+}
+
+// SubscribeWithBuffer with a non-positive size must fall back to the default
+// buffer rather than fail or produce an unbuffered channel.
+func TestSubscribeWithBuffer_NonPositiveSizeFallsBackToDefault(t *testing.T) {
+	for _, size := range []int{0, -1, -100} {
+		generic := NewEventBus[AccessEvent]()
+		genericCh := generic.SubscribeWithBuffer("generic", size)
+		require.Equal(t, 100, cap(genericCh), "EventBus size %d", size)
+
+		execBus := NewExecutionEventBus()
+		execCh := execBus.SubscribeWithBuffer("exec", size)
+		require.Equal(t, 100, cap(execCh), "ExecutionEventBus size %d", size)
+
+		nodeBus := NewNodeEventBus()
+		nodeCh := nodeBus.SubscribeWithBuffer("node", size)
+		require.Equal(t, 100, cap(nodeCh), "NodeEventBus size %d", size)
+
+		reasonerBus := NewReasonerEventBus()
+		reasonerCh := reasonerBus.SubscribeWithBuffer("reasoner", size)
+		require.Equal(t, 100, cap(reasonerCh), "ReasonerEventBus size %d", size)
+
+		// The fallback channel is a real, usable subscriber: it receives and
+		// buffers up to its capacity without a reader.
+		for i := 0; i < 100; i++ {
+			execBus.Publish(ExecutionEvent{Type: ExecutionStarted, ExecutionID: "e"})
+		}
+		require.Len(t, execCh, 100)
+		require.Equal(t, int64(0), execBus.DroppedCount())
+		execBus.Publish(ExecutionEvent{Type: ExecutionStarted, ExecutionID: "overflow"})
+		require.Equal(t, int64(1), execBus.DroppedCount())
+	}
+}
+
+// SubscribeWithBuffer on the generic bus must follow the bus's own default when
+// it differs from the package-wide 100.
+func TestSubscribeWithBuffer_GenericBusUsesOwnDefault(t *testing.T) {
+	bus := NewEventBus[int]()
+	bus.bufferSize = 7
+	ch := bus.SubscribeWithBuffer("sub", 0)
+	require.Equal(t, 7, cap(ch))
+	require.Equal(t, 1, bus.SubscriberCount())
+	bus.Unsubscribe("sub")
+}

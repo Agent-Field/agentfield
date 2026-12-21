@@ -313,14 +313,16 @@ func TestGetStatusHandler(t *testing.T) {
 	now := time.Now().UTC()
 	lastErr := "connection timeout"
 	mockFwd.status = types.ObservabilityForwarderStatus{
-		Enabled:         true,
-		WebhookURL:      "https://example.com/webhook",
-		QueueDepth:      10,
-		EventsForwarded: 500,
-		EventsDropped:   5,
-		DeadLetterCount: 15,
-		LastForwardedAt: &now,
-		LastError:       &lastErr,
+		Enabled:               true,
+		WebhookURL:            "https://example.com/webhook",
+		QueueDepth:            10,
+		EventsForwarded:       500,
+		EventsDropped:         5,
+		DeadLettered:          12,
+		DeadLetterCount:       15,
+		DeadLetterParkedCount: 2,
+		LastForwardedAt:       &now,
+		LastError:             &lastErr,
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/settings/observability-webhook/status", nil)
@@ -337,7 +339,9 @@ func TestGetStatusHandler(t *testing.T) {
 	require.Equal(t, 10, result.QueueDepth)
 	require.Equal(t, int64(500), result.EventsForwarded)
 	require.Equal(t, int64(5), result.EventsDropped)
+	require.Equal(t, int64(12), result.DeadLettered)
 	require.Equal(t, int64(15), result.DeadLetterCount)
+	require.Equal(t, int64(2), result.DeadLetterParkedCount)
 	require.NotNil(t, result.LastForwardedAt)
 	require.NotNil(t, result.LastError)
 	require.Equal(t, "connection timeout", *result.LastError)

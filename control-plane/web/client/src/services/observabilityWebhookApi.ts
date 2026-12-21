@@ -42,8 +42,10 @@ export interface ObservabilityForwarderStatus {
   queue_depth: number;
   events_forwarded: number;
   events_dropped: number;
+  dead_lettered?: number;
   bus_events_dropped?: number;
   dead_letter_count: number;
+  dead_letter_parked_count?: number;
   last_forwarded_at?: string;
   last_error?: string;
 }

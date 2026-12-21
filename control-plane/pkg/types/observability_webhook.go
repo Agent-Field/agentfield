@@ -49,15 +49,17 @@ type ObservabilityEventBatch struct {
 
 // ObservabilityForwarderStatus provides current forwarder state for the status endpoint.
 type ObservabilityForwarderStatus struct {
-	Enabled          bool       `json:"enabled"`
-	WebhookURL       string     `json:"webhook_url,omitempty"`
-	QueueDepth       int        `json:"queue_depth"`
-	EventsForwarded  int64      `json:"events_forwarded"`
-	EventsDropped    int64      `json:"events_dropped"`
-	BusEventsDropped int64      `json:"bus_events_dropped"`
-	DeadLetterCount  int64      `json:"dead_letter_count"`
-	LastForwardedAt  *time.Time `json:"last_forwarded_at,omitempty"`
-	LastError        *string    `json:"last_error,omitempty"`
+	Enabled               bool       `json:"enabled"`
+	WebhookURL            string     `json:"webhook_url,omitempty"`
+	QueueDepth            int        `json:"queue_depth"`
+	EventsForwarded       int64      `json:"events_forwarded"`
+	EventsDropped         int64      `json:"events_dropped"`
+	DeadLettered          int64      `json:"dead_lettered"`
+	BusEventsDropped      int64      `json:"bus_events_dropped"`
+	DeadLetterCount       int64      `json:"dead_letter_count"`
+	DeadLetterParkedCount int64      `json:"dead_letter_parked_count"`
+	LastForwardedAt       *time.Time `json:"last_forwarded_at,omitempty"`
+	LastError             *string    `json:"last_error,omitempty"`
 }
 
 // ObservabilityDeadLetterEntry represents an event that failed to deliver.

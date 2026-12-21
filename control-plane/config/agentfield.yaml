@@ -87,6 +87,9 @@ logging:
 #     url: ""                             # When set, webhook is managed by config (API POST/DELETE return 409)
 #     secret: ""                          # Optional HMAC-SHA256 signing secret (X-AgentField-Signature: sha256=<hex>)
 #     headers: {}                         # Optional map of custom HTTP headers
+#     auto_redrive: true                  # Automatically redrive DLQ on startup, recovery, config change, and sweep (default: true)
+#     auto_redrive_interval: "1m"         # Interval between periodic background DLQ sweeps while healthy (default: 1m)
+#     auto_redrive_max_retries: 10        # Max auto-redrive attempts beyond initial delivery attempts before parking rejected rows (default: 10, min: 1)
 
 storage:
   mode: "local"

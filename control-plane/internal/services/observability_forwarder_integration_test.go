@@ -19,6 +19,7 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -175,7 +176,8 @@ func TestIntegration_DeadLetterQueueFlow(t *testing.T) {
 	err := store.SetObservabilityWebhook(ctx, config)
 	require.NoError(t, err)
 
-	// Create forwarder with quick retries
+	// Create forwarder with quick retries (auto-redrive disabled to test manual redrive)
+	autoRedrive := false
 	cfg := ObservabilityForwarderConfig{
 		BatchSize:       1,
 		BatchTimeout:    50 * time.Millisecond,
@@ -183,6 +185,7 @@ func TestIntegration_DeadLetterQueueFlow(t *testing.T) {
 		MaxAttempts:     2,
 		RetryBackoff:    10 * time.Millisecond,
 		MaxRetryBackoff: 50 * time.Millisecond,
+		AutoRedrive:     &autoRedrive,
 		HTTPClient:      testHTTPClient(),
 	}
 	forwarder := NewObservabilityForwarder(store, cfg)
@@ -202,9 +205,10 @@ func TestIntegration_DeadLetterQueueFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, dlqCount, int64(0), "events should be in DLQ")
 
-	// Verify forwarder shows dropped events
+	// Verify forwarder counts DLQ events under DeadLettered, not EventsDropped
 	status := forwarder.GetStatus()
-	require.Greater(t, status.EventsDropped, int64(0))
+	require.Equal(t, int64(0), status.EventsDropped)
+	require.Greater(t, status.DeadLettered, int64(0))
 	require.Greater(t, status.DeadLetterCount, int64(0))
 
 	// Now make the server succeed
@@ -351,9 +355,9 @@ func TestIntegration_SignatureVerification(t *testing.T) {
 
 	secret := "test-verification-secret"
 	var (
-		mu             sync.Mutex
-		receivedSig    string
-		receivedBody   []byte
+		mu           sync.Mutex
+		receivedSig  string
+		receivedBody []byte
 	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -407,8 +411,8 @@ func TestIntegration_BatchAggregation(t *testing.T) {
 	store, ctx := setupIntegrationTest(t)
 
 	var (
-		mu           sync.Mutex
-		batchSizes   []int
+		mu         sync.Mutex
+		batchSizes []int
 	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -433,8 +437,8 @@ func TestIntegration_BatchAggregation(t *testing.T) {
 	require.NoError(t, err)
 
 	cfg := ObservabilityForwarderConfig{
-		BatchSize:    5,                     // Wait for 5 events
-		BatchTimeout: 10 * time.Second,      // Long timeout
+		BatchSize:    5,                // Wait for 5 events
+		BatchTimeout: 10 * time.Second, // Long timeout
 		WorkerCount:  1,
 		HTTPClient:   testHTTPClient(),
 	}
@@ -520,4 +524,170 @@ func TestIntegration_StoragePersistence(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 
 	require.Greater(t, atomic.LoadInt32(&receivedCount), beforeCount, "new forwarder should forward events")
+}
+
+// TestIntegration_RedrivePagination471Rows verifies that manual redrive against
+// real SQLite storage delivers all 471 rows in a single pass with zero skips.
+func TestIntegration_RedrivePagination471Rows(t *testing.T) {
+	store, ctx := setupIntegrationTest(t)
+
+	var mu sync.Mutex
+	delivered := make(map[string]int, 471)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		var batch types.ObservabilityEventBatch
+		require.NoError(t, json.Unmarshal(body, &batch))
+		mu.Lock()
+		for _, ev := range batch.Events {
+			delivered[ev.EventID]++
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	require.NoError(t, store.SetObservabilityWebhook(ctx, &types.ObservabilityWebhookConfig{
+		ID:      "global",
+		URL:     server.URL,
+		Enabled: true,
+	}))
+
+	const total = 471
+	batch := make([]types.ObservabilityEvent, total)
+	for i := 0; i < total; i++ {
+		batch[i] = types.ObservabilityEvent{
+			EventID:     uuid.New().String(),
+			EventType:   "execution_completed",
+			EventSource: "execution",
+			Timestamp:   time.Now().UTC().Format(time.RFC3339Nano),
+			Data:        map[string]interface{}{"seq": i},
+		}
+	}
+	require.NoError(t, store.AddBatchToDeadLetterQueue(ctx, batch, "receiver outage", 1))
+
+	autoRedrive := false
+	forwarder := NewObservabilityForwarder(store, ObservabilityForwarderConfig{
+		MaxAttempts:           1,
+		RetryBackoff:          5 * time.Millisecond,
+		MaxRetryBackoff:       20 * time.Millisecond,
+		SnapshotInterval:      -1,
+		ConfigRefreshInterval: -1,
+		DropWarningInterval:   -1,
+		AutoRedrive:           &autoRedrive,
+		HTTPClient:            testHTTPClient(),
+	})
+	require.NoError(t, forwarder.Start(ctx))
+	defer forwarder.Stop(ctx)
+
+	resp := forwarder.Redrive(ctx)
+	require.True(t, resp.Success, "redrive failed: %s", resp.Message)
+	require.Equal(t, total, resp.Processed)
+	require.Equal(t, 0, resp.Failed)
+
+	remaining, err := store.GetDeadLetterQueueCount(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), remaining)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, delivered, total)
+	for _, ev := range batch {
+		require.Equal(t, 1, delivered[ev.EventID])
+	}
+}
+
+func TestIntegration_RedriveIgnoresNonObservabilityDLQKind(t *testing.T) {
+	store, ctx := setupIntegrationTest(t)
+
+	var mu sync.Mutex
+	delivered := make(map[string]int)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		var batch types.ObservabilityEventBatch
+		require.NoError(t, json.Unmarshal(body, &batch))
+		mu.Lock()
+		for _, ev := range batch.Events {
+			delivered[ev.EventID]++
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	require.NoError(t, store.SetObservabilityWebhook(ctx, &types.ObservabilityWebhookConfig{
+		ID:      "global",
+		URL:     server.URL,
+		Enabled: true,
+	}))
+
+	// Insert an inbound_dispatch row directly into the shared DLQ table via GORM.
+	gormDB, err := store.GetGormDB()
+	require.NoError(t, err)
+	require.NoError(t, gormDB.WithContext(ctx).Create(&storage.ObservabilityDeadLetterQueueModel{
+		Kind:           "inbound_dispatch",
+		EventID:        "inbound-dispatch-row",
+		EventType:      "trigger_dispatch",
+		EventSource:    "trigger",
+		EventTimestamp: time.Now().UTC(),
+		Payload:        `{"trigger":"t1"}`,
+		ErrorMessage:   "dispatch failed",
+		RetryCount:     0,
+		CreatedAt:      time.Now().UTC(),
+	}).Error)
+
+	// Add 5 normal observability DLQ rows.
+	obsIDs := make([]string, 5)
+	for i := range obsIDs {
+		id := uuid.New().String()
+		obsIDs[i] = id
+		require.NoError(t, store.AddToDeadLetterQueue(ctx, &types.ObservabilityEvent{
+			EventID:     id,
+			EventType:   "execution_completed",
+			EventSource: "execution",
+			Timestamp:   time.Now().UTC().Format(time.RFC3339Nano),
+			Data:        map[string]interface{}{"seq": i},
+		}, "outage", 0))
+	}
+
+	forwarder := NewObservabilityForwarder(store, ObservabilityForwarderConfig{
+		BatchSize:             5,
+		BatchTimeout:          15 * time.Millisecond,
+		MaxAttempts:           1,
+		RetryBackoff:          10 * time.Millisecond,
+		MaxRetryBackoff:       30 * time.Millisecond,
+		SnapshotInterval:      -1,
+		ConfigRefreshInterval: -1,
+		DropWarningInterval:   -1,
+		AutoRedriveInterval:   -1,
+		HTTPClient:            testHTTPClient(),
+	})
+	require.NoError(t, forwarder.Start(ctx))
+	defer forwarder.Stop(ctx)
+
+	// Start-time auto-redrive delivers all 5 observability rows and leaves the inbound_dispatch row untouched.
+	require.Eventually(t, func() bool {
+		c, err := store.GetDeadLetterQueueCount(ctx)
+		if err != nil || c != 0 {
+			return false
+		}
+		mu.Lock()
+		n := len(delivered)
+		mu.Unlock()
+		return n == len(obsIDs)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	mu.Lock()
+	require.Equal(t, 0, delivered["inbound-dispatch-row"], "inbound_dispatch row must never be posted to observability webhook")
+	for _, id := range obsIDs {
+		require.Equal(t, 1, delivered[id])
+	}
+	mu.Unlock()
+
+	var inboundRemaining int64
+	require.NoError(t, gormDB.WithContext(ctx).Model(&storage.ObservabilityDeadLetterQueueModel{}).
+		Where("kind = ?", "inbound_dispatch").Count(&inboundRemaining).Error)
+	require.Equal(t, int64(1), inboundRemaining, "inbound_dispatch row must not be deleted by observability redrive")
 }
