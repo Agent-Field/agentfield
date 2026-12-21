@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 <!-- changelog:entries -->
 
+## [0.1.148-rc.35] - 2026-12-21
+
+
+### Fixed
+
+- Fix(observability): lose no webhook events while the receiver is down, and redrive them automatically (#1341)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> (07a2a9f)
+
+
+
+### Other
+
+- Factory rules: test and prove a documentation-only change by checking its claims (#1337)
+
+The docs job for #1226 ran the Go and Python suites (no C compiler, no
+pytest, go test at the root without a go.mod), failed on the unchanged base
+too, and stopped twice for a person over a Markdown change. For a change that
+touches only documentation, Test and Proof now check every path, command and
+version the text names against the repository, and the testability check
+passes on that. Go tests run inside a module, not at the root.
+
+
+Claude-Session: https://claude.ai/code/session_01WwAC8SANVuc9SXQEtdaRHG
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com> (b71a1d6)
+
 ## [0.1.148-rc.34] - 2026-12-17
 
 
