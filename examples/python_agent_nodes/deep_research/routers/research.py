@@ -31,7 +31,16 @@ KEENABLE_MAX_RESULTS = 5
 # matches the Tavily path.
 OUTCRAWL_SEARCH_URL = "https://api.outcrawl.ai/v1/search"
 OUTCRAWL_MAX_RESULTS = 5
-SUPPORTED_SEARCH_PROVIDERS = ("tavily", "parallel", "serply", "keenable", "outcrawl")
+WEBROUTER_KEYLESS_CHAIN = ("you-mcp", "exa-mcp", "parallel-mcp")
+WEBROUTER_MAX_RESULTS = 5
+SUPPORTED_SEARCH_PROVIDERS = (
+    "tavily",
+    "parallel",
+    "serply",
+    "keenable",
+    "outcrawl",
+    "webrouter",
+)
 
 
 def _search_provider() -> str:
@@ -431,6 +440,54 @@ async def _execute_outcrawl_search(queries: List[str]) -> list[dict]:
     return all_results
 
 
+async def _execute_webrouter_search(queries: List[str]) -> list[dict]:
+    if not queries:
+        return []
+
+    try:
+        from web_router import AsyncWebRouter, WebRouterError
+    except ModuleNotFoundError as exc:
+        if exc.name != "web_router":
+            raise
+        raise ImportError(
+            'WebRouter search requires Python 3.11+ and pip install "webrouter>=0.17".'
+        ) from exc
+
+    all_results = []
+    async with AsyncWebRouter(
+        "auto",
+        use_environment=False,
+        provider_config={"auto": {"chain": WEBROUTER_KEYLESS_CHAIN}},
+    ) as router:
+        for query in queries:
+            try:
+                response = await router.search(
+                    query,
+                    max_results=WEBROUTER_MAX_RESULTS,
+                    timeout=30,
+                    data_apis=False,
+                )
+            except WebRouterError as exc:
+                all_results.append({"error": str(exc), "query": query})
+                continue
+
+            all_results.append(
+                {
+                    "results": [
+                        {
+                            "title": hit.title or hit.url,
+                            "url": hit.url,
+                            "content": hit.description or hit.content,
+                            "raw_content": hit.content or hit.description,
+                        }
+                        for hit in response.results[:WEBROUTER_MAX_RESULTS]
+                        if hit.url.strip()
+                    ]
+                }
+            )
+    return all_results
+
+
 @research_router.reasoner()
 async def generate_search_queries(
     task_description: str,
@@ -489,6 +546,8 @@ async def execute_search(queries: List[str]) -> dict:
         all_results = await _execute_keenable_search(queries)
     elif provider == "outcrawl":
         all_results = await _execute_outcrawl_search(queries)
+    elif provider == "webrouter":
+        all_results = await _execute_webrouter_search(queries)
     else:
         all_results = _execute_tavily_search(queries)
 

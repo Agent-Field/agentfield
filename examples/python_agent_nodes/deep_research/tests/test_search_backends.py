@@ -397,6 +397,106 @@ class SearchProviderTests(unittest.TestCase):
 
 
 class AsyncSearchProviderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_webrouter_empty_queries_need_no_optional_package(self):
+        with (
+            patch.dict(os.environ, {"SEARCH_PROVIDER": "webrouter"}, clear=True),
+            patch.dict(sys.modules, {"web_router": None}),
+        ):
+            self.assertEqual(
+                await research.execute_search([]), {"results": [], "queries": []}
+            )
+            with self.assertRaisesRegex(ImportError, "webrouter>=0.17"):
+                await research.execute_search(["query"])
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("web_router"), "install the optional WebRouter package"
+    )
+    async def test_webrouter_recovers_through_real_keyless_chain(self):
+        import httpx
+        import web_router
+
+        requests = []
+        router_class = web_router.AsyncWebRouter
+        exa_result = {
+            "title": "Fixture result",
+            "url": "https://example.com/result",
+            "text": "Fixture content",
+        }
+
+        def respond(request):
+            arguments = json.loads(request.content)["params"]["arguments"]
+            query = arguments.get("query") or arguments["objective"]
+            requests.append((query, request.url.host))
+            self.assertNotIn("authorization", request.headers)
+            self.assertNotIn("x-api-key", request.headers)
+            self.assertNotIn("cookie", request.headers)
+
+            if query == "unavailable" or request.url.host == "api.you.com":
+                return httpx.Response(400, json={"error": "fixture failure"})
+            self.assertEqual(request.url.host, "mcp.exa.ai")
+            payload = {"results": [exa_result]}
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(payload)}]
+                    },
+                },
+            )
+
+        def router_with_transport(*args, provider_config, use_environment, **kwargs):
+            self.assertIs(use_environment, False)
+            transport = httpx.MockTransport(respond)
+            config = {
+                **provider_config,
+                "you-mcp": {"transport": transport},
+                "exa-mcp": {"transport": transport},
+                "parallel-mcp": {"transport": transport},
+            }
+            return router_class(
+                *args, provider_config=config, use_environment=use_environment, **kwargs
+            )
+
+        environment = {
+            "SEARCH_PROVIDER": " WebRouter ",
+            "TAVILY_API_KEY": "fixture-tavily-key",
+            "EXA_API_KEY": "fixture-exa-key",
+            "PARALLEL_API_KEY": "fixture-parallel-key",
+        }
+        queries = ["unavailable", "recoverable"]
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch.object(web_router, "AsyncWebRouter", router_with_transport),
+        ):
+            result = await research.execute_search(queries)
+
+        self.assertEqual(
+            requests,
+            [
+                ("unavailable", "api.you.com"),
+                ("unavailable", "mcp.exa.ai"),
+                ("unavailable", "search.parallel.ai"),
+                ("recoverable", "api.you.com"),
+                ("recoverable", "mcp.exa.ai"),
+            ],
+        )
+        self.assertEqual(
+            result,
+            {
+                "queries": queries,
+                "results": [
+                    {
+                        "title": "Fixture result",
+                        "url": "https://example.com/result",
+                        "content": "Fixture content",
+                        "raw_content": "Fixture content",
+                    }
+                ],
+            },
+        )
+
     async def test_execute_search_routes_to_parallel_without_tavily_key(self):
         async def fake_parallel(queries):
             self.assertEqual(queries, ["query"])
