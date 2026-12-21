@@ -270,7 +270,7 @@ func TestRouterRedactsAPIKeyInAccessAndRecoveryLogs(t *testing.T) {
 		panic("unexpected failure")
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/executions/exec-1/events?api_key=sse-secret-value&cursor=7", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/executions/exec-1/events?api_key=sse-secret-value&%61pi_key=encoded-secret&cursor=7", nil)
 	req.Header.Set("X-API-Key", "header-secret-value")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -278,6 +278,8 @@ func TestRouterRedactsAPIKeyInAccessAndRecoveryLogs(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
 	for _, output := range []string{ginOut.String(), logOut.String()} {
 		require.NotContains(t, output, "sse-secret-value")
+		require.NotContains(t, output, "encoded-secret")
+		require.Contains(t, output, "%61pi_key=REDACTED")
 		require.NotContains(t, output, "header-secret-value")
 		require.Contains(t, output, "REDACTED")
 		require.Contains(t, output, "cursor=7")

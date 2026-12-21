@@ -75,7 +75,7 @@ func GinLogger() gin.HandlerFunc {
 
 var ownerProofToken = regexp.MustCompile(`afo1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
 var sensitiveHeaderLine = regexp.MustCompile(`(?mi)^((?:X-AgentField-Run-Owner-Proof|X-API-Key|X-Admin-Token|X-Connector-Token|Authorization):[ \t]*)[^\r\n]*`)
-var sensitiveQueryInDump = regexp.MustCompile(`(?i)([?&](?:api_key|api%5fkey|x-agentfield-run-owner-proof|x-api-key|x-admin-token|x-connector-token)=)[^&\s\r\n]+`)
+var queryFieldInDump = regexp.MustCompile(`[?&][^?&=\s]+=[^&\s]*`)
 
 func isSensitiveQueryKey(key string) bool {
 	return strings.EqualFold(key, "api_key") ||
@@ -128,7 +128,10 @@ type sensitiveLogWriter struct {
 
 func (w sensitiveLogWriter) Write(p []byte) (int, error) {
 	safe := sensitiveHeaderLine.ReplaceAll(p, []byte("${1}REDACTED"))
-	safe = sensitiveQueryInDump.ReplaceAll(safe, []byte("${1}REDACTED"))
+	safe = queryFieldInDump.ReplaceAllFunc(safe, func(field []byte) []byte {
+		// Preserve the leading ? or & and apply the same decoding rules as GinLogger.
+		return []byte(string(field[:1]) + redactSensitiveQuery(string(field[1:])))
+	})
 	safe = ownerProofToken.ReplaceAll(safe, []byte("REDACTED"))
 	n, err := w.dest.Write(safe)
 	if err == nil && n != len(safe) {
