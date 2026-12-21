@@ -370,6 +370,7 @@ type SSEDecoder struct {
 	accumulated []byte
 	buf         []byte
 	readErr     error
+	afterCR     bool
 }
 
 // NewSSEDecoder creates a new SSE decoder.
@@ -383,12 +384,9 @@ func NewSSEDecoder(r io.Reader) *SSEDecoder {
 // Decode reads and decodes the next SSE chunk.
 func (d *SSEDecoder) Decode() (StreamChunk, error) {
 	for {
-		// First check if we already have a complete message in accumulated buffer
-		// SSE allows CRLF line endings; normalize so "\r\n\r\n" separates events too.
-		data := strings.ReplaceAll(string(d.accumulated), "\r\n", "\n")
-		if idx := strings.Index(data, "\n\n"); idx >= 0 {
-			message := data[:idx]
-			d.accumulated = []byte(data[idx+2:])
+		if idx := bytes.Index(d.accumulated, []byte("\n\n")); idx >= 0 {
+			message := string(d.accumulated[:idx])
+			d.accumulated = d.accumulated[idx+2:]
 
 			// SSE fields may appear in any order. Join data fields with newlines,
 			// ignoring comments and metadata such as event, id, and retry.
@@ -436,7 +434,19 @@ func (d *SSEDecoder) Decode() (StreamChunk, error) {
 		// usage-accounting chunk) are silently dropped.
 		n, err := d.reader.Read(d.buf)
 		if n > 0 {
-			d.accumulated = append(d.accumulated, d.buf[:n]...)
+			// SSE accepts CR, LF and CRLF. Emit a newline immediately on CR
+			// and skip a following LF even if it arrives in the next read.
+			for _, b := range d.buf[:n] {
+				if d.afterCR && b == '\n' {
+					d.afterCR = false
+					continue
+				}
+				d.afterCR = b == '\r'
+				if d.afterCR {
+					b = '\n'
+				}
+				d.accumulated = append(d.accumulated, b)
+			}
 			d.readErr = err
 			continue
 		}
