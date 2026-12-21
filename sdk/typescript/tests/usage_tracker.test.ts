@@ -9,6 +9,7 @@ import {
   usageSummaryOrNull
 } from '../src/usage/costTracker.js';
 import {
+  extractCostFromRawBody,
   extractProviderCostUsd,
   extractTokenUsage,
   recordAiSdkUsage
@@ -200,6 +201,52 @@ describe('AI SDK usage extraction', () => {
     expect(
       extractProviderCostUsd({ providerMetadata: { openrouter: { usage: { cost: 0.4 } } } })
     ).toBe(0.4);
+  });
+
+  it('falls back to response.body.usage.cost while giving usage.raw.cost (including 0) precedence', () => {
+    expect(
+      extractProviderCostUsd({
+        steps: [
+          { usage: { raw: { cost: 0.01 } }, response: { body: { usage: { cost: 0.99 } } } },
+          { usage: {}, response: { body: { usage: { cost: 0.02 } } } }
+        ]
+      })
+    ).toBeCloseTo(0.03, 10);
+
+    expect(
+      extractProviderCostUsd({
+        steps: [{ usage: { raw: { cost: 0 } }, response: { body: { usage: { cost: 0.5 } } } }]
+      })
+    ).toBe(0);
+
+    expect(
+      extractProviderCostUsd({
+        usage: {},
+        response: { body: { usage: { cost: 0.015 } } }
+      })
+    ).toBe(0.015);
+
+    expect(
+      extractProviderCostUsd({
+        usage: { raw: { cost: 0 } },
+        response: { body: { usage: { cost: 0.5 } } }
+      })
+    ).toBe(0);
+  });
+
+  it('validates extractCostFromRawBody strictly', () => {
+    expect(extractCostFromRawBody({ usage: { cost: 0 } })).toBe(0);
+    expect(extractCostFromRawBody({ usage: { cost: 0.0125 } })).toBe(0.0125);
+    expect(extractCostFromRawBody({ usage: { cost: -0.01 } })).toBeNull();
+    expect(extractCostFromRawBody({ usage: { cost: Number.NaN } })).toBeNull();
+    expect(extractCostFromRawBody({ usage: { cost: Number.POSITIVE_INFINITY } })).toBeNull();
+    expect(extractCostFromRawBody({ usage: { cost: '0.01' } })).toBeNull();
+    expect(extractCostFromRawBody({ usage: null })).toBeNull();
+    expect(extractCostFromRawBody({})).toBeNull();
+    expect(extractCostFromRawBody(null)).toBeNull();
+    expect(extractCostFromRawBody(undefined)).toBeNull();
+    expect(extractCostFromRawBody('raw')).toBeNull();
+    expect(extractCostFromRawBody(123)).toBeNull();
   });
 
   it('records into the current execution tracker with reasoner attribution', () => {

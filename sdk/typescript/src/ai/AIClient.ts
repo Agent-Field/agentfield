@@ -25,7 +25,7 @@ import {
 import { withOpenRouterUsageInclude } from './openrouterUsage.js';
 import { ExecutionContext } from '../context/ExecutionContext.js';
 import { routingProvider as classifyRoutingProvider } from '../usage/routingProvider.js';
-import { recordAiSdkUsage } from '../usage/aiUsage.js';
+import { extractCostFromRawBody, recordAiSdkUsage } from '../usage/aiUsage.js';
 import {
   audioMediaType,
   guessUrlMimeType,
@@ -88,10 +88,12 @@ export interface AIRequestOptions {
 export type AIStream = AsyncIterable<string>;
 
 async function* textFromFullStream(
-  parts: AsyncIterable<{ type: string; text?: string; error?: unknown }>
+  parts: AsyncIterable<{ type: string; text?: string; error?: unknown; rawValue?: unknown }>,
+  onRawChunk?: (rawValue: unknown) => void
 ): AsyncGenerator<string> {
   for await (const part of parts) {
     if (part.type === 'error') throw part.error;
+    if (part.type === 'raw') onRawChunk?.(part.rawValue);
     if (part.type === 'text-delta' && part.text) yield part.text;
   }
 }
@@ -174,6 +176,8 @@ export class AIClient {
   async stream(prompt: string, options: AIRequestOptions = {}): Promise<AIStream> {
     const { provider, modelName, routingProvider } = this.resolveModelChoice(options);
     const tracker = ExecutionContext.getCurrent()?.costTracker;
+    const includeRawChunks =
+      Boolean(tracker) && isOpenRouterRequest({ provider, model: modelName, baseUrl: this.config.baseUrl });
     const buildModel = () => this.buildModel(options);
     const requestPrompt = this.buildPrompt(prompt, options.content);
     const startStream = () =>
@@ -182,7 +186,8 @@ export class AIClient {
         prompt: requestPrompt,
         system: options.system,
         temperature: temperatureForModel(modelName, options.temperature ?? this.config.temperature),
-        maxOutputTokens: options.maxTokens ?? this.config.maxTokens
+        maxOutputTokens: options.maxTokens ?? this.config.maxTokens,
+        ...(includeRawChunks ? { includeRawChunks: true } : {})
       });
     // Rate-limit errors surface while the stream is read. Retry only until the
     // first chunk has arrived, so a retry can never duplicate emitted output.
@@ -191,11 +196,19 @@ export class AIClient {
         // Created inside the retry wrapper so an open circuit breaker blocks
         // the request instead of firing it before the check.
         const result = startStream();
+        let lastRawUsageBody: unknown;
+        const onRawChunk = tracker
+          ? (rawValue: unknown) => {
+              if (extractCostFromRawBody(rawValue) !== null) {
+                lastRawUsageBody = rawValue;
+              }
+            }
+          : undefined;
         // streamText turns provider errors (e.g. 429) into `error` parts that
         // textStream silently drops, so read fullStream and rethrow them.
-        const iterator = textFromFullStream(result.fullStream)[Symbol.asyncIterator]();
+        const iterator = textFromFullStream(result.fullStream, onRawChunk)[Symbol.asyncIterator]();
         try {
-          return { result, iterator, first: await iterator.next() };
+          return { result, iterator, first: await iterator.next(), getRawUsageBody: () => lastRawUsageBody };
         } catch (error) {
           await iterator.return?.(undefined);
           throw error;
@@ -215,8 +228,21 @@ export class AIClient {
         if (tracker) {
           try {
             const usage = await opened.result.totalUsage;
-            if (usage) recordAiSdkUsage({ source: { totalUsage: usage }, model: modelName, provider, routingProvider, tracker });
-            else tracker.record({ model: modelName, provider, routingProvider, usageStatus: 'missing' });
+            const rawUsageBody = opened.getRawUsageBody();
+            if (usage) {
+              recordAiSdkUsage({
+                source:
+                  rawUsageBody !== undefined
+                    ? { totalUsage: usage, response: { body: rawUsageBody } }
+                    : { totalUsage: usage },
+                model: modelName,
+                provider,
+                routingProvider,
+                tracker
+              });
+            } else {
+              tracker.record({ model: modelName, provider, routingProvider, usageStatus: 'missing' });
+            }
           } catch {
             tracker.record({ model: modelName, provider, routingProvider, usageStatus: 'missing' });
           }
