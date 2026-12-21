@@ -2,15 +2,18 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"strings"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/events"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -265,6 +268,118 @@ func (ls *LocalStorage) ConvertTriggerToUIManaged(ctx context.Context, triggerID
 	}
 	if res.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+const (
+	inboundEventIdempotencyIndexName = "idx_inbound_events_idempotency"
+	inboundEventIdempotencyIndexDDL  = `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbound_events_idempotency ON inbound_events(source_name, idempotency_key) WHERE idempotency_key <> ''`
+)
+
+func inboundEventIdempotencyIndexLockKey() int64 {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte("agentfield:inbound-events-idempotency-index"))
+	return int64(hash.Sum64())
+}
+
+func isSQLitePartialUniqueIndexDDL(ddl string) bool {
+	upper := strings.ToUpper(ddl)
+	return strings.Contains(upper, "CREATE UNIQUE INDEX") && strings.Contains(upper, "WHERE")
+}
+
+func (ls *LocalStorage) inboundEventIdempotencyIndexStatus(ctx context.Context, run executionVCStmtRunner) (exists bool, validPartialUnique bool, err error) {
+	if ls.mode == "postgres" {
+		var isUnique, isValid, hasPred bool
+		err := run.QueryRowContext(ctx, `
+			SELECT i.indisunique, i.indisvalid, i.indpred IS NOT NULL
+			FROM pg_index i
+			JOIN pg_class c ON c.oid = i.indexrelid
+			WHERE c.relname = ?
+			  AND i.indrelid = 'inbound_events'::regclass`,
+			inboundEventIdempotencyIndexName,
+		).Scan(&isUnique, &isValid, &hasPred)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, false, nil
+		}
+		if err != nil {
+			return false, false, fmt.Errorf("check postgres inbound_events idempotency index: %w", err)
+		}
+		return true, isUnique && isValid && hasPred, nil
+	}
+
+	var ddl string
+	err = run.QueryRowContext(ctx,
+		`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'index' AND name = ?`,
+		inboundEventIdempotencyIndexName,
+	).Scan(&ddl)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("check sqlite inbound_events idempotency index: %w", err)
+	}
+	return true, isSQLitePartialUniqueIndexDDL(ddl), nil
+}
+
+// ensureInboundEventIdempotencyIndex enforces the partial unique index on
+// inbound_events(source_name, idempotency_key) WHERE idempotency_key <> '' on
+// both SQLite and PostgreSQL.
+//
+// Older builds let GORM AutoMigrate create a non-unique index with the same
+// name, which silently turned the migration's CREATE UNIQUE INDEX IF NOT EXISTS
+// into a no-op. If a colliding non-unique, non-partial, or invalid index is
+// found, it is replaced inside a single transaction so existing duplicates fail
+// cleanly with the previous index intact.
+func (ls *LocalStorage) ensureInboundEventIdempotencyIndex(ctx context.Context) error {
+	exists, valid, err := ls.inboundEventIdempotencyIndexStatus(ctx, ls.db)
+	if err != nil {
+		return err
+	}
+	if valid {
+		return nil
+	}
+
+	tx, err := ls.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin inbound_events idempotency index tx: %w", err)
+	}
+	defer rollbackTx(tx, "ensureInboundEventIdempotencyIndex")
+
+	if ls.mode == "postgres" {
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?)", inboundEventIdempotencyIndexLockKey()); err != nil {
+			return fmt.Errorf("lock inbound_events idempotency index build: %w", err)
+		}
+		// Another replica may have replaced the index while this one waited.
+		exists, valid, err = ls.inboundEventIdempotencyIndexStatus(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if valid {
+			return nil
+		}
+	}
+
+	if exists {
+		if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS `+inboundEventIdempotencyIndexName); err != nil {
+			return fmt.Errorf("drop legacy inbound_events idempotency index: %w", err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, inboundEventIdempotencyIndexDDL); err != nil {
+		var pgErr *pgconn.PgError
+		if (errors.As(err, &pgErr) && pgErr.Code == "23505") ||
+			strings.Contains(err.Error(), "UNIQUE constraint failed: inbound_events.") {
+			return fmt.Errorf("create inbound_events idempotency unique index: %w. "+
+				"Back up the database and resolve duplicate deliveries before restarting. "+
+				"Find them with: SELECT source_name, idempotency_key, COUNT(*) FROM inbound_events "+
+				"WHERE idempotency_key <> '' GROUP BY source_name, idempotency_key HAVING COUNT(*) > 1", err)
+		}
+		return fmt.Errorf("create inbound_events idempotency unique index: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit inbound_events idempotency index tx: %w", err)
 	}
 	return nil
 }
