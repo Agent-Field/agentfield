@@ -70,9 +70,9 @@ check_prerequisites() {
         major_version=$(echo "$go_version" | cut -d. -f1)
         minor_version=$(echo "$go_version" | cut -d. -f2)
 
-        if [ "$major_version" -lt 1 ] || ([ "$major_version" -eq 1 ] && [ "$minor_version" -lt 16 ]); then
-            print_error "Go 1.16+ required for embed support. Current: $go_version"
-            missing_deps+=("Go 1.16+ (current: $go_version)")
+        if [ "$major_version" -lt 1 ] || ([ "$major_version" -eq 1 ] && [ "$minor_version" -lt 26 ]); then
+            print_error "Go 1.26+ required to build the control plane. Current: $go_version"
+            missing_deps+=("Go 1.26+ (current: $go_version)")
         else
             print_success "Go version: $go_version"
         fi
