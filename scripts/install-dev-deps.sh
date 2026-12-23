@@ -10,7 +10,7 @@ if command -v go >/dev/null 2>&1; then
   go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
   go install github.com/pressly/goose/v3/cmd/goose@latest
 else
-  echo "Go not found. Install Go 1.23+ and rerun this script."
+  echo "Go not found. Install Go 1.26+ and rerun this script."
 fi
 
 echo "==> Installing Python dependencies"

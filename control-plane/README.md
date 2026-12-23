@@ -4,7 +4,7 @@ The AgentField control plane orchestrates agent workflows, manages verifiable cr
 
 ## Requirements
 
-- Go 1.23+
+- Go 1.26+
 - Node.js 20+ (for the web UI under `web/client`)
 - PostgreSQL 15+
 

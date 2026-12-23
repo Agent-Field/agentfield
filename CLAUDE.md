@@ -14,7 +14,7 @@ AgentField is a Kubernetes-style control plane for AI agents. It provides produc
 ## Development Setup
 
 ### Prerequisites
-- Go 1.23+
+- Go 1.26+ (control plane)
 - Python 3.8+
 - Node.js 20+
 - PostgreSQL 15+ (for PostgreSQL storage mode)
