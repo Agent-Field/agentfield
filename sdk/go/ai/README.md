@@ -248,6 +248,34 @@ only and never reroutes a request on its own:
 Model: "cloudgpu/deepseek-v4-flash"  // sent as deepseek-v4-flash
 ```
 
+### TrustedRouter Configuration
+
+TrustedRouter is an OpenAI-compatible router for models from many vendors, so
+wiring it up is a base URL and a model id:
+
+```go
+aiConfig := &ai.Config{
+    APIKey:      os.Getenv("TRUSTEDROUTER_API_KEY"),
+    BaseURL:     "https://api.trustedrouter.com/v1",
+    Model:       "deepseek/deepseek-v4-flash", // id as returned by GET /models
+    Temperature: 0.7,
+    MaxTokens:   4096,
+}
+```
+
+`ai.DefaultConfig()` picks this up from `TRUSTEDROUTER_API_KEY` automatically.
+A key from a provider already configured in the environment keeps precedence.
+With no `AI_MODEL` set, the default falls back to `deepseek/deepseek-v4-flash`,
+so a TrustedRouter-only environment works out of the box. Set `AI_MODEL` to any
+chat model id from the public list at
+https://api.trustedrouter.com/v1/models (no key needed), for example
+`google/gemini-4-hydrogen`, `moonshotai/kimi-k3.1-pro`, `x-ai/grok-4.7` or
+`z-ai/glm-5.4`. If you route TrustedRouter through a custom `AI_BASE_URL` the
+SDK cannot recognize as TrustedRouter (a proxy), set `AI_MODEL` yourself.
+
+Model ids are sent unchanged. There is no routing prefix to strip:
+`trustedrouter/auto` and similar ids are models in the catalog.
+
 ### Rate Limiting & Circuit Breaker
 
 The client can automatically retry rate-limited AI calls (HTTP 429/503, or

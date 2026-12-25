@@ -27,10 +27,19 @@ const defaultRuncrateBaseURL = "https://api.runcrate.ai/v1"
 // names, e.g. "deepseek-v4-flash".
 const defaultCloudGPUBaseURL = "https://cloudgpu.app/v1"
 
+// defaultTrustedRouterBaseURL is TrustedRouter's OpenAI-compatible endpoint.
+// Model ids are `vendor/name` strings, e.g. "deepseek/deepseek-v4-flash".
+const defaultTrustedRouterBaseURL = "https://api.trustedrouter.com/v1"
+
+// defaultTrustedRouterModel is the model DefaultConfig falls back to when the
+// configuration selects TrustedRouter and AI_MODEL is unset. The full list
+// comes from GET /v1/models on the TrustedRouter base URL.
+const defaultTrustedRouterModel = "deepseek/deepseek-v4-flash"
+
 // Config holds AI/LLM configuration for making API calls.
 type Config struct {
 	// API Key for the selected provider: OpenAI, Infron,
-	// IO Intelligence (io.net), Runcrate, CloudGPU, or OpenRouter
+	// IO Intelligence (io.net), Runcrate, CloudGPU, TrustedRouter, or OpenRouter
 	APIKey string
 
 	// BaseURL can be either OpenAI or OpenRouter endpoint
@@ -40,6 +49,7 @@ type Config struct {
 	// IO Intelligence (io.net): https://api.intelligence.io.solutions/api/v1
 	// Runcrate: https://api.runcrate.ai/v1
 	// CloudGPU: https://cloudgpu.app/v1
+	// TrustedRouter: https://api.trustedrouter.com/v1
 	BaseURL string
 
 	// Default model to use (e.g., "gpt-4o", "openai/gpt-4o" for OpenRouter)
@@ -83,12 +93,13 @@ type Config struct {
 // - IONET_API_KEY
 // - RUNCRATE_API_KEY
 // - CLOUDGPU_API_KEY
+// - TRUSTEDROUTER_API_KEY
 // - AI_BASE_URL (defaults to OpenAI)
 // - AI_MODEL (defaults to gpt-4o, or to a provider model for io.net/Runcrate)
 //
 // A provider key that was already honored keeps precedence, so adding a
-// gateway key (Infron, IO Intelligence, Runcrate, CloudGPU) to an existing
-// environment never silently reroutes it.
+// gateway key (Infron, IO Intelligence, Runcrate, CloudGPU, TrustedRouter)
+// to an existing environment never silently reroutes it.
 func DefaultConfig() *Config {
 	apiKey := os.Getenv("OPENAI_API_KEY")
 	baseURL := "https://api.openai.com/v1"
@@ -127,6 +138,15 @@ func DefaultConfig() *Config {
 	if cloudgpuKey := os.Getenv("CLOUDGPU_API_KEY"); cloudgpuKey != "" && apiKey == "" {
 		apiKey = cloudgpuKey
 		baseURL = defaultCloudGPUBaseURL
+	}
+
+	// Check for TrustedRouter configuration, with the same precedence rule: a
+	// key from a provider already configured in the environment keeps
+	// precedence, so adding TRUSTEDROUTER_API_KEY never silently reroutes an
+	// existing deployment.
+	if trustedRouterKey := os.Getenv("TRUSTEDROUTER_API_KEY"); trustedRouterKey != "" && apiKey == "" {
+		apiKey = trustedRouterKey
+		baseURL = defaultTrustedRouterBaseURL
 	}
 
 	// Check for OpenRouter configuration
@@ -181,6 +201,11 @@ func DefaultConfig() *Config {
 		// The global default model is not in CloudGPU's catalog, so fall back
 		// to a CloudGPU id. An explicit AI_MODEL always wins.
 		cfg.Model = defaultCloudGPUModel
+	}
+	if modelDefaulted && cfg.IsTrustedRouter() {
+		// TrustedRouter serves vendor-prefixed ids, so the bare gpt-4o fallback
+		// does not match its catalog. An explicit AI_MODEL always wins.
+		cfg.Model = defaultTrustedRouterModel
 	}
 	return cfg
 }
@@ -247,6 +272,15 @@ func (c *Config) IsRuncrate() bool {
 func (c *Config) IsCloudGPU() bool {
 	return strings.Contains(strings.ToLower(c.BaseURL), "cloudgpu.app") ||
 		strings.HasPrefix(strings.ToLower(c.Model), cloudgpuModelPrefix)
+}
+
+// IsTrustedRouter returns true if the base URL is for TrustedRouter.
+//
+// Unlike the other gateways there is no model-prefix marker: TrustedRouter
+// serves real models under "trustedrouter/" (e.g. "trustedrouter/auto"), so
+// that prefix belongs to the model id and must reach the wire unchanged.
+func (c *Config) IsTrustedRouter() bool {
+	return strings.Contains(strings.ToLower(c.BaseURL), "api.trustedrouter.com")
 }
 
 // RateLimitEnabled reports whether automatic rate-limit retries are configured.
