@@ -185,6 +185,8 @@ func (c *Client) sendRequest(ctx context.Context, req *Request, body []byte) (*R
 		applyOpenRouterAttributionHeaders(httpReq.Header, c.config.SiteURL, c.config.SiteName)
 	case c.config.IsInfron():
 		applyInfronAttributionHeaders(httpReq.Header, c.config.SiteURL, c.config.SiteName)
+	case c.config.IsTrustedRouter():
+		applyTrustedRouterAttributionHeaders(httpReq.Header)
 	}
 
 	// Execute request
@@ -241,6 +243,8 @@ func (c *Client) openStream(ctx context.Context, req *Request, body []byte) (*ht
 		applyOpenRouterAttributionHeaders(httpReq.Header, c.config.SiteURL, c.config.SiteName)
 	case c.config.IsInfron():
 		applyInfronAttributionHeaders(httpReq.Header, c.config.SiteURL, c.config.SiteName)
+	case c.config.IsTrustedRouter():
+		applyTrustedRouterAttributionHeaders(httpReq.Header)
 	}
 
 	// http.Client.Timeout covers reading the whole body, which would cut off

@@ -509,6 +509,14 @@ Runcrate is OpenAI-compatible (Chat Completions) and serves Hugging Face-style `
 
 CloudGPU is OpenAI-compatible (Chat Completions) and serves bare model ids (`deepseek-v4-flash`, `glm-5.3`, `kimi-k3`; the exact list comes from `GET /models` on the configured base URL). A `cloudgpu/` prefix is accepted as a routing marker for callers that select the gateway by model string, and is stripped before the request is sent, since the endpoint serves the bare id. The marker rewrites the model string only and never reroutes a request on its own; the base URL still follows the provider-key precedence above.
 
+### TrustedRouter
+
+- `TRUSTEDROUTER_API_KEY`: API key for TrustedRouter. When it is the only provider key set, the Go SDK's `ai.DefaultConfig()` points at `https://api.trustedrouter.com/v1`. `OPENAI_API_KEY`, `INFRON_API_KEY`, `IONET_API_KEY`, `RUNCRATE_API_KEY`, `CLOUDGPU_API_KEY` and `OPENROUTER_API_KEY` all keep precedence over it, so adding this key never reroutes an existing deployment. When `AI_MODEL` is unset, the model defaults to `deepseek/deepseek-v4-flash`; routing through a custom `AI_BASE_URL` the SDK cannot recognize as TrustedRouter requires setting `AI_MODEL`.
+
+TrustedRouter is OpenAI-compatible (Chat Completions) and serves `vendor/name` model ids (`deepseek/deepseek-v4-flash`, `google/gemini-4-hydrogen`, `z-ai/glm-5.4`). Any chat model id from the public list at `https://api.trustedrouter.com/v1/models` works in `AI_MODEL`. Ids are sent unchanged, including `trustedrouter/auto` and other models published under `trustedrouter/`.
+
+Attribution is sent as `X-Title: AgentField AI` and `HTTP-Referer: https://agentfield.ai`, with no configured values. `AGENTFIELD_OPENROUTER_ATTRIBUTION=false` disables it.
+
 ### Harness (SDKs)
 
 - `AGENTFIELD_HARNESS_DEPTH`: Marks subprocesses running inside an AgentField
