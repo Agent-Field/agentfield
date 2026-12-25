@@ -74,6 +74,17 @@ func applyOpenRouterAttributionHeaders(header http.Header, siteURL, siteName str
 	}
 }
 
+// applyTrustedRouterAttributionHeaders identifies AgentField to TrustedRouter.
+// Only the fixed AgentField defaults are sent, never configured site values, and
+// the OpenRouter opt-out applies here too.
+func applyTrustedRouterAttributionHeaders(header http.Header) {
+	if !openRouterAttributionEnabled() {
+		return
+	}
+	header.Set("HTTP-Referer", defaultOpenRouterSiteURL)
+	header.Set("X-Title", defaultOpenRouterAppName)
+}
+
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if cleaned := strings.TrimSpace(value); cleaned != "" {

@@ -276,6 +276,10 @@ SDK cannot recognize as TrustedRouter (a proxy), set `AI_MODEL` yourself.
 Model ids are sent unchanged. There is no routing prefix to strip:
 `trustedrouter/auto` and similar ids are models in the catalog.
 
+Requests to TrustedRouter carry `X-Title: AgentField AI` and
+`HTTP-Referer: https://agentfield.ai`. `SiteName` and `SiteURL` are not sent.
+Set `AGENTFIELD_OPENROUTER_ATTRIBUTION=false` to turn these headers off.
+
 ### Rate Limiting & Circuit Breaker
 
 The client can automatically retry rate-limited AI calls (HTTP 429/503, or

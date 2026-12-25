@@ -515,6 +515,8 @@ CloudGPU is OpenAI-compatible (Chat Completions) and serves bare model ids (`dee
 
 TrustedRouter is OpenAI-compatible (Chat Completions) and serves `vendor/name` model ids (`deepseek/deepseek-v4-flash`, `google/gemini-4-hydrogen`, `z-ai/glm-5.4`). Any chat model id from the public list at `https://api.trustedrouter.com/v1/models` works in `AI_MODEL`. Ids are sent unchanged, including `trustedrouter/auto` and other models published under `trustedrouter/`.
 
+Attribution is sent as `X-Title: AgentField AI` and `HTTP-Referer: https://agentfield.ai`, with no configured values. `AGENTFIELD_OPENROUTER_ATTRIBUTION=false` disables it.
+
 ### Harness (SDKs)
 
 - `AGENTFIELD_HARNESS_DEPTH`: Marks subprocesses running inside an AgentField

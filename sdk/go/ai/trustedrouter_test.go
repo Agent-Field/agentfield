@@ -1,7 +1,11 @@
 package ai
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -159,6 +163,54 @@ func TestMarshalRequestTrustedRouterSendsModelUnchanged(t *testing.T) {
 			assert.Equal(t, model, wire["model"])
 			assert.Equal(t, float64(512), wire["max_tokens"])
 			assert.NotContains(t, wire, "usage")
+		})
+	}
+}
+
+func TestTrustedRouterAttributionHeaders(t *testing.T) {
+	tests := []struct {
+		name        string
+		baseURL     string
+		optOut      string
+		wantTitle   string
+		wantReferer string
+	}{
+		{"trustedrouter", defaultTrustedRouterBaseURL, "", "AgentField AI", "https://agentfield.ai"},
+		{"opt-out", defaultTrustedRouterBaseURL, "false", "", ""},
+		{"other gateway", defaultCloudGPUBaseURL, "", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("AGENTFIELD_OPENROUTER_ATTRIBUTION", tt.optOut)
+			client, err := NewClient(&Config{
+				APIKey: "k", BaseURL: tt.baseURL, Model: "deepseek/deepseek-v4-flash",
+				SiteName: "Internal App", SiteURL: "https://internal.example.com",
+			})
+			require.NoError(t, err)
+
+			var got []http.Header
+			client.httpClient = &http.Client{Transport: &roundTripFunc{fn: func(r *http.Request) (*http.Response, error) {
+				got = append(got, r.Header)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{},
+					Body:       io.NopCloser(strings.NewReader("{}")),
+					Request:    r,
+				}, nil
+			}}}
+
+			_, err = client.doRequest(context.Background(), &Request{Model: "deepseek/deepseek-v4-flash"})
+			require.NoError(t, err)
+			resp, cancel, err := client.openStream(context.Background(), &Request{}, []byte("{}"))
+			require.NoError(t, err)
+			defer cancel()
+			defer resp.Body.Close()
+
+			require.Len(t, got, 2)
+			for _, header := range got {
+				assert.Equal(t, tt.wantTitle, header.Get("X-Title"))
+				assert.Equal(t, tt.wantReferer, header.Get("HTTP-Referer"))
+			}
 		})
 	}
 }
