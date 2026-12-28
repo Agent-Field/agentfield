@@ -122,10 +122,10 @@ class ClaudeCodeProvider:
         result_model: Optional[str] = None
         start_api = time.monotonic()
 
-        try:
-            # Capture stderr so CLI failures can be diagnosed
-            stderr_lines: list[str] = []
+        stderr_lines: list[str] = []
+        error_detail: Optional[str] = None
 
+        try:
             def _on_stderr(line: str) -> None:
                 stderr_lines.append(line)
 
@@ -153,11 +153,16 @@ class ClaudeCodeProvider:
 
                 msg_type = str(msg_dict.get("type", ""))
                 msg_subtype = str(msg_dict.get("subtype", ""))
-                if msg_type == "result" or msg_subtype == "success":
-                    raw_result = msg_dict.get("result", msg_dict.get("text", ""))
-                    result_text = (
-                        raw_result if isinstance(raw_result, str) else str(raw_result)
-                    )
+                has_result_text = msg_type == "result" or msg_subtype == "success"
+                # The SDK may yield a type-less error result before raising.
+                if has_result_text or msg_subtype.startswith("error_"):
+                    if has_result_text:
+                        raw_result = msg_dict.get("result", msg_dict.get("text", ""))
+                        result_text = (
+                            raw_result
+                            if isinstance(raw_result, str)
+                            else str(raw_result)
+                        )
                     sid = msg_dict.get("session_id", "")
                     session_id = sid if isinstance(sid, str) else str(sid)
                     cost_info = msg_dict.get("cost_usd") or msg_dict.get(
@@ -193,43 +198,34 @@ class ClaudeCodeProvider:
                                 if isinstance(text, str):
                                     result_text = text
 
-            api_ms = int((time.monotonic() - start_api) * 1000)
-
-            return RawResult(
-                result=result_text,
-                messages=messages,
-                metrics=Metrics(
-                    duration_ms=0,
-                    duration_api_ms=api_ms,
-                    num_turns=num_turns,
-                    total_cost_usd=total_cost,
-                    session_id=session_id,
-                    usage=usage_tokens or None,
-                    input_tokens=usage_tokens.get("input_tokens", 0),
-                    output_tokens=usage_tokens.get("output_tokens", 0),
-                    cache_read_tokens=usage_tokens.get("cache_read_tokens", 0),
-                    cache_creation_tokens=usage_tokens.get("cache_creation_tokens", 0),
-                    model=result_model,
-                ),
-                is_error=False,
-            )
         except Exception as exc:
-            import logging as _logging
-
             stderr_output = "\n".join(stderr_lines).strip()
-            _logging.getLogger("agentfield.harness.claude").error(
+            logger.error(
                 "ClaudeCodeProvider error: %s\nStderr output:\n%s",
                 exc,
                 stderr_output or "(no stderr captured)",
             )
-            api_ms = int((time.monotonic() - start_api) * 1000)
+            result_text = None
             error_detail = str(exc)
             if stderr_output:
                 error_detail = f"{error_detail}\nStderr output:\n{stderr_output}"
-            return RawResult(
-                result=None,
-                messages=messages,
-                metrics=Metrics(duration_api_ms=api_ms, session_id=session_id),
-                is_error=True,
-                error_message=error_detail,
-            )
+
+        api_ms = int((time.monotonic() - start_api) * 1000)
+        return RawResult(
+            result=result_text,
+            messages=messages,
+            metrics=Metrics(
+                duration_api_ms=api_ms,
+                num_turns=num_turns,
+                total_cost_usd=total_cost,
+                session_id=session_id,
+                usage=usage_tokens or None,
+                input_tokens=usage_tokens.get("input_tokens", 0),
+                output_tokens=usage_tokens.get("output_tokens", 0),
+                cache_read_tokens=usage_tokens.get("cache_read_tokens", 0),
+                cache_creation_tokens=usage_tokens.get("cache_creation_tokens", 0),
+                model=result_model,
+            ),
+            is_error=error_detail is not None,
+            error_message=error_detail,
+        )

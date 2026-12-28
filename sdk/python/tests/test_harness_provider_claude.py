@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from types import ModuleType
+import re
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest  # pyright: ignore[reportMissingImports]
+from pydantic import BaseModel
 
 
 class _AsyncStream:
@@ -189,6 +192,50 @@ async def test_execute_returns_error_result_on_query_failure(monkeypatch):
     assert raw.result is None
     assert raw.error_message == "sdk exploded"
     assert raw.metrics.duration_api_ms >= 0
+
+
+@pytest.mark.asyncio
+async def test_recovers_output_and_usage_after_claude_turn_limit(monkeypatch, tmp_path):
+    from agentfield.harness._runner import HarnessRunner
+
+    class Output(BaseModel):
+        greeting: str
+
+    async def fake_query(*, prompt, options):
+        output = re.search(r"(\S*\.agentfield_output\.json)", prompt)
+        assert output is not None
+        Path(output.group(1)).write_text('{"greeting": "Hello, Ada!"}', encoding="utf-8")
+        # The SDK yields a ResultMessage with no type attribute before raising.
+        yield SimpleNamespace(
+            subtype="error_max_turns",
+            is_error=True,
+            session_id="session-at-limit",
+            total_cost_usd=0.023,
+            num_turns=2,
+            usage={"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 2},
+        )
+        raise RuntimeError("Reached maximum number of turns (2)")
+
+    fake_sdk = ModuleType("claude_agent_sdk")
+    fake_sdk.query = fake_query
+    monkeypatch.setitem(__import__("sys").modules, "claude_agent_sdk", fake_sdk)
+
+    result = await HarnessRunner().run(
+        "Write a greeting",
+        schema=Output,
+        provider="claude-code",
+        cwd=str(tmp_path),
+        max_turns=2,
+    )
+
+    assert result.parsed == Output(greeting="Hello, Ada!")
+    assert result.is_error is False
+    assert result.num_turns == 2
+    assert result.cost_usd == 0.023
+    assert result.session_id == "session-at-limit"
+    assert result.total_tokens == 15
+    assert result.cache_read_tokens == 2
+    assert result.error_message == "Reached maximum number of turns (2)"
 
 
 def test_get_claude_sdk_raises_helpful_import_error(monkeypatch):
