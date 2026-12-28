@@ -281,6 +281,12 @@ func (c *Client) openStream(ctx context.Context, req *Request, body []byte) (*ht
 // StreamComplete makes a streaming chat completion request.
 // Returns a channel of response chunks.
 func (c *Client) StreamComplete(ctx context.Context, prompt string, opts ...Option) (<-chan StreamChunk, <-chan error) {
+	// Copy the options before starting the goroutine so adding WithStream
+	// cannot overwrite options in the caller's backing slice.
+	streamOptions := make([]Option, len(opts), len(opts)+1)
+	copy(streamOptions, opts)
+	streamOptions = append(streamOptions, WithStream())
+
 	chunkCh := make(chan StreamChunk)
 	errCh := make(chan error, 1)
 
@@ -289,7 +295,6 @@ func (c *Client) StreamComplete(ctx context.Context, prompt string, opts ...Opti
 		defer close(errCh)
 
 		// Build request with streaming enabled
-		opts = append(opts, WithStream())
 		req := &Request{
 			Messages: []Message{
 				{
@@ -306,7 +311,7 @@ func (c *Client) StreamComplete(ctx context.Context, prompt string, opts ...Opti
 		}
 
 		// Apply options
-		for _, opt := range opts {
+		for _, opt := range streamOptions {
 			if err := opt(req); err != nil {
 				errCh <- fmt.Errorf("apply option: %w", err)
 				return
