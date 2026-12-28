@@ -211,7 +211,7 @@ committed, so this only needs re-running when the mark changes.
 
 ## Prerequisites
 
-- Node.js 20+ (developed on Node 22)
+- Node.js 22.12.0 or later on the 22.x line, or Node.js 24.0.0 or later
 - An AgentField control plane on `http://localhost:8080` (optional — the app
   degrades gracefully when it is not running, and can start one itself)
 - Nothing else: the packaged app bundles the `af` CLI (see below). In dev,
