@@ -534,6 +534,9 @@ class HarnessRunner:
                 result=initial_raw.result,
                 parsed=validated,
                 is_error=False,
+                error_message=(
+                    initial_raw.error_message if initial_raw.is_error else None
+                ),
                 cost_usd=cost,
                 num_turns=turns,
                 duration_ms=elapsed,
