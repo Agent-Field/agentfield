@@ -27,10 +27,14 @@ const defaultRuncrateBaseURL = "https://api.runcrate.ai/v1"
 // names, e.g. "deepseek-v4-flash".
 const defaultCloudGPUBaseURL = "https://cloudgpu.app/v1"
 
+// CheaperInference exposes OpenAI-compatible Chat Completions with bare model IDs.
+const defaultCheaperInferenceBaseURL = "https://api.cheaperinference.com/v1"
+const defaultCheaperInferenceModel = "deepseek-v4.1-flash"
+
 // Config holds AI/LLM configuration for making API calls.
 type Config struct {
 	// API Key for the selected provider: OpenAI, Infron,
-	// IO Intelligence (io.net), Runcrate, CloudGPU, or OpenRouter
+	// IO Intelligence (io.net), Runcrate, CloudGPU, CheaperInference, or OpenRouter
 	APIKey string
 
 	// BaseURL can be either OpenAI or OpenRouter endpoint
@@ -40,6 +44,7 @@ type Config struct {
 	// IO Intelligence (io.net): https://api.intelligence.io.solutions/api/v1
 	// Runcrate: https://api.runcrate.ai/v1
 	// CloudGPU: https://cloudgpu.app/v1
+	// CheaperInference: https://api.cheaperinference.com/v1
 	BaseURL string
 
 	// Default model to use (e.g., "gpt-4o", "openai/gpt-4o" for OpenRouter)
@@ -83,12 +88,13 @@ type Config struct {
 // - IONET_API_KEY
 // - RUNCRATE_API_KEY
 // - CLOUDGPU_API_KEY
+// - CHEAPERINFERENCE_API_KEY
 // - AI_BASE_URL (defaults to OpenAI)
-// - AI_MODEL (defaults to gpt-4o, or to a provider model for io.net/Runcrate)
+// - AI_MODEL (defaults to gpt-4o, or to a provider-specific model)
 //
 // A provider key that was already honored keeps precedence, so adding a
-// gateway key (Infron, IO Intelligence, Runcrate, CloudGPU) to an existing
-// environment never silently reroutes it.
+// gateway key (Infron, IO Intelligence, Runcrate, CloudGPU, CheaperInference)
+// to an existing environment never silently reroutes it.
 func DefaultConfig() *Config {
 	apiKey := os.Getenv("OPENAI_API_KEY")
 	baseURL := "https://api.openai.com/v1"
@@ -127,6 +133,13 @@ func DefaultConfig() *Config {
 	if cloudgpuKey := os.Getenv("CLOUDGPU_API_KEY"); cloudgpuKey != "" && apiKey == "" {
 		apiKey = cloudgpuKey
 		baseURL = defaultCloudGPUBaseURL
+	}
+
+	// As with other gateway keys, use CheaperInference only if no
+	// existing provider is selected. OpenRouter retains its precedence.
+	if cheaperKey := os.Getenv("CHEAPERINFERENCE_API_KEY"); cheaperKey != "" && apiKey == "" {
+		apiKey = cheaperKey
+		baseURL = defaultCheaperInferenceBaseURL
 	}
 
 	// Check for OpenRouter configuration
@@ -181,6 +194,9 @@ func DefaultConfig() *Config {
 		// The global default model is not in CloudGPU's catalog, so fall back
 		// to a CloudGPU id. An explicit AI_MODEL always wins.
 		cfg.Model = defaultCloudGPUModel
+	}
+	if modelDefaulted && strings.EqualFold(strings.TrimSuffix(cfg.BaseURL, "/"), defaultCheaperInferenceBaseURL) {
+		cfg.Model = defaultCheaperInferenceModel
 	}
 	return cfg
 }
