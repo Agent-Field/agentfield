@@ -217,7 +217,7 @@ agent.Run(context.Background())
 
 ### Adding a New Control Plane Endpoint
 1. Define handler in `control-plane/internal/handlers/<domain>/`
-2. Add route in `control-plane/internal/server/routes.go`
+2. Add route in the matching `control-plane/internal/server/routes_*.go` file (for example `routes_core.go`)
 3. Add business logic in `control-plane/internal/services/<domain>/`
 4. Add storage methods in `control-plane/internal/storage/<domain>/`
 5. If adding new DB tables, create migration: `goose -dir ./migrations create <name> sql`
@@ -338,6 +338,6 @@ See `control-plane/.env.example` for comprehensive list. Key vars:
 - Follow PEP 8
 
 **TypeScript/React:**
-- Use ESLint config in `control-plane/web/client/.eslintrc.json`
+- Use ESLint config in `control-plane/web/client/eslint.config.js`
 - Functional components with hooks
 - Tailwind for styling (no CSS-in-JS)
