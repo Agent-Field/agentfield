@@ -130,8 +130,14 @@ aiConfig := &ai.Config{
 }
 ```
 
-`ai.DefaultConfig()` picks this up from `INFRON_API_KEY` automatically. A
-gateway key already present in the environment keeps precedence.
+With `ai.DefaultConfig()`, `OPENROUTER_API_KEY` and `OPENAI_API_KEY` take
+precedence over `INFRON_API_KEY`. Infron takes precedence over `IONET_API_KEY`,
+`RUNCRATE_API_KEY` and `CLOUDGPU_API_KEY`. If you set `AI_BASE_URL`, it overrides
+the endpoint without changing the selected key.
+
+Set `AI_MODEL` to a full ID from the [Infron model catalog](https://infron.ai/models),
+such as `moonshotai/kimi-k2.6`. Setting the key alone leaves the SDK's
+default model at `gpt-4o`.
 
 An `infron/` model prefix is accepted as a routing marker for callers that
 select a gateway by model string, and is stripped before the request goes out
