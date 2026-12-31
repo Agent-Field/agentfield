@@ -248,6 +248,18 @@ only and never reroutes a request on its own:
 Model: "cloudgpu/deepseek-v4-flash"  // sent as deepseek-v4-flash
 ```
 
+### CheaperInference Configuration
+
+Set `CHEAPERINFERENCE_API_KEY` to use
+[CheaperInference](https://www.cheaperinference.com/docs)'s OpenAI-compatible
+Chat Completions endpoint with `ai.DefaultConfig()`. The default base URL is
+`https://api.cheaperinference.com/v1` and the default model is
+`deepseek-v4.1-flash`. Existing provider keys retain precedence.
+
+Set `AI_MODEL` to an explicit model ID from the provider's catalog to use a
+different model. If you override `AI_BASE_URL` with a custom proxy, set
+`AI_MODEL` as well.
+
 ### Rate Limiting & Circuit Breaker
 
 The client can automatically retry rate-limited AI calls (HTTP 429/503, or
